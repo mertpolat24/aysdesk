@@ -480,12 +480,19 @@ export const WebViewerTab: React.FC<Props> = ({ initialTargetId = '', serverUrl 
       setErrorText('Lütfen 9 haneli geçerli bir AysDesk ID girin.');
       return;
     }
+    const browserLabel = /Edg\//.test(navigator.userAgent)
+      ? 'Edge Web'
+      : /Firefox\//.test(navigator.userAgent)
+        ? 'Firefox Web'
+        : /Chrome\//.test(navigator.userAgent)
+          ? 'Chrome Web'
+          : 'AysDesk Web';
     pendingTargetIdRef.current = clean;
     setStatusText(`${formatAysId(clean)} cihazından onay bekleniyor...`);
     sendSignal({
       type: 'connect-request',
       targetId: clean,
-      requesterName: 'AysDesk Web',
+      requesterName: browserLabel,
       password: password || undefined,
     });
   };

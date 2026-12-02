@@ -16,6 +16,7 @@ import {
   buildPatchedExe,
   hasMasterTemplateExe,
   sanitizeBranding,
+  slugifyExeName,
 } from './builder.js';
 import { startAdminServer } from './adminServer.js';
 
@@ -72,30 +73,39 @@ app.get('/api/download/standard', (req, res) => {
   res.send(JSON.stringify(config, null, 2));
 });
 
-// Dinamik Custom .exe Builder (1 saniyede config injection)
+// Dinamik Custom .exe Builder (1 saniyede PE ikon/isim + config injection)
 app.post('/api/build-custom', (req, res) => {
   const input = req.body as Partial<BrandingConfig>;
   const config = sanitizeBranding(input, identity.publicKey);
-  const safeFileBase = config.appName.replace(/[^a-zA-Z0-9_-]/g, '') || 'AysDeskCustom';
+  const safeFileBase = slugifyExeName(config.appName);
 
   signaling.addAuditLog({
     event: 'CUSTOM_BUILD',
     ip: req.ip,
-    detail: `Custom istemci üretildi: ${config.appName} → ${config.serverUrl}`,
+    detail: `Custom istemci üretildi: ${config.appName} (${safeFileBase}.exe) → ${config.serverUrl}`,
   });
+
+  res.setHeader(
+    'Access-Control-Expose-Headers',
+    'X-AysDesk-Build-Mode, X-AysDesk-Filename, Content-Disposition',
+  );
 
   const patched = buildPatchedExe(config);
   if (patched) {
+    const filename = `${safeFileBase}.exe`;
     res.setHeader('Content-Type', 'application/octet-stream');
-    res.setHeader('Content-Disposition', `attachment; filename="${safeFileBase}.exe"`);
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
     res.setHeader('X-AysDesk-Build-Mode', 'exe');
+    res.setHeader('X-AysDesk-Filename', filename);
     res.send(patched);
     return;
   }
 
+  const cfgName = `${safeFileBase}.aysdesk.json`;
   res.setHeader('Content-Type', 'application/json; charset=utf-8');
-  res.setHeader('Content-Disposition', `attachment; filename="${safeFileBase}.aysdesk.json"`);
+  res.setHeader('Content-Disposition', `attachment; filename="${cfgName}"`);
   res.setHeader('X-AysDesk-Build-Mode', 'config');
+  res.setHeader('X-AysDesk-Filename', cfgName);
   res.send(JSON.stringify(config, null, 2));
 });
 

@@ -40,6 +40,8 @@ declare global {
       saveServerSettings: (serverUrl: string, serverPublicKey: string) => Promise<BrandingConfig>;
       getScreens: () => Promise<ScreenInfo[]>;
       setPrivacyScreen: (enabled: boolean) => Promise<boolean>;
+      startRemoteCursor: (label: string) => Promise<void>;
+      stopRemoteCursor: () => Promise<void>;
       saveReceivedFile: (fileName: string, dataBase64: string) => Promise<string>;
       injectInput: (evt: RemoteControlEvent) => void;
     };
@@ -249,6 +251,7 @@ export default function App() {
     pendingIceRef.current = [];
     fileBuffersRef.current.clear();
     window.aysDesktop?.setPrivacyScreen(false);
+    window.aysDesktop?.stopRemoteCursor();
     setRemoteStream(null);
     setPrivacyEnabled(false);
     setRemoteScreens([]);
@@ -448,7 +451,8 @@ export default function App() {
       setActivePeerId(req.fromId);
       setSessionRole('host');
       setIncoming(null);
-      setStatusText(`Aktif oturum · ${formatAysId(req.fromId)} bağlı`);
+      setStatusText(`Aktif oturum · ${req.requesterName} (${formatAysId(req.fromId)}) bağlı`);
+      window.aysDesktop?.startRemoteCursor(req.requesterName || formatAysId(req.fromId));
 
       const pc = createPc(req.fromId, req.sessionId);
       stream.getTracks().forEach((t) => pc.addTrack(t, stream));
@@ -692,6 +696,16 @@ export default function App() {
   const saveSettings = async (e: React.FormEvent) => {
     e.preventDefault();
     localStorage.setItem('aysdesk_unattended_pass', unattendedPass);
+    // Gözetimsiz şifreyi sunucuya anında bildir (uygulamayı kapatıp açmaya gerek kalmaz)
+    const passHash = unattendedPass ? await sha256Hex(unattendedPass) : undefined;
+    sendSignal({
+      type: 'register',
+      preferredId: myId || localStorage.getItem('aysdesk_desktop_id') || undefined,
+      displayName: hostname,
+      platform: 'windows',
+      hasUnattendedPassword: Boolean(passHash),
+      unattendedPasswordHash: passHash,
+    });
     if (window.aysDesktop && !branding.lockServerConfig) {
       const updated = await window.aysDesktop.saveServerSettings(editServerUrl, editPublicKey);
       setBranding(updated);
@@ -699,7 +713,11 @@ export default function App() {
       setBranding((b) => ({ ...b, serverUrl: editServerUrl, serverPublicKey: editPublicKey }));
     }
     setSettingsOpen(false);
-    showToast('Ayarlar kaydedildi.');
+    showToast(
+      unattendedPass
+        ? 'Ayarlar ve gözetimsiz erişim şifresi anında aktif edildi.'
+        : 'Ayarlar kaydedildi.',
+    );
   };
 
   const sendChat = (e: React.FormEvent) => {
@@ -941,7 +959,7 @@ export default function App() {
             <img src={branding.logoDataUrl} alt="logo" className="h-9 w-9 rounded-xl object-contain" />
           ) : (
             <div className="h-9 w-9 rounded-xl bg-white border border-black/10 flex items-center justify-center p-1.5 shadow-sm">
-              <img src="./alaca-logo.png" alt="Alaca Yazılım" className="h-full w-full object-contain" />
+              <img src="./alaca-logo.svg" alt="Alaca Yazılım" className="h-full w-full object-contain" />
             </div>
           )}
           <div>
@@ -1220,7 +1238,7 @@ export default function App() {
       <footer className="px-6 py-3.5 border-t border-black/[0.06] bg-white/60 flex items-center justify-between text-[11px] text-[#86868B]">
         <span>{hostname}</span>
         <span className="inline-flex items-center gap-1.5 font-medium text-[#6E6E73]">
-          <img src="./alaca-logo.png" alt="Alaca" className="h-3.5 w-3.5 object-contain" />
+          <img src="./alaca-logo.svg" alt="Alaca" className="h-3.5 w-3.5 object-contain" />
           {branding.poweredByText}
         </span>
       </footer>

@@ -8,6 +8,65 @@ import { injectRemoteInput } from './input';
 
 let mainWindow: BrowserWindow | null = null;
 let privacyWindows: BrowserWindow[] = [];
+let cursorWindow: BrowserWindow | null = null;
+
+function openRemoteCursorOverlay(label: string) {
+  closeRemoteCursorOverlay();
+  const primary = screen.getPrimaryDisplay();
+  const safeLabel = label.replace(/[<>&"']/g, '').slice(0, 32) || 'Uzak Kullanıcı';
+
+  cursorWindow = new BrowserWindow({
+    x: primary.bounds.x,
+    y: primary.bounds.y,
+    width: primary.bounds.width,
+    height: primary.bounds.height,
+    frame: false,
+    transparent: true,
+    alwaysOnTop: true,
+    skipTaskbar: true,
+    focusable: false,
+    hasShadow: false,
+    resizable: false,
+    webPreferences: { contextIsolation: true },
+  });
+  cursorWindow.setAlwaysOnTop(true, 'screen-saver');
+  cursorWindow.setIgnoreMouseEvents(true);
+
+  const html = `<!doctype html><html><body style="margin:0;overflow:hidden;background:transparent;pointer-events:none;user-select:none">
+    <div id="cur" style="position:fixed;left:-200px;top:-200px;display:flex;align-items:flex-start;gap:4px;will-change:transform;transition:transform 28ms linear">
+      <svg width="24" height="24" viewBox="0 0 24 24" fill="none" style="filter:drop-shadow(0 2px 5px rgba(0,0,0,.45))">
+        <path d="M4 2.5L20.5 11.5L13 13.8L9.8 21L4 2.5Z" fill="#0A84FF" stroke="#FFFFFF" stroke-width="1.8" stroke-linejoin="round"/>
+      </svg>
+      <div id="tag" style="margin-top:14px;margin-left:-4px;background:rgba(10,132,255,0.92);color:#fff;font-family:-apple-system,Segoe UI,sans-serif;font-size:10.5px;font-weight:500;letter-spacing:.01em;padding:2px 8px;border-radius:999px;white-space:nowrap;box-shadow:0 2px 8px rgba(0,0,0,.3);border:1px solid rgba(255,255,255,.35)">${safeLabel}</div>
+    </div>
+    <script>
+      window.__moveCursor = (x, y, clicking) => {
+        const el = document.getElementById('cur');
+        if (!el) return;
+        el.style.left = '0px';
+        el.style.top = '0px';
+        el.style.transform = 'translate3d(' + x + 'px,' + y + 'px,0) scale(' + (clicking ? 0.9 : 1) + ')';
+      };
+    </script>
+  </body></html>`;
+
+  cursorWindow.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`);
+}
+
+function moveRemoteCursor(normX: number, normY: number, clicking = false) {
+  if (!cursorWindow || cursorWindow.isDestroyed()) return;
+  const bounds = cursorWindow.getBounds();
+  const px = Math.round(normX * bounds.width);
+  const py = Math.round(normY * bounds.height);
+  cursorWindow.webContents.executeJavaScript(`window.__moveCursor(${px},${py},${clicking})`).catch(() => {});
+}
+
+function closeRemoteCursorOverlay() {
+  if (cursorWindow && !cursorWindow.isDestroyed()) {
+    cursorWindow.close();
+  }
+  cursorWindow = null;
+}
 
 function togglePrivacyWindows(enabled: boolean) {
   for (const w of privacyWindows) {
@@ -85,6 +144,12 @@ app.whenReady().then(() => {
     togglePrivacyWindows(enabled);
     return enabled;
   });
+  ipcMain.handle('ays:cursor-start', (_e, label: string) => {
+    openRemoteCursorOverlay(label);
+  });
+  ipcMain.handle('ays:cursor-stop', () => {
+    closeRemoteCursorOverlay();
+  });
   ipcMain.handle('ays:save-file', (_e, fileName: string, dataBase64: string) => {
     const safeName = path.basename(fileName).replace(/[<>:"/\\|?*]/g, '_');
     const dir = path.join(app.getPath('downloads'), 'AysDesk');
@@ -102,6 +167,13 @@ app.whenReady().then(() => {
       togglePrivacyWindows(evt.enabled);
       return;
     }
+    if (evt.type === 'mouse-move') {
+      moveRemoteCursor(evt.x, evt.y, false);
+    } else if (evt.type === 'mouse-down') {
+      moveRemoteCursor(evt.x, evt.y, true);
+    } else if (evt.type === 'mouse-up') {
+      moveRemoteCursor(evt.x, evt.y, false);
+    }
     injectRemoteInput(evt);
   });
 
@@ -114,5 +186,6 @@ app.whenReady().then(() => {
 
 app.on('window-all-closed', () => {
   togglePrivacyWindows(false);
+  closeRemoteCursorOverlay();
   if (process.platform !== 'darwin') app.quit();
 });

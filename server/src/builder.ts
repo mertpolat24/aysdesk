@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import * as ResEdit from 'resedit';
 import type { BrandingConfig } from '@aysdesk/shared';
 import { DEFAULT_BRANDING, EMBEDDED_CONFIG_MAGIC } from '@aysdesk/shared';
 
@@ -8,6 +9,30 @@ const TEMPLATE_EXE_PATH = path.join(TEMPLATES_DIR, 'AysDesk-template.exe');
 
 export function hasMasterTemplateExe(): boolean {
   return fs.existsSync(TEMPLATE_EXE_PATH);
+}
+
+export function slugifyExeName(name: string): string {
+  const trMap: Record<string, string> = {
+    ç: 'c',
+    Ç: 'C',
+    ğ: 'g',
+    Ğ: 'G',
+    ı: 'i',
+    İ: 'I',
+    ö: 'o',
+    Ö: 'O',
+    ş: 's',
+    Ş: 'S',
+    ü: 'u',
+    Ü: 'U',
+  };
+  const ascii = (name || '')
+    .split('')
+    .map((ch) => trMap[ch] || ch)
+    .join('')
+    .replace(/[^a-zA-Z0-9_-]+/g, '')
+    .slice(0, 40);
+  return ascii || 'AysDeskCustom';
 }
 
 export function sanitizeBranding(input: Partial<BrandingConfig>, defaultPublicKey: string): BrandingConfig {
@@ -32,21 +57,102 @@ export function sanitizeBranding(input: Partial<BrandingConfig>, defaultPublicKe
       ...DEFAULT_BRANDING.defaultPermissions,
       ...(input.defaultPermissions || {}),
     },
-    // Alaca Yazılım / AysDesk ibaresi açık kaynak sürümünde korunur
     poweredByText: DEFAULT_BRANDING.poweredByText,
   };
 }
 
 /**
- * Şablon .exe dosyasının sonuna AYSDESK_CFG_V1 trailer bloğu enjekte eder.
- * Format: [EXE BYTES] + [JSON UTF-8] + [4-byte UInt32LE length] + [16-byte MAGIC]
+ * PNG veya ICO data URL'sini Windows .ico Buffer'ına çevirir.
+ * Windows Vista+ PNG-inside-ICO formatını doğrudan destekler.
+ */
+function dataUrlToIcoBuffer(dataUrl?: string): Buffer | null {
+  if (!dataUrl || !dataUrl.startsWith('data:image/')) return null;
+  const match = dataUrl.match(/^data:image\/([a-zA-Z0-9+.-]+);base64,(.+)$/);
+  if (!match) return null;
+  const mimeSub = match[1].toLowerCase();
+  const raw = Buffer.from(match[2], 'base64');
+
+  if (mimeSub === 'x-icon' || mimeSub === 'vnd.microsoft.icon' || mimeSub === 'ico') {
+    return raw;
+  }
+
+  if (mimeSub === 'png' && raw.length > 24 && raw.subarray(0, 8).toString('hex') === '89504e470d0a1a0a') {
+    const width = raw.readUInt32BE(16);
+    const height = raw.readUInt32BE(20);
+    const wByte = width >= 256 ? 0 : width & 0xff;
+    const hByte = height >= 256 ? 0 : height & 0xff;
+
+    const header = Buffer.alloc(22);
+    header.writeUInt16LE(0, 0); // reserved
+    header.writeUInt16LE(1, 2); // type = ICO
+    header.writeUInt16LE(1, 4); // count = 1
+    header.writeUInt8(wByte, 6);
+    header.writeUInt8(hByte, 7);
+    header.writeUInt8(0, 8); // color count
+    header.writeUInt8(0, 9); // reserved
+    header.writeUInt16LE(1, 10); // planes
+    header.writeUInt16LE(32, 12); // bpp
+    header.writeUInt32LE(raw.length, 14); // image size
+    header.writeUInt32LE(22, 18); // offset
+    return Buffer.concat([header, raw]);
+  }
+
+  return null;
+}
+
+/**
+ * PE kaynaklarını (ikon + ProductName/CompanyName) resedit ile yamalar,
+ * ardından sonuna AYSDESK_CFG_V1 trailer bloğunu ekler.
  */
 export function buildPatchedExe(config: BrandingConfig): Buffer | null {
   if (!hasMasterTemplateExe()) {
     return null;
   }
 
-  const exeBuffer = fs.readFileSync(TEMPLATE_EXE_PATH);
+  let exeBuffer: Buffer = fs.readFileSync(TEMPLATE_EXE_PATH);
+
+  try {
+    const exe = ResEdit.NtExecutable.from(exeBuffer, { ignoreCert: true });
+    const res = ResEdit.NtExecutableResource.from(exe);
+
+    // 1. Özel logo yüklendiyse Windows .exe ikonunu değiştir
+    const icoBuf = dataUrlToIcoBuffer(config.logoDataUrl);
+    if (icoBuf) {
+      const iconFile = ResEdit.Data.IconFile.from(icoBuf);
+      const existingGroups = ResEdit.Resource.IconGroupEntry.fromEntries(res.entries);
+      const groupId = existingGroups[0]?.id ?? 1;
+      const lang = existingGroups[0]?.lang ?? 1033;
+      ResEdit.Resource.IconGroupEntry.replaceIconsForResource(
+        res.entries,
+        groupId,
+        lang,
+        iconFile.icons.map((i) => i.data),
+      );
+    }
+
+    // 2. PE Version Info (Ürün Adı, Firma Adı, Dosya Açıklaması) güncelle
+    const viList = ResEdit.Resource.VersionInfo.fromEntries(res.entries);
+    if (viList.length > 0) {
+      const vi = viList[0];
+      const langs = vi.getAllLanguagesForStringValues();
+      const targetLang = langs[0] || { lang: 1033, codepage: 1200 };
+      const safeFile = `${slugifyExeName(config.appName)}.exe`;
+      vi.setStringValues(targetLang, {
+        FileDescription: `${config.appName} — ${config.poweredByText}`,
+        ProductName: config.appName,
+        CompanyName: config.companyName || 'Alaca Yazılım',
+        OriginalFilename: safeFile,
+        InternalName: slugifyExeName(config.appName),
+      });
+      vi.outputToResourceEntries(res.entries);
+    }
+
+    res.outputResource(exe);
+    exeBuffer = Buffer.from(exe.generate());
+  } catch (err) {
+    console.warn('PE resource patch atlandı, orijinal şablon kullanılıyor:', err);
+  }
+
   const jsonBuffer = Buffer.from(JSON.stringify(config), 'utf-8');
   const lenBuffer = Buffer.alloc(4);
   lenBuffer.writeUInt32LE(jsonBuffer.length, 0);

@@ -66,12 +66,12 @@ export default function App() {
             background: 'radial-gradient(circle, rgba(10,132,255,0.35) 0%, transparent 70%)',
           }}
         />
-        {/* Sağa doğru geçişli büyük yarı şeffaf Alaca Yazılım logosu (Dark'ta beyaz, Light'ta orijinal) */}
+        {/* Sağa doğru geçişli büyük yarı şeffaf keskin vektörel Alaca Yazılım logosu */}
         <img
-          src="/alaca-logo.png"
+          src="/alaca-logo.svg"
           alt=""
           aria-hidden="true"
-          className="alaca-logo-adaptive alaca-watermark-mask select-none absolute top-1/2 -translate-y-1/2 right-[-6%] w-[540px] sm:w-[680px] lg:w-[780px] max-w-none object-contain opacity-[0.09] dark:opacity-[0.11]"
+          className="alaca-logo-adaptive alaca-watermark-mask select-none absolute top-1/2 -translate-y-1/2 right-[-5%] w-[540px] sm:w-[680px] lg:w-[780px] max-w-none object-contain opacity-[0.16] dark:opacity-[0.12]"
         />
       </div>
 
@@ -84,7 +84,7 @@ export default function App() {
           >
             <div className="h-9 w-9 rounded-xl bg-white dark:bg-white/[0.08] border border-black/10 dark:border-white/15 flex items-center justify-center p-1.5 shadow-sm group-hover:scale-105 transition">
               <img
-                src="/alaca-logo.png"
+                src="/alaca-logo.svg"
                 alt="Alaca Yazılım"
                 className="alaca-logo-adaptive h-full w-full object-contain"
               />
@@ -164,7 +164,7 @@ export default function App() {
         <div className="max-w-6xl mx-auto px-5 py-5 flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-[#6E6E73] dark:text-[#8E8E93]">
           <span className="inline-flex items-center gap-2">
             <img
-              src="/alaca-logo.png"
+              src="/alaca-logo.svg"
               alt="Alaca"
               className="alaca-logo-adaptive h-4 w-4 object-contain"
             />

@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <!-- Alaca Yazılım keskin köşeli geometrik A logosu -->
+  <path
+    fill-rule="evenodd"
+    clip-rule="evenodd"
+    d="M126 16H348L496 426L368 496L218 358L130 496H20L128 282L34 196L156 232L242 74L126 16ZM334 212L254 294L344 338L334 212Z"
+    fill="#3C3996"
+  />
+</svg>

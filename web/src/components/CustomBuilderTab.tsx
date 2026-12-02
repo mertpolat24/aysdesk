@@ -66,9 +66,18 @@ export const CustomBuilderTab: React.FC<Props> = ({
       });
 
       const mode = res.headers.get('X-AysDesk-Build-Mode') || 'config';
+      const headerName = res.headers.get('X-AysDesk-Filename');
       const blob = await res.blob();
-      const safeName = config.appName.replace(/[^a-zA-Z0-9_-]/g, '') || 'AysDeskCustom';
-      const filename = mode === 'exe' ? `${safeName}.exe` : `${safeName}.aysdesk.json`;
+      const trMap: Record<string, string> = {
+        ç: 'c', Ç: 'C', ğ: 'g', Ğ: 'G', ı: 'i', İ: 'I', ö: 'o', Ö: 'O', ş: 's', Ş: 'S', ü: 'u', Ü: 'U',
+      };
+      const safeName =
+        (config.appName || '')
+          .split('')
+          .map((c) => trMap[c] || c)
+          .join('')
+          .replace(/[^a-zA-Z0-9_-]+/g, '') || 'AysDeskCustom';
+      const filename = headerName || (mode === 'exe' ? `${safeName}.exe` : `${safeName}.aysdesk.json`);
 
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
@@ -304,9 +313,9 @@ export const CustomBuilderTab: React.FC<Props> = ({
                   />
                 ) : (
                   <img
-                    src="/alaca-logo.png"
+                    src="/alaca-logo.svg"
                     alt="Alaca"
-                    className="h-4 w-4 object-contain"
+                    className="alaca-logo-adaptive h-4 w-4 object-contain"
                   />
                 )}
                 <span className="text-xs font-semibold text-[#1D1D1F] dark:text-[#F5F5F7]">
