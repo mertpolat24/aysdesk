@@ -13,7 +13,7 @@ services:
       - ADMIN_PORT=8788
       - AYSDESK_IP_WHITELIST=
       - AYSDESK_LAN_ONLY=false
-      - AYSDESK_GITHUB_REPO=https://github.com/mertoloji/aysdesk
+      - AYSDESK_GITHUB_REPO=https://github.com/mertpolat24/aysdesk
     volumes:
       - aysdesk_data:/app/server/data
 

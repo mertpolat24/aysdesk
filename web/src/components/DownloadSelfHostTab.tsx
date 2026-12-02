@@ -29,7 +29,7 @@ export const DownloadSelfHostTab: React.FC<Props> = ({ serverStatus, onGoCustomB
     setTimeout(() => setCopiedCmd(null), 1800);
   };
 
-  const githubUrl = serverStatus?.githubRepoUrl || 'https://github.com/mertoloji/aysdesk';
+  const githubUrl = serverStatus?.githubRepoUrl || 'https://github.com/mertpolat24/aysdesk';
   const dockerCmd = `git clone ${githubUrl}.git && cd aysdesk/deploy && docker compose up -d`;
   const winServerCmd = `aysdesk-server.exe  # Signaling: 8787 | Şifreli Admin Paneli: 8788`;
 

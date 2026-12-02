@@ -20,7 +20,7 @@ const DEFAULT_SETTINGS: SecuritySettings = {
     .filter(Boolean),
   lanOnlyMode: process.env.AYSDESK_LAN_ONLY === 'true',
   githubRepoUrl:
-    process.env.AYSDESK_GITHUB_REPO || 'https://github.com/mertoloji/aysdesk',
+    process.env.AYSDESK_GITHUB_REPO || 'https://github.com/mertpolat24/aysdesk',
   turnUrls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302'],
   turnUsername: '',
   turnCredential: '',

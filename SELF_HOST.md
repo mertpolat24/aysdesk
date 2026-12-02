@@ -17,7 +17,7 @@ Bu rehber, kendi Windows veya Linux sunucunuza **AysDesk Server** kurup tamamen 
 
 ## Seçenek 1: Windows Sunucu (`aysdesk-server.exe`)
 
-1. [Releases](https://github.com/mertoloji/aysdesk/releases) sayfasından **`aysdesk-server.exe`** dosyasını indirin.
+1. [Releases](https://github.com/mertpolat24/aysdesk/releases) sayfasından **`aysdesk-server.exe`** dosyasını indirin.
 2. Bir klasöre koyup çalıştırın:
    ```powershell
    .\aysdesk-server.exe
@@ -43,7 +43,7 @@ Bu rehber, kendi Windows veya Linux sunucunuza **AysDesk Server** kurup tamamen 
 ## Seçenek 2: Docker Compose (Linux / VPS)
 
 ```bash
-git clone https://github.com/mertoloji/aysdesk.git
+git clone https://github.com/mertpolat24/aysdesk.git
 cd aysdesk/deploy
 docker compose up -d
 docker logs aysdesk-server
