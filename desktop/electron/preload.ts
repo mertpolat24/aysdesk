@@ -1,0 +1,15 @@
+import { contextBridge, ipcRenderer } from 'electron';
+import type { BrandingConfig, RemoteControlEvent, ScreenInfo } from '@aysdesk/shared';
+
+contextBridge.exposeInMainWorld('aysDesktop', {
+  getBranding: (): Promise<BrandingConfig> => ipcRenderer.invoke('ays:get-branding'),
+  getHostname: (): Promise<string> => ipcRenderer.invoke('ays:get-hostname'),
+  saveServerSettings: (serverUrl: string, serverPublicKey: string): Promise<BrandingConfig> =>
+    ipcRenderer.invoke('ays:save-server', serverUrl, serverPublicKey),
+  getScreens: (): Promise<ScreenInfo[]> => ipcRenderer.invoke('ays:get-screens'),
+  setPrivacyScreen: (enabled: boolean): Promise<boolean> =>
+    ipcRenderer.invoke('ays:set-privacy', enabled),
+  saveReceivedFile: (fileName: string, dataBase64: string): Promise<string> =>
+    ipcRenderer.invoke('ays:save-file', fileName, dataBase64),
+  injectInput: (evt: RemoteControlEvent): void => ipcRenderer.send('ays:inject-input', evt),
+});

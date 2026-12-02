@@ -1,0 +1,175 @@
+export interface BrandingConfig {
+  appName: string;
+  companyName: string;
+  tagline: string;
+  accentColor: string;
+  logoDataUrl?: string;
+  serverUrl: string;
+  serverPublicKey: string;
+  lockServerConfig: boolean;
+  allowUnattended: boolean;
+  defaultPermissions: SessionPermissions;
+  ipWhitelist: string[];
+  lanOnlyMode: boolean;
+  /** Sabit AysDesk / Alaca Yazılım ibaresi */
+  poweredByText: string;
+}
+
+export interface SessionPermissions {
+  controlInput: boolean;
+  clipboard: boolean;
+  fileTransfer: boolean;
+  audio: boolean;
+  privacyScreen: boolean;
+}
+
+export interface ScreenInfo {
+  id: string;
+  name: string;
+  index: number;
+}
+
+export interface SavedDevice {
+  id: string;
+  alias: string;
+  lastConnectedAt: string;
+}
+
+export const DEFAULT_BRANDING: BrandingConfig = {
+  appName: 'AysDesk',
+  companyName: 'Alaca Yazılım',
+  tagline: 'Hızlı, güvenli ve açık kaynaklı uzak masaüstü.',
+  accentColor: '#0071E3',
+  serverUrl: 'ws://localhost:8787',
+  serverPublicKey: '',
+  lockServerConfig: false,
+  allowUnattended: true,
+  defaultPermissions: {
+    controlInput: true,
+    clipboard: true,
+    fileTransfer: true,
+    audio: true,
+    privacyScreen: false,
+  },
+  ipWhitelist: [],
+  lanOnlyMode: false,
+  poweredByText: 'Powered by AysDesk · Alaca Yazılım',
+};
+
+export interface PeerInfo {
+  id: string;
+  displayName: string;
+  platform: 'windows' | 'macos' | 'linux' | 'web';
+  ip: string;
+  online: boolean;
+  connectedAt: string;
+  hasUnattendedPassword: boolean;
+}
+
+export interface AuditLogEntry {
+  id: string;
+  timestamp: string;
+  event:
+    | 'PEER_REGISTER'
+    | 'PEER_DISCONNECT'
+    | 'SESSION_REQUEST'
+    | 'SESSION_ACCEPTED'
+    | 'SESSION_REJECTED'
+    | 'SESSION_ENDED'
+    | 'IP_BLOCKED'
+    | 'CUSTOM_BUILD';
+  sourceId?: string;
+  targetId?: string;
+  ip?: string;
+  detail: string;
+}
+
+export type SignalMessage =
+  | {
+      type: 'register';
+      preferredId?: string;
+      displayName: string;
+      platform: PeerInfo['platform'];
+      hasUnattendedPassword?: boolean;
+      unattendedPasswordHash?: string;
+    }
+  | {
+      type: 'registered';
+      id: string;
+      serverPublicKey: string;
+      iceServers: Array<{ urls: string | string[]; username?: string; credential?: string }>;
+    }
+  | {
+      type: 'connect-request';
+      targetId: string;
+      requesterName: string;
+      password?: string;
+    }
+  | {
+      type: 'incoming-request';
+      sessionId: string;
+      fromId: string;
+      requesterName: string;
+      requesterIp: string;
+      passwordValid: boolean;
+    }
+  | {
+      type: 'connect-response';
+      sessionId: string;
+      targetId: string;
+      accepted: boolean;
+      reason?: string;
+      permissions?: SessionPermissions;
+    }
+  | {
+      type: 'webrtc-offer';
+      sessionId: string;
+      targetId: string;
+      sdp: unknown;
+    }
+  | {
+      type: 'webrtc-answer';
+      sessionId: string;
+      targetId: string;
+      sdp: unknown;
+    }
+  | {
+      type: 'webrtc-ice';
+      sessionId: string;
+      targetId: string;
+      candidate: unknown;
+    }
+  | {
+      type: 'session-end';
+      sessionId: string;
+      targetId: string;
+      reason?: string;
+    }
+  | {
+      type: 'error';
+      code: string;
+      message: string;
+    };
+
+export type RemoteControlEvent =
+  | { type: 'mouse-move'; x: number; y: number }
+  | { type: 'mouse-down'; button: 'left' | 'right' | 'middle'; x: number; y: number }
+  | { type: 'mouse-up'; button: 'left' | 'right' | 'middle'; x: number; y: number }
+  | { type: 'mouse-wheel'; deltaX: number; deltaY: number }
+  | { type: 'key-down'; key: string; code: string; ctrl?: boolean; alt?: boolean; shift?: boolean; meta?: boolean }
+  | { type: 'key-up'; key: string; code: string }
+  | { type: 'clipboard-sync'; text: string }
+  | { type: 'chat'; sender: string; text: string; timestamp: string }
+  | { type: 'screens-list'; screens: ScreenInfo[]; activeIndex: number }
+  | { type: 'switch-screen'; index: number }
+  | { type: 'privacy-toggle'; enabled: boolean }
+  | { type: 'file-start'; transferId: string; name: string; size: number; mime: string; delivery?: 'chat' | 'direct' }
+  | { type: 'file-chunk'; transferId: string; index: number; total: number; dataBase64: string }
+  | { type: 'file-end'; transferId: string };
+
+export const EMBEDDED_CONFIG_MAGIC = 'AYSDESK_CFG_V1\0\0';
+
+export function formatAysId(raw: string): string {
+  const digits = raw.replace(/\D/g, '').slice(0, 9);
+  return digits.replace(/(\d{3})(?=\d)/g, '$1 ').trim();
+}

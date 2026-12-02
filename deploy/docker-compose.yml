@@ -1,0 +1,21 @@
+services:
+  aysdesk-server:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.server
+    container_name: aysdesk-server
+    restart: unless-stopped
+    ports:
+      - "8787:8787"
+      - "8788:8788"
+    environment:
+      - PORT=8787
+      - ADMIN_PORT=8788
+      - AYSDESK_IP_WHITELIST=
+      - AYSDESK_LAN_ONLY=false
+      - AYSDESK_GITHUB_REPO=https://github.com/mertoloji/aysdesk
+    volumes:
+      - aysdesk_data:/app/server/data
+
+volumes:
+  aysdesk_data:

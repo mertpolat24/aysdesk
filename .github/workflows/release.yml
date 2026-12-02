@@ -1,0 +1,25 @@
+name: AysDesk Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm install
+      - run: npm run build:all
+      - run: npm run build:template-exe
+      - name: Upload Release Assets
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            server/templates/AysDesk-template.exe
+            deploy/docker-compose.yml
+            deploy/Dockerfile.server

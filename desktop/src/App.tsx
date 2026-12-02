@@ -1,0 +1,1358 @@
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  Bookmark,
+  Check,
+  Copy,
+  Download,
+  EyeOff,
+  FileText,
+  FileUp,
+  KeyRound,
+  Lock,
+  Maximize2,
+  MessageSquare,
+  Minimize2,
+  Monitor,
+  Paperclip,
+  PhoneOff,
+  Send,
+  Settings,
+  ShieldCheck,
+  Trash2,
+  Wifi,
+  X,
+} from 'lucide-react';
+import type {
+  BrandingConfig,
+  RemoteControlEvent,
+  SavedDevice,
+  ScreenInfo,
+  SessionPermissions,
+  SignalMessage,
+} from '@aysdesk/shared';
+import { DEFAULT_BRANDING, formatAysId } from '@aysdesk/shared';
+
+declare global {
+  interface Window {
+    aysDesktop?: {
+      getBranding: () => Promise<BrandingConfig>;
+      getHostname: () => Promise<string>;
+      saveServerSettings: (serverUrl: string, serverPublicKey: string) => Promise<BrandingConfig>;
+      getScreens: () => Promise<ScreenInfo[]>;
+      setPrivacyScreen: (enabled: boolean) => Promise<boolean>;
+      saveReceivedFile: (fileName: string, dataBase64: string) => Promise<string>;
+      injectInput: (evt: RemoteControlEvent) => void;
+    };
+  }
+}
+
+interface IncomingReq {
+  sessionId: string;
+  fromId: string;
+  requesterName: string;
+  requesterIp: string;
+  passwordValid: boolean;
+}
+
+interface ChatItem {
+  id: string;
+  sender: string;
+  timestamp: string;
+  text?: string;
+  file?: {
+    name: string;
+    size: number;
+    mime: string;
+    base64: string;
+  };
+}
+
+const CHUNK_SIZE = 32 * 1024;
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+async function sha256Hex(text: string): Promise<string> {
+  const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+  return Array.from(new Uint8Array(buf))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+function isIpAllowedClient(ip: string, branding: BrandingConfig): boolean {
+  if (ip === '127.0.0.1' || ip === '::1') return true;
+  if (branding.lanOnlyMode) {
+    const isLan =
+      ip.startsWith('10.') ||
+      ip.startsWith('192.168.') ||
+      /^172\.(1[6-9]|2\d|3[0-1])\./.test(ip);
+    if (!isLan) return false;
+  }
+  if (!branding.ipWhitelist || branding.ipWhitelist.length === 0) return true;
+  return branding.ipWhitelist.some(
+    (rule) => rule === '*' || rule === ip || ip.startsWith(rule.split('/')[0].slice(0, -1)),
+  );
+}
+
+export default function App() {
+  const [branding, setBranding] = useState<BrandingConfig>(DEFAULT_BRANDING);
+  const [hostname, setHostname] = useState('AysDesk PC');
+  const [wsConnected, setWsConnected] = useState(false);
+  const [myId, setMyId] = useState('');
+  const [copied, setCopied] = useState(false);
+
+  const [targetId, setTargetId] = useState('');
+  const [connectPass, setConnectPass] = useState('');
+  const [unattendedPass, setUnattendedPass] = useState('');
+  const [statusText, setStatusText] = useState('Bağlanıyor...');
+  const [errorText, setErrorText] = useState('');
+  const [toastText, setToastText] = useState('');
+
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [editServerUrl, setEditServerUrl] = useState('');
+  const [editPublicKey, setEditPublicKey] = useState('');
+
+  const [savedDevices, setSavedDevices] = useState<SavedDevice[]>(() => {
+    try {
+      return JSON.parse(localStorage.getItem('aysdesk_saved_devices') || '[]') as SavedDevice[];
+    } catch {
+      return [];
+    }
+  });
+
+  const [incoming, setIncoming] = useState<IncomingReq | null>(null);
+  const [perms, setPerms] = useState<SessionPermissions>(DEFAULT_BRANDING.defaultPermissions);
+  const [sessionRole, setSessionRole] = useState<'host' | 'viewer' | null>(null);
+  const [activePeerId, setActivePeerId] = useState('');
+  const [remoteStream, setRemoteStream] = useState<MediaStream | null>(null);
+
+  const [remoteScreens, setRemoteScreens] = useState<ScreenInfo[]>([]);
+  const [activeScreenIdx, setActiveScreenIdx] = useState(0);
+  const [privacyEnabled, setPrivacyEnabled] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [chatOpen, setChatOpen] = useState(false);
+  const [unreadChat, setUnreadChat] = useState(0);
+  const [chatInput, setChatInput] = useState('');
+  const [chatLogs, setChatLogs] = useState<ChatItem[]>([]);
+
+  const wsRef = useRef<WebSocket | null>(null);
+  const pcRef = useRef<RTCPeerConnection | null>(null);
+  const dcRef = useRef<RTCDataChannel | null>(null);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const stageRef = useRef<HTMLDivElement | null>(null);
+  const localStreamRef = useRef<MediaStream | null>(null);
+  const hostScreensRef = useRef<ScreenInfo[]>([]);
+  const sessionIdRef = useRef('');
+  const peerIdRef = useRef('');
+  const pendingTargetIdRef = useRef('');
+  const chatOpenRef = useRef(false);
+  const pendingIceRef = useRef<RTCIceCandidateInit[]>([]);
+  const permsRef = useRef<SessionPermissions>(DEFAULT_BRANDING.defaultPermissions);
+  const brandingRef = useRef<BrandingConfig>(DEFAULT_BRANDING);
+  const iceRef = useRef<RTCIceServer[]>([{ urls: 'stun:stun.l.google.com:19302' }]);
+  const fileBuffersRef = useRef<
+    Map<string, { name: string; size: number; mime: string; delivery: 'chat' | 'direct'; chunks: string[] }>
+  >(new Map());
+
+  useEffect(() => {
+    permsRef.current = perms;
+  }, [perms]);
+
+  useEffect(() => {
+    brandingRef.current = branding;
+  }, [branding]);
+
+  useEffect(() => {
+    chatOpenRef.current = chatOpen;
+    if (chatOpen) setUnreadChat(0);
+  }, [chatOpen]);
+
+  useEffect(() => {
+    const vid = videoRef.current;
+    if (vid && remoteStream) {
+      vid.srcObject = remoteStream;
+      vid.play().catch(() => {});
+    }
+  }, [remoteStream, sessionRole]);
+
+  useEffect(() => {
+    const onFs = () => setIsFullscreen(Boolean(document.fullscreenElement));
+    document.addEventListener('fullscreenchange', onFs);
+    return () => document.removeEventListener('fullscreenchange', onFs);
+  }, []);
+
+  const showToast = (msg: string) => {
+    setToastText(msg);
+    setTimeout(() => setToastText(''), 3500);
+  };
+
+  const rememberDevice = (id: string) => {
+    const clean = id.replace(/\D/g, '');
+    if (clean.length !== 9) return;
+    setSavedDevices((prev) => {
+      const existing = prev.find((d) => d.id === clean);
+      const next: SavedDevice[] = [
+        {
+          id: clean,
+          alias: existing?.alias || `Cihaz ${clean.slice(-4)}`,
+          lastConnectedAt: new Date().toISOString(),
+        },
+        ...prev.filter((d) => d.id !== clean),
+      ].slice(0, 8);
+      localStorage.setItem('aysdesk_saved_devices', JSON.stringify(next));
+      return next;
+    });
+  };
+
+  useEffect(() => {
+    const load = async () => {
+      if (window.aysDesktop) {
+        const cfg = await window.aysDesktop.getBranding();
+        const host = await window.aysDesktop.getHostname();
+        setBranding(cfg);
+        setPerms(cfg.defaultPermissions);
+        setEditServerUrl(cfg.serverUrl);
+        setEditPublicKey(cfg.serverPublicKey);
+        setHostname(host);
+      }
+      setUnattendedPass(localStorage.getItem('aysdesk_unattended_pass') || '');
+    };
+    load();
+  }, []);
+
+  const sendSignal = (msg: SignalMessage) => {
+    if (wsRef.current?.readyState === WebSocket.OPEN) {
+      wsRef.current.send(JSON.stringify(msg));
+    }
+  };
+
+  const sendControl = (evt: RemoteControlEvent) => {
+    if (dcRef.current?.readyState === 'open') {
+      dcRef.current.send(JSON.stringify(evt));
+    }
+  };
+
+  const cleanupPeer = () => {
+    if (document.fullscreenElement) {
+      document.exitFullscreen().catch(() => {});
+    }
+    dcRef.current?.close();
+    dcRef.current = null;
+    pcRef.current?.close();
+    pcRef.current = null;
+    localStreamRef.current?.getTracks().forEach((t) => t.stop());
+    localStreamRef.current = null;
+    if (videoRef.current) videoRef.current.srcObject = null;
+    pendingIceRef.current = [];
+    fileBuffersRef.current.clear();
+    window.aysDesktop?.setPrivacyScreen(false);
+    setRemoteStream(null);
+    setPrivacyEnabled(false);
+    setRemoteScreens([]);
+    setActiveScreenIdx(0);
+    setSessionRole(null);
+    setActivePeerId('');
+    setChatOpen(false);
+    setUnreadChat(0);
+    sessionIdRef.current = '';
+    peerIdRef.current = '';
+  };
+
+  const flushPendingIce = async (pc: RTCPeerConnection) => {
+    const queued = [...pendingIceRef.current];
+    pendingIceRef.current = [];
+    for (const c of queued) {
+      try {
+        await pc.addIceCandidate(new RTCIceCandidate(c));
+      } catch {
+        // ignore
+      }
+    }
+  };
+
+  const captureScreenStream = async (sourceId?: string): Promise<MediaStream> => {
+    if (sourceId) {
+      return navigator.mediaDevices.getUserMedia({
+        audio: false,
+        video: {
+          mandatory: {
+            chromeMediaSource: 'desktop',
+            chromeMediaSourceId: sourceId,
+            maxFrameRate: 30,
+          },
+        } as unknown as MediaTrackConstraints,
+      });
+    }
+    return navigator.mediaDevices.getDisplayMedia({ video: true, audio: false });
+  };
+
+  const downloadChatFile = async (file: NonNullable<ChatItem['file']>) => {
+    if (window.aysDesktop) {
+      const savedPath = await window.aysDesktop.saveReceivedFile(file.name, file.base64);
+      showToast(`Kaydedildi: ${savedPath}`);
+    } else {
+      const a = document.createElement('a');
+      a.href = `data:${file.mime};base64,${file.base64}`;
+      a.download = file.name;
+      a.click();
+      showToast(`İndirildi: ${file.name}`);
+    }
+  };
+
+  const handleIncomingDataEvent = async (evt: RemoteControlEvent) => {
+    if (evt.type === 'chat') {
+      setChatLogs((prev) => [
+        ...prev,
+        { id: `${Date.now()}-${Math.random()}`, sender: evt.sender, text: evt.text, timestamp: evt.timestamp },
+      ]);
+      if (!chatOpenRef.current) setUnreadChat((n) => n + 1);
+      return;
+    }
+    if (evt.type === 'screens-list') {
+      setRemoteScreens(evt.screens);
+      setActiveScreenIdx(evt.activeIndex);
+      return;
+    }
+    if (evt.type === 'switch-screen') {
+      const targetScreen = hostScreensRef.current[evt.index];
+      if (!targetScreen || !pcRef.current) return;
+      try {
+        const newStream = await captureScreenStream(targetScreen.id);
+        const newTrack = newStream.getVideoTracks()[0];
+        const sender = pcRef.current.getSenders().find((s) => s.track?.kind === 'video');
+        if (sender && newTrack) {
+          await sender.replaceTrack(newTrack);
+          localStreamRef.current?.getTracks().forEach((t) => t.stop());
+          localStreamRef.current = newStream;
+          setActiveScreenIdx(evt.index);
+          sendControl({
+            type: 'screens-list',
+            screens: hostScreensRef.current,
+            activeIndex: evt.index,
+          });
+        }
+      } catch {
+        // ignore
+      }
+      return;
+    }
+    if (evt.type === 'file-start') {
+      if (!permsRef.current.fileTransfer) return;
+      fileBuffersRef.current.set(evt.transferId, {
+        name: evt.name,
+        size: evt.size,
+        mime: evt.mime || 'application/octet-stream',
+        delivery: evt.delivery || 'chat',
+        chunks: [],
+      });
+      showToast(`Dosya alınıyor: ${evt.name}`);
+      return;
+    }
+    if (evt.type === 'file-chunk') {
+      const entry = fileBuffersRef.current.get(evt.transferId);
+      if (!entry) return;
+      entry.chunks[evt.index] = evt.dataBase64;
+      return;
+    }
+    if (evt.type === 'file-end') {
+      const entry = fileBuffersRef.current.get(evt.transferId);
+      if (!entry) return;
+      fileBuffersRef.current.delete(evt.transferId);
+      const mergedBase64 = entry.chunks.join('');
+
+      if (entry.delivery === 'direct') {
+        if (window.aysDesktop) {
+          const savedPath = await window.aysDesktop.saveReceivedFile(entry.name, mergedBase64);
+          showToast(`Kaydedildi: ${savedPath}`);
+        } else {
+          const a = document.createElement('a');
+          a.href = `data:${entry.mime};base64,${mergedBase64}`;
+          a.download = entry.name;
+          a.click();
+          showToast(`İndirildi: ${entry.name}`);
+        }
+      } else {
+        const timestamp = new Date().toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' });
+        setChatLogs((prev) => [
+          ...prev,
+          {
+            id: `${Date.now()}-${Math.random()}`,
+            sender: 'Karşı Taraf',
+            timestamp,
+            file: { name: entry.name, size: entry.size, mime: entry.mime, base64: mergedBase64 },
+          },
+        ]);
+        if (!chatOpenRef.current) setUnreadChat((n) => n + 1);
+        showToast(`Sohbete yeni dosya yüklendi: ${entry.name}`);
+      }
+      return;
+    }
+    if (evt.type === 'clipboard-sync' && !permsRef.current.clipboard) return;
+    if (evt.type === 'privacy-toggle') {
+      window.aysDesktop?.setPrivacyScreen(evt.enabled);
+      setPrivacyEnabled(evt.enabled);
+      return;
+    }
+    if (!permsRef.current.controlInput) return;
+    window.aysDesktop?.injectInput(evt);
+  };
+
+  const createPc = (remoteId: string, sessionId: string) => {
+    const pc = new RTCPeerConnection({ iceServers: iceRef.current });
+    pcRef.current = pc;
+
+    pc.onicecandidate = (e) => {
+      if (e.candidate) {
+        sendSignal({ type: 'webrtc-ice', sessionId, targetId: remoteId, candidate: e.candidate });
+      }
+    };
+
+    pc.ontrack = (e) => {
+      const stream = e.streams[0] || new MediaStream([e.track]);
+      setRemoteStream(stream);
+    };
+
+    pc.onconnectionstatechange = () => {
+      if (
+        pc.connectionState === 'disconnected' ||
+        pc.connectionState === 'failed' ||
+        pc.connectionState === 'closed'
+      ) {
+        cleanupPeer();
+        setStatusText('Çevrimiçi · Bağlantıya hazır');
+      }
+    };
+
+    pc.oniceconnectionstatechange = () => {
+      if (pc.iceConnectionState === 'failed' || pc.iceConnectionState === 'closed') {
+        cleanupPeer();
+        setStatusText('Çevrimiçi · Bağlantıya hazır');
+      }
+    };
+
+    return pc;
+  };
+
+  const acceptSessionAsHost = async (req: IncomingReq) => {
+    try {
+      const screens = (await window.aysDesktop?.getScreens()) || [];
+      hostScreensRef.current = screens;
+      const stream = await captureScreenStream(screens[0]?.id);
+
+      localStreamRef.current = stream;
+      sessionIdRef.current = req.sessionId;
+      peerIdRef.current = req.fromId;
+      setActivePeerId(req.fromId);
+      setSessionRole('host');
+      setIncoming(null);
+      setStatusText(`Aktif oturum · ${formatAysId(req.fromId)} bağlı`);
+
+      const pc = createPc(req.fromId, req.sessionId);
+      stream.getTracks().forEach((t) => pc.addTrack(t, stream));
+      pc.ondatachannel = (ev) => {
+        dcRef.current = ev.channel;
+        ev.channel.onopen = () => {
+          if (screens.length > 0) {
+            sendControl({ type: 'screens-list', screens, activeIndex: 0 });
+          }
+        };
+        ev.channel.onclose = () => {
+          cleanupPeer();
+          setStatusText('Çevrimiçi · Bağlantıya hazır');
+        };
+        ev.channel.onmessage = (m) => {
+          try {
+            handleIncomingDataEvent(JSON.parse(m.data) as RemoteControlEvent);
+          } catch {
+            // ignore
+          }
+        };
+      };
+
+      sendSignal({
+        type: 'connect-response',
+        sessionId: req.sessionId,
+        targetId: req.fromId,
+        accepted: true,
+        permissions: permsRef.current,
+      });
+    } catch {
+      sendSignal({
+        type: 'connect-response',
+        sessionId: req.sessionId,
+        targetId: req.fromId,
+        accepted: false,
+        reason: 'Ekran yakalama başlatılamadı.',
+      });
+      setIncoming(null);
+    }
+  };
+
+  useEffect(() => {
+    if (!branding.serverUrl) return;
+    const base = branding.serverUrl.replace(/\/$/, '');
+    const wsUrl = base.endsWith('/ws') ? base : `${base}/ws`;
+    const ws = new WebSocket(wsUrl);
+    wsRef.current = ws;
+
+    ws.onopen = async () => {
+      setWsConnected(true);
+      setStatusText('Çevrimiçi · Bağlantıya hazır');
+      const savedId = localStorage.getItem('aysdesk_desktop_id') || undefined;
+      const pass = localStorage.getItem('aysdesk_unattended_pass') || '';
+      const passHash = pass ? await sha256Hex(pass) : undefined;
+      sendSignal({
+        type: 'register',
+        preferredId: savedId,
+        displayName: hostname,
+        platform: 'windows',
+        hasUnattendedPassword: Boolean(passHash),
+        unattendedPasswordHash: passHash,
+      });
+    };
+
+    ws.onclose = () => {
+      setWsConnected(false);
+      setStatusText('Sunucuya bağlanılamıyor');
+      cleanupPeer();
+    };
+
+    ws.onmessage = async (event) => {
+      const msg = JSON.parse(event.data) as SignalMessage;
+      if (msg.type === 'registered') {
+        setMyId(msg.id);
+        localStorage.setItem('aysdesk_desktop_id', msg.id);
+        if (msg.iceServers?.length) iceRef.current = msg.iceServers;
+      } else if (msg.type === 'error') {
+        setErrorText(msg.message);
+      } else if (msg.type === 'incoming-request') {
+        if (!isIpAllowedClient(msg.requesterIp, brandingRef.current)) {
+          sendSignal({
+            type: 'connect-response',
+            sessionId: msg.sessionId,
+            targetId: msg.fromId,
+            accepted: false,
+            reason: 'IP adresiniz bu cihazın güvenlik politikasında izinli değil.',
+          });
+          return;
+        }
+        if (msg.passwordValid && brandingRef.current.allowUnattended) {
+          acceptSessionAsHost(msg);
+        } else {
+          setIncoming(msg);
+        }
+      } else if (msg.type === 'connect-response') {
+        if (!msg.accepted) {
+          setErrorText(msg.reason || 'Bağlantı reddedildi.');
+          return;
+        }
+        const remoteId = msg.targetId || pendingTargetIdRef.current;
+        rememberDevice(remoteId);
+        sessionIdRef.current = msg.sessionId;
+        peerIdRef.current = remoteId;
+        setActivePeerId(remoteId);
+        setSessionRole('viewer');
+
+        const pc = createPc(remoteId, msg.sessionId);
+        pc.addTransceiver('video', { direction: 'recvonly' });
+        const dc = pc.createDataChannel('aysdesk-control');
+        dcRef.current = dc;
+        dc.onclose = () => {
+          cleanupPeer();
+          setStatusText('Çevrimiçi · Bağlantıya hazır');
+        };
+        dc.onmessage = (m) => {
+          try {
+            handleIncomingDataEvent(JSON.parse(m.data) as RemoteControlEvent);
+          } catch {
+            // ignore
+          }
+        };
+
+        const offer = await pc.createOffer();
+        await pc.setLocalDescription(offer);
+        sendSignal({ type: 'webrtc-offer', sessionId: msg.sessionId, targetId: remoteId, sdp: offer });
+      } else if (msg.type === 'webrtc-offer') {
+        const pc = pcRef.current;
+        if (!pc) return;
+        await pc.setRemoteDescription(new RTCSessionDescription(msg.sdp as RTCSessionDescriptionInit));
+        await flushPendingIce(pc);
+        const answer = await pc.createAnswer();
+        await pc.setLocalDescription(answer);
+        sendSignal({ type: 'webrtc-answer', sessionId: msg.sessionId, targetId: msg.targetId, sdp: answer });
+      } else if (msg.type === 'webrtc-answer') {
+        const pc = pcRef.current;
+        if (!pc) return;
+        await pc.setRemoteDescription(new RTCSessionDescription(msg.sdp as RTCSessionDescriptionInit));
+        await flushPendingIce(pc);
+      } else if (msg.type === 'webrtc-ice') {
+        const pc = pcRef.current;
+        if (pc && msg.candidate) {
+          const cand = msg.candidate as RTCIceCandidateInit;
+          if (pc.remoteDescription) {
+            await pc.addIceCandidate(new RTCIceCandidate(cand)).catch(() => {});
+          } else {
+            pendingIceRef.current.push(cand);
+          }
+        }
+      } else if (msg.type === 'session-end') {
+        cleanupPeer();
+        setStatusText('Çevrimiçi · Bağlantıya hazır');
+      }
+    };
+
+    return () => {
+      cleanupPeer();
+      ws.close();
+    };
+  }, [branding.serverUrl, hostname]);
+
+  const handleConnect = (e?: React.FormEvent, overrideId?: string) => {
+    e?.preventDefault();
+    setErrorText('');
+    const clean = (overrideId || targetId).replace(/\D/g, '');
+    if (clean.length !== 9) {
+      setErrorText('9 haneli geçerli bir adres girin.');
+      return;
+    }
+    pendingTargetIdRef.current = clean;
+    if (overrideId) setTargetId(formatAysId(clean));
+    sendSignal({
+      type: 'connect-request',
+      targetId: clean,
+      requesterName: hostname,
+      password: connectPass || undefined,
+    });
+  };
+
+  const sendFile = async (file: File, delivery: 'chat' | 'direct') => {
+    const transferId = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    const total = Math.ceil(bytes.length / CHUNK_SIZE) || 1;
+    const mime = file.type || 'application/octet-stream';
+
+    sendControl({
+      type: 'file-start',
+      transferId,
+      name: file.name,
+      size: file.size,
+      mime,
+      delivery,
+    });
+
+    const parts: string[] = [];
+    for (let i = 0; i < total; i++) {
+      const slice = bytes.subarray(i * CHUNK_SIZE, (i + 1) * CHUNK_SIZE);
+      let bin = '';
+      for (let j = 0; j < slice.length; j++) bin += String.fromCharCode(slice[j]);
+      const part = btoa(bin);
+      parts.push(part);
+      sendControl({
+        type: 'file-chunk',
+        transferId,
+        index: i,
+        total,
+        dataBase64: part,
+      });
+    }
+    sendControl({ type: 'file-end', transferId });
+
+    if (delivery === 'chat') {
+      const timestamp = new Date().toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' });
+      setChatLogs((prev) => [
+        ...prev,
+        {
+          id: transferId,
+          sender: 'Siz',
+          timestamp,
+          file: { name: file.name, size: file.size, mime, base64: parts.join('') },
+        },
+      ]);
+      showToast(`Dosya sohbete yüklendi: ${file.name}`);
+    } else {
+      showToast(`Dosya doğrudan gönderildi: ${file.name}`);
+    }
+  };
+
+  const handleDisconnect = () => {
+    if (sessionIdRef.current) {
+      sendSignal({
+        type: 'session-end',
+        sessionId: sessionIdRef.current,
+        targetId: peerIdRef.current,
+      });
+    }
+    cleanupPeer();
+    setStatusText('Çevrimiçi · Bağlantıya hazır');
+  };
+
+  const saveSettings = async (e: React.FormEvent) => {
+    e.preventDefault();
+    localStorage.setItem('aysdesk_unattended_pass', unattendedPass);
+    if (window.aysDesktop && !branding.lockServerConfig) {
+      const updated = await window.aysDesktop.saveServerSettings(editServerUrl, editPublicKey);
+      setBranding(updated);
+    } else if (!branding.lockServerConfig) {
+      setBranding((b) => ({ ...b, serverUrl: editServerUrl, serverPublicKey: editPublicKey }));
+    }
+    setSettingsOpen(false);
+    showToast('Ayarlar kaydedildi.');
+  };
+
+  const sendChat = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!chatInput.trim()) return;
+    const timestamp = new Date().toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' });
+    setChatLogs((prev) => [...prev, { id: `${Date.now()}`, sender: 'Siz', text: chatInput.trim(), timestamp }]);
+    sendControl({ type: 'chat', sender: hostname, text: chatInput.trim(), timestamp });
+    setChatInput('');
+  };
+
+  const toggleFullscreen = async () => {
+    try {
+      if (document.fullscreenElement) await document.exitFullscreen();
+      else await stageRef.current?.requestFullscreen();
+    } catch {
+      // ignore
+    }
+  };
+
+  // Aktif Viewer Ekranı
+  if (sessionRole === 'viewer') {
+    return (
+      <div ref={stageRef} className="h-screen flex flex-col bg-[#111113] text-white relative">
+        <div className="flex items-center justify-between px-4 py-2.5 bg-[#1D1D1F] border-b border-white/10 gap-2 flex-wrap">
+          <div className="flex items-center gap-2.5 text-sm">
+            <span className="h-2.5 w-2.5 rounded-full bg-[#34C759]" />
+            <span className="font-medium tabular-nums">{formatAysId(activePeerId)}</span>
+            {remoteScreens.length > 1 && (
+              <div className="flex items-center gap-1 ml-2 bg-white/10 rounded-full p-0.5">
+                {remoteScreens.map((sc) => (
+                  <button
+                    key={sc.id}
+                    onClick={() => sendControl({ type: 'switch-screen', index: sc.index })}
+                    className={`px-2.5 py-0.5 rounded-full text-[11px] transition ${
+                      activeScreenIdx === sc.index ? 'bg-white text-black font-medium' : 'text-white/70'
+                    }`}
+                  >
+                    Ekran {sc.index + 1}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <div className="flex items-center gap-2">
+            <label className="cursor-pointer inline-flex items-center gap-1.5 rounded-full bg-white/10 hover:bg-white/20 px-3 py-1.5 text-xs">
+              <FileUp className="w-3.5 h-3.5" /> Sohbete Dosya Yükle
+              <input
+                type="file"
+                onChange={(e) => {
+                  const f = e.target.files?.[0];
+                  if (f) {
+                    sendFile(f, 'chat');
+                    setChatOpen(true);
+                  }
+                  e.target.value = '';
+                }}
+                className="hidden"
+              />
+            </label>
+            <button
+              onClick={() => {
+                const next = !privacyEnabled;
+                setPrivacyEnabled(next);
+                sendControl({ type: 'privacy-toggle', enabled: next });
+              }}
+              className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs transition ${
+                privacyEnabled ? 'bg-[#FF9500] text-black font-medium' : 'bg-white/10 hover:bg-white/20'
+              }`}
+            >
+              <EyeOff className="w-3.5 h-3.5" /> Gizlilik
+            </button>
+            <button
+              onClick={() => setChatOpen((v) => !v)}
+              className="inline-flex items-center gap-1.5 rounded-full bg-white/10 hover:bg-white/20 px-3 py-1.5 text-xs"
+            >
+              <MessageSquare className="w-3.5 h-3.5" /> Sohbet
+              {unreadChat > 0 && (
+                <span className="h-4 min-w-4 px-1 rounded-full bg-[#0A84FF] text-[10px] font-bold">
+                  {unreadChat}
+                </span>
+              )}
+            </button>
+            <button
+              onClick={toggleFullscreen}
+              className="inline-flex items-center gap-1.5 rounded-full bg-white/10 hover:bg-white/20 px-3 py-1.5 text-xs"
+            >
+              {isFullscreen ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
+            </button>
+            <button
+              onClick={handleDisconnect}
+              className="inline-flex items-center gap-1.5 rounded-full bg-[#FF3B30] px-3.5 py-1.5 text-xs font-medium"
+            >
+              <PhoneOff className="w-3.5 h-3.5" /> Kapat
+            </button>
+          </div>
+        </div>
+
+        <div
+          onDragOver={(e) => e.preventDefault()}
+          onDrop={(e) => {
+            e.preventDefault();
+            const f = e.dataTransfer.files?.[0];
+            if (f) sendFile(f, 'direct');
+          }}
+          className="flex-1 flex items-center justify-center bg-black overflow-hidden relative"
+        >
+          <video
+            ref={videoRef}
+            autoPlay
+            muted
+            playsInline
+            tabIndex={0}
+            onContextMenu={(e) => e.preventDefault()}
+            onMouseMove={(e) => {
+              const r = e.currentTarget.getBoundingClientRect();
+              sendControl({
+                type: 'mouse-move',
+                x: (e.clientX - r.left) / r.width,
+                y: (e.clientY - r.top) / r.height,
+              });
+            }}
+            onMouseDown={(e) => {
+              e.currentTarget.focus();
+              const r = e.currentTarget.getBoundingClientRect();
+              sendControl({
+                type: 'mouse-down',
+                button: e.button === 2 ? 'right' : e.button === 1 ? 'middle' : 'left',
+                x: (e.clientX - r.left) / r.width,
+                y: (e.clientY - r.top) / r.height,
+              });
+            }}
+            onMouseUp={(e) => {
+              const r = e.currentTarget.getBoundingClientRect();
+              sendControl({
+                type: 'mouse-up',
+                button: e.button === 2 ? 'right' : e.button === 1 ? 'middle' : 'left',
+                x: (e.clientX - r.left) / r.width,
+                y: (e.clientY - r.top) / r.height,
+              });
+            }}
+            onWheel={(e) => sendControl({ type: 'mouse-wheel', deltaX: e.deltaX, deltaY: e.deltaY })}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape' && document.fullscreenElement) return;
+              e.preventDefault();
+              sendControl({ type: 'key-down', key: e.key, code: e.code });
+            }}
+            onKeyUp={(e) => {
+              if (e.key === 'Escape' && document.fullscreenElement) return;
+              e.preventDefault();
+              sendControl({ type: 'key-up', key: e.key, code: e.code });
+            }}
+            className="max-w-full max-h-full object-contain cursor-crosshair focus:outline-none"
+          />
+
+          {toastText && (
+            <div className="absolute bottom-5 left-1/2 -translate-x-1/2 rounded-full bg-white/95 text-[#1D1D1F] px-4 py-2 text-xs font-medium shadow-xl">
+              {toastText}
+            </div>
+          )}
+
+          {chatOpen && (
+            <div className="absolute right-4 top-4 bottom-4 w-80 rounded-2xl bg-white/95 text-[#1D1D1F] shadow-2xl flex flex-col overflow-hidden">
+              <div className="px-4 py-3 border-b border-black/5 flex items-center justify-between text-xs font-semibold">
+                <span>Sohbet & Dosyalar</span>
+                <button onClick={() => setChatOpen(false)}>
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              <div className="flex-1 overflow-y-auto p-3 space-y-2 text-xs">
+                {chatLogs.map((c) => (
+                  <div key={c.id} className="rounded-xl bg-[#F5F5F7] px-3 py-2">
+                    <div className="flex justify-between text-[10px] text-[#6E6E73]">
+                      <span className="font-medium">{c.sender}</span>
+                      <span>{c.timestamp}</span>
+                    </div>
+                    {c.text && <p className="mt-0.5">{c.text}</p>}
+                    {c.file && (
+                      <div className="mt-1.5 flex items-center justify-between gap-2 rounded-lg bg-white p-2 border border-black/5">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <FileText className="w-3.5 h-3.5 text-[#0071E3] shrink-0" />
+                          <div className="min-w-0">
+                            <div className="font-medium truncate">{c.file.name}</div>
+                            <div className="text-[10px] text-[#86868B]">{formatBytes(c.file.size)}</div>
+                          </div>
+                        </div>
+                        <button
+                          onClick={() => downloadChatFile(c.file!)}
+                          className="inline-flex items-center gap-1 rounded-full bg-[#0071E3] text-white px-2.5 py-1 text-[10px] font-medium shrink-0"
+                        >
+                          <Download className="w-3 h-3" /> İndir
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+              <form onSubmit={sendChat} className="p-2 border-t border-black/5 flex items-center gap-1.5">
+                <label className="cursor-pointer rounded-xl bg-[#F5F5F7] p-2 text-[#6E6E73] hover:text-black">
+                  <Paperclip className="w-3.5 h-3.5" />
+                  <input
+                    type="file"
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      if (f) sendFile(f, 'chat');
+                      e.target.value = '';
+                    }}
+                    className="hidden"
+                  />
+                </label>
+                <input
+                  value={chatInput}
+                  onChange={(e) => setChatInput(e.target.value)}
+                  placeholder="Mesaj..."
+                  className="flex-1 apple-input px-3 py-1.5 text-xs"
+                />
+                <button
+                  type="submit"
+                  style={{ backgroundColor: branding.accentColor }}
+                  className="rounded-xl text-white px-2.5 py-1.5"
+                >
+                  <Send className="w-3.5 h-3.5" />
+                </button>
+              </form>
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="min-h-screen flex flex-col bg-[#F5F5F7] text-[#1D1D1F]">
+      {/* Üst Çubuk */}
+      <header className="px-6 h-16 bg-white/80 backdrop-blur-xl border-b border-black/[0.06] flex items-center justify-between">
+        <div className="flex items-center gap-3">
+          {branding.logoDataUrl ? (
+            <img src={branding.logoDataUrl} alt="logo" className="h-9 w-9 rounded-xl object-contain" />
+          ) : (
+            <div className="h-9 w-9 rounded-xl bg-white border border-black/10 flex items-center justify-center p-1.5 shadow-sm">
+              <img src="./alaca-logo.png" alt="Alaca Yazılım" className="h-full w-full object-contain" />
+            </div>
+          )}
+          <div>
+            <div className="text-[15px] font-semibold tracking-tight leading-none">
+              {branding.appName}
+            </div>
+            <div className="text-[11px] text-[#86868B] mt-0.5">{branding.companyName}</div>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-3">
+          <span className="inline-flex items-center gap-1.5 rounded-full bg-[#F5F5F7] px-3 py-1 text-xs font-medium text-[#6E6E73]">
+            <span
+              className={`h-2 w-2 rounded-full ${wsConnected ? 'bg-[#34C759]' : 'bg-[#FF9500]'}`}
+            />
+            {statusText}
+          </span>
+          <button
+            onClick={() => setSettingsOpen(true)}
+            className="inline-flex items-center gap-1.5 rounded-full bg-[#F5F5F7] hover:bg-[#E8E8ED] px-3.5 py-1.5 text-xs font-medium transition"
+          >
+            <Settings className="w-3.5 h-3.5" />
+            Ayarlar
+          </button>
+        </div>
+      </header>
+
+      {/* Ana İçerik */}
+      <main className="flex-1 max-w-4xl w-full mx-auto px-6 py-7 space-y-6">
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-6 items-stretch">
+          {/* Bu Cihazın Kodu */}
+          <div className="apple-card p-7 flex flex-col justify-between">
+            <div>
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-semibold uppercase tracking-wider text-[#86868B]">
+                  Bu Cihazın Adresi
+                </span>
+                <Wifi className={`w-4 h-4 ${wsConnected ? 'text-[#34C759]' : 'text-[#86868B]'}`} />
+              </div>
+
+              <div className="mt-5 flex items-center justify-between gap-3">
+                <span className="text-4xl font-semibold tracking-tight tabular-nums">
+                  {myId ? formatAysId(myId) : '--- --- ---'}
+                </span>
+                <button
+                  onClick={() => {
+                    navigator.clipboard.writeText(formatAysId(myId));
+                    setCopied(true);
+                    setTimeout(() => setCopied(false), 1600);
+                  }}
+                  className="rounded-full bg-[#F5F5F7] hover:bg-[#E8E8ED] px-3.5 py-2 text-xs font-medium inline-flex items-center gap-1.5 transition"
+                >
+                  {copied ? <Check className="w-3.5 h-3.5 text-[#34C759]" /> : <Copy className="w-3.5 h-3.5" />}
+                  {copied ? 'Kopyalandı' : 'Kopyala'}
+                </button>
+              </div>
+
+              <p className="mt-4 text-xs text-[#6E6E73] leading-relaxed">
+                Bu kodu paylaştığınız kişi onayınızla (veya belirlediğiniz gözetimsiz şifreyle)
+                bilgisayarınıza bağlanabilir.
+              </p>
+            </div>
+
+            {sessionRole === 'host' ? (
+              <div className="mt-6 rounded-2xl bg-[#34C759]/12 p-4 flex items-center justify-between gap-2 flex-wrap">
+                <span className="text-xs font-medium text-[#1D1D1F]">
+                  {formatAysId(activePeerId)} bağlı
+                </span>
+                <div className="flex items-center gap-2">
+                  <button
+                    onClick={() => setChatOpen((v) => !v)}
+                    className="rounded-full bg-white px-3 py-1 text-xs font-medium shadow-sm inline-flex items-center gap-1"
+                  >
+                    <MessageSquare className="w-3 h-3" />
+                    Sohbet & Dosya
+                    {unreadChat > 0 && (
+                      <span className="ml-0.5 rounded-full bg-[#0071E3] text-white px-1.5 text-[10px]">
+                        {unreadChat}
+                      </span>
+                    )}
+                  </button>
+                  <button
+                    onClick={handleDisconnect}
+                    className="rounded-full bg-[#FF3B30] text-white px-3 py-1 text-xs font-medium"
+                  >
+                    Kes
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="mt-6 pt-4 border-t border-black/5 flex items-center justify-between text-[11px] text-[#86868B]">
+                <span className="inline-flex items-center gap-1.5 font-mono truncate">
+                  <ShieldCheck className="w-3.5 h-3.5 text-[#0071E3] shrink-0" />
+                  {branding.serverUrl}
+                </span>
+                {branding.lockServerConfig && <Lock className="w-3.5 h-3.5 shrink-0" />}
+              </div>
+            )}
+          </div>
+
+          {/* Uzak Masaüstüne Bağlan */}
+          <form onSubmit={(e) => handleConnect(e)} className="apple-card p-7 flex flex-col justify-between">
+            <div className="space-y-4">
+              <span className="text-xs font-semibold uppercase tracking-wider text-[#86868B]">
+                Uzak Masaüstüne Bağlan
+              </span>
+
+              <div>
+                <label className="block text-xs font-medium text-[#6E6E73] mb-1.5">
+                  Hedef Adres (9 Haneli Kod)
+                </label>
+                <div className="relative">
+                  <Monitor className="w-4 h-4 text-[#86868B] absolute left-3.5 top-1/2 -translate-y-1/2" />
+                  <input
+                    value={targetId}
+                    onChange={(e) => setTargetId(formatAysId(e.target.value))}
+                    placeholder="482 910 334"
+                    maxLength={11}
+                    className="w-full apple-input pl-10 pr-4 py-3 text-base font-medium tabular-nums"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-[#6E6E73] mb-1.5">
+                  Şifre <span className="text-[#86868B]">(Opsiyonel)</span>
+                </label>
+                <div className="relative">
+                  <KeyRound className="w-4 h-4 text-[#86868B] absolute left-3.5 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="password"
+                    value={connectPass}
+                    onChange={(e) => setConnectPass(e.target.value)}
+                    placeholder="Gözetimsiz erişim şifresi"
+                    className="w-full apple-input pl-10 pr-4 py-2.5 text-sm"
+                  />
+                </div>
+              </div>
+
+              {errorText && (
+                <div className="rounded-xl bg-[#FF3B30]/10 text-[#D70015] px-3.5 py-2 text-xs font-medium">
+                  {errorText}
+                </div>
+              )}
+            </div>
+
+            <button
+              type="submit"
+              disabled={!wsConnected}
+              style={{ backgroundColor: branding.accentColor }}
+              className="mt-6 w-full rounded-full text-white py-3 text-sm font-medium shadow-sm hover:opacity-95 disabled:opacity-50 transition"
+            >
+              Bağlan
+            </button>
+          </form>
+        </div>
+
+        {/* Host Modunda Sohbet & Dosya Paylaşım Paneli */}
+        {sessionRole === 'host' && (
+          <div className="apple-card p-6 space-y-3">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-semibold uppercase tracking-wider text-[#86868B] inline-flex items-center gap-1.5">
+                <MessageSquare className="w-3.5 h-3.5 text-[#0071E3]" /> Oturum Sohbeti & Dosya Paylaşımı
+              </span>
+              <label className="cursor-pointer inline-flex items-center gap-1.5 rounded-full bg-[#F5F5F7] hover:bg-[#E8E8ED] px-3 py-1.5 text-xs font-medium transition">
+                <FileUp className="w-3.5 h-3.5 text-[#0071E3]" /> Sohbete Dosya Yükle
+                <input
+                  type="file"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    if (f) sendFile(f, 'chat');
+                    e.target.value = '';
+                  }}
+                  className="hidden"
+                />
+              </label>
+            </div>
+
+            <div className="max-h-56 overflow-y-auto space-y-2 text-xs">
+              {chatLogs.length === 0 && (
+                <p className="text-[#86868B] text-center py-4">
+                  Henüz mesaj veya dosya yok. Dosya yükleyip karşı tarafa gönderebilirsiniz.
+                </p>
+              )}
+              {chatLogs.map((c) => (
+                <div key={c.id} className="rounded-xl bg-[#F5F5F7] px-3.5 py-2.5">
+                  <div className="flex justify-between text-[10px] text-[#6E6E73]">
+                    <span className="font-medium">{c.sender}</span>
+                    <span>{c.timestamp}</span>
+                  </div>
+                  {c.text && <p className="mt-0.5 text-[13px]">{c.text}</p>}
+                  {c.file && (
+                    <div className="mt-1.5 flex items-center justify-between gap-2 rounded-lg bg-white p-2 border border-black/5">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <FileText className="w-4 h-4 text-[#0071E3] shrink-0" />
+                        <div className="min-w-0">
+                          <div className="font-medium truncate">{c.file.name}</div>
+                          <div className="text-[10px] text-[#86868B]">{formatBytes(c.file.size)}</div>
+                        </div>
+                      </div>
+                      <button
+                        onClick={() => downloadChatFile(c.file!)}
+                        className="inline-flex items-center gap-1 rounded-full bg-[#0071E3] text-white px-3 py-1 text-[11px] font-medium shrink-0"
+                      >
+                        <Download className="w-3 h-3" /> İndir
+                      </button>
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+
+            <form onSubmit={sendChat} className="flex items-center gap-2 pt-1">
+              <input
+                value={chatInput}
+                onChange={(e) => setChatInput(e.target.value)}
+                placeholder="Karşı tarafa mesaj yazın..."
+                className="flex-1 apple-input px-3.5 py-2 text-xs"
+              />
+              <button
+                type="submit"
+                style={{ backgroundColor: branding.accentColor }}
+                className="rounded-full text-white px-4 py-2 text-xs font-medium"
+              >
+                Gönder
+              </button>
+            </form>
+          </div>
+        )}
+
+        {/* Son Bağlantılar / Adres Defteri */}
+        {savedDevices.length > 0 && (
+          <div className="apple-card p-6">
+            <div className="flex items-center justify-between mb-3.5">
+              <span className="text-xs font-semibold uppercase tracking-wider text-[#86868B] inline-flex items-center gap-1.5">
+                <Bookmark className="w-3.5 h-3.5" /> Son Bağlanılan Cihazlar
+              </span>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-3">
+              {savedDevices.map((d) => (
+                <div
+                  key={d.id}
+                  className="rounded-2xl bg-[#F5F5F7] hover:bg-[#ECECF0] p-3.5 flex items-center justify-between transition group"
+                >
+                  <button
+                    onClick={() => handleConnect(undefined, d.id)}
+                    className="text-left min-w-0 flex-1"
+                  >
+                    <div className="text-sm font-semibold tabular-nums">{formatAysId(d.id)}</div>
+                    <div className="text-[11px] text-[#6E6E73] truncate">{d.alias}</div>
+                  </button>
+                  <button
+                    onClick={() => {
+                      const next = savedDevices.filter((x) => x.id !== d.id);
+                      setSavedDevices(next);
+                      localStorage.setItem('aysdesk_saved_devices', JSON.stringify(next));
+                    }}
+                    className="opacity-0 group-hover:opacity-100 text-[#86868B] hover:text-[#FF3B30] p-1 transition"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+      </main>
+
+      {toastText && (
+        <div className="fixed bottom-14 left-1/2 -translate-x-1/2 rounded-full bg-[#1D1D1F] text-white px-4 py-2 text-xs font-medium shadow-xl">
+          {toastText}
+        </div>
+      )}
+
+      {/* Sabit Zarif AysDesk / Alaca Yazılım İmzası */}
+      <footer className="px-6 py-3.5 border-t border-black/[0.06] bg-white/60 flex items-center justify-between text-[11px] text-[#86868B]">
+        <span>{hostname}</span>
+        <span className="inline-flex items-center gap-1.5 font-medium text-[#6E6E73]">
+          <img src="./alaca-logo.png" alt="Alaca" className="h-3.5 w-3.5 object-contain" />
+          {branding.poweredByText}
+        </span>
+      </footer>
+
+      {/* Ayarlar Modalı */}
+      {settingsOpen && (
+        <div className="fixed inset-0 z-50 bg-black/30 backdrop-blur-sm flex items-center justify-center p-4">
+          <form onSubmit={saveSettings} className="w-full max-w-md rounded-[24px] bg-white p-6 shadow-2xl space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-semibold">Bağlantı & Güvenlik Ayarları</h3>
+              <button type="button" onClick={() => setSettingsOpen(false)}>
+                <X className="w-4 h-4 text-[#86868B]" />
+              </button>
+            </div>
+
+            <div>
+              <div className="flex items-center justify-between mb-1">
+                <label className="text-xs font-medium text-[#6E6E73]">Sunucu Adresi (IP / URL)</label>
+                {branding.lockServerConfig && (
+                  <span className="inline-flex items-center gap-1 text-[10px] font-medium text-[#FF9500]">
+                    <Lock className="w-3 h-3" /> Yönetici tarafından kilitli
+                  </span>
+                )}
+              </div>
+              <input
+                disabled={branding.lockServerConfig}
+                value={editServerUrl}
+                onChange={(e) => setEditServerUrl(e.target.value)}
+                placeholder="ws://192.168.1.10:8787"
+                className="w-full apple-input px-3.5 py-2.5 text-xs font-mono disabled:opacity-60"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-[#6E6E73] mb-1">
+                Sunucu Public Key
+              </label>
+              <input
+                disabled={branding.lockServerConfig}
+                value={editPublicKey}
+                onChange={(e) => setEditPublicKey(e.target.value)}
+                placeholder="AYSDESK-PUB-..."
+                className="w-full apple-input px-3.5 py-2.5 text-xs font-mono disabled:opacity-60"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-[#6E6E73] mb-1">
+                Gözetimsiz Erişim Şifresi (Bu Cihaz İçin)
+              </label>
+              <input
+                type="password"
+                value={unattendedPass}
+                onChange={(e) => setUnattendedPass(e.target.value)}
+                placeholder="Boş bırakılırsa her bağlantıda onay istenir"
+                className="w-full apple-input px-3.5 py-2.5 text-sm"
+              />
+            </div>
+
+            <div className="pt-2 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setSettingsOpen(false)}
+                className="rounded-full bg-[#F5F5F7] px-4 py-2 text-xs font-medium"
+              >
+                Vazgeç
+              </button>
+              <button
+                type="submit"
+                style={{ backgroundColor: branding.accentColor }}
+                className="rounded-full text-white px-5 py-2 text-xs font-medium"
+              >
+                Kaydet
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Gelen Bağlantı İsteği Popup */}
+      {incoming && (
+        <div className="fixed inset-0 z-50 bg-black/30 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="w-full max-w-md rounded-[26px] bg-white p-6 shadow-2xl">
+            <h3 className="text-lg font-semibold">Bağlantı İsteği</h3>
+            <p className="text-xs text-[#6E6E73] mt-1">
+              {incoming.requesterName} ({formatAysId(incoming.fromId)}) · {incoming.requesterIp}
+            </p>
+            <div className="mt-4 space-y-2 rounded-2xl bg-[#F5F5F7] p-4 text-xs">
+              {(
+                [
+                  ['controlInput', 'Klavye ve Fare Kontrolü'],
+                  ['clipboard', 'Pano Paylaşımı'],
+                  ['fileTransfer', 'Dosya Transferi'],
+                ] as const
+              ).map(([k, label]) => (
+                <label key={k} className="flex items-center justify-between cursor-pointer">
+                  <span>{label}</span>
+                  <input
+                    type="checkbox"
+                    checked={perms[k]}
+                    onChange={(e) => setPerms((p) => ({ ...p, [k]: e.target.checked }))}
+                    className="accent-[#0071E3]"
+                  />
+                </label>
+              ))}
+            </div>
+            <div className="mt-5 grid grid-cols-2 gap-3">
+              <button
+                onClick={() => {
+                  sendSignal({
+                    type: 'connect-response',
+                    sessionId: incoming.sessionId,
+                    targetId: incoming.fromId,
+                    accepted: false,
+                    reason: 'Kullanıcı reddetti.',
+                  });
+                  setIncoming(null);
+                }}
+                className="rounded-full bg-[#F5F5F7] py-2.5 text-xs font-medium"
+              >
+                Reddet
+              </button>
+              <button
+                onClick={() => acceptSessionAsHost(incoming)}
+                className="rounded-full bg-[#34C759] text-white py-2.5 text-xs font-medium"
+              >
+                Kabul Et
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

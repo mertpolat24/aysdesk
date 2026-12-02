@@ -1,0 +1,23 @@
+{
+  "name": "aysdesk",
+  "version": "1.0.0",
+  "private": true,
+  "description": "AysDesk - Open-source, white-label, self-hostable Remote Desktop by Alaca Yazilim",
+  "workspaces": [
+    "shared",
+    "server",
+    "web",
+    "desktop"
+  ],
+  "scripts": {
+    "dev:server": "npm --workspace=server run dev",
+    "dev:web": "npm --workspace=web run dev",
+    "dev:desktop": "npm --workspace=desktop run dev",
+    "build:server": "npm --workspace=server run build",
+    "build:web": "npm --workspace=web run build",
+    "build:desktop": "npm --workspace=desktop run build",
+    "build:all": "npm run build:server && npm run build:web && npm run build:desktop",
+    "build:template-exe": "npm --workspace=desktop run build:portable",
+    "start": "npm --workspace=server run start"
+  }
+}

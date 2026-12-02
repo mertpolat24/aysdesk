@@ -1,0 +1,344 @@
+import crypto from 'node:crypto';
+import type { IncomingMessage } from 'node:http';
+import { WebSocketServer, WebSocket } from 'ws';
+import type { Server as HttpServer } from 'node:http';
+import type { AuditLogEntry, PeerInfo, SignalMessage } from '@aysdesk/shared';
+import type { ServerIdentity } from './keys.js';
+import { isIpAllowed, normalizeIp, type SecuritySettings } from './security.js';
+
+interface ConnectedPeer {
+  info: PeerInfo;
+  socket: WebSocket;
+  unattendedPasswordHash?: string;
+}
+
+export interface ActiveSession {
+  sessionId: string;
+  callerId: string;
+  calleeId: string;
+  startedAt: string;
+  accepted: boolean;
+}
+
+export class AysSignalingServer {
+  private wss: WebSocketServer;
+  private peers = new Map<string, ConnectedPeer>();
+  private socketToId = new Map<WebSocket, string>();
+  private sessions = new Map<string, ActiveSession>();
+  private logs: AuditLogEntry[] = [];
+
+  constructor(
+    httpServer: HttpServer,
+    private identity: ServerIdentity,
+    private getSecurity: () => SecuritySettings,
+  ) {
+    this.wss = new WebSocketServer({ server: httpServer, path: '/ws' });
+    this.wss.on('connection', (ws, req) => this.handleConnection(ws, req));
+  }
+
+  public addAuditLog(entry: Omit<AuditLogEntry, 'id' | 'timestamp'>): void {
+    const full: AuditLogEntry = {
+      id: crypto.randomUUID().slice(0, 8),
+      timestamp: new Date().toISOString(),
+      ...entry,
+    };
+    this.logs.unshift(full);
+    if (this.logs.length > 250) {
+      this.logs.length = 250;
+    }
+  }
+
+  public getPeers(): PeerInfo[] {
+    return Array.from(this.peers.values()).map((p) => p.info);
+  }
+
+  public getSessions(): ActiveSession[] {
+    return Array.from(this.sessions.values());
+  }
+
+  public getLogs(): AuditLogEntry[] {
+    return this.logs;
+  }
+
+  public terminateSession(sessionId: string, reason = 'Oturum sonlandırıldı.'): void {
+    const session = this.sessions.get(sessionId);
+    if (!session) return;
+    this.sessions.delete(sessionId);
+    for (const id of [session.callerId, session.calleeId]) {
+      const peer = this.peers.get(id);
+      if (peer) {
+        this.send(peer.socket, {
+          type: 'session-end',
+          sessionId,
+          targetId: id,
+          reason,
+        });
+      }
+    }
+    this.addAuditLog({
+      event: 'SESSION_ENDED',
+      sourceId: session.callerId,
+      targetId: session.calleeId,
+      detail: `${reason} (${sessionId})`,
+    });
+  }
+
+  private generateNineDigitId(preferred?: string): string {
+    const clean = (preferred || '').replace(/\D/g, '');
+    if (clean.length === 9 && !this.peers.has(clean)) {
+      return clean;
+    }
+    for (let i = 0; i < 50; i++) {
+      const id = String(crypto.randomInt(100_000_000, 999_999_999));
+      if (!this.peers.has(id)) return id;
+    }
+    return String(Date.now()).slice(-9);
+  }
+
+  private send(ws: WebSocket, msg: SignalMessage): void {
+    if (ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify(msg));
+    }
+  }
+
+  private handleConnection(ws: WebSocket, req: IncomingMessage): void {
+    const rawIp =
+      (req.headers['x-forwarded-for'] as string | undefined) || req.socket.remoteAddress;
+    const ip = normalizeIp(rawIp);
+    const security = this.getSecurity();
+
+    if (!isIpAllowed(ip, security)) {
+      this.addAuditLog({
+        event: 'IP_BLOCKED',
+        ip,
+        detail: `İzin verilmeyen IP adresi engellendi (${ip})`,
+      });
+      this.send(ws, {
+        type: 'error',
+        code: 'IP_BLOCKED',
+        message: 'Bu sunucuya IP adresinizle erişim yetkiniz bulunmuyor.',
+      });
+      ws.close(4003, 'IP Blocked');
+      return;
+    }
+
+    ws.on('message', (raw) => {
+      try {
+        const msg = JSON.parse(raw.toString()) as SignalMessage;
+        this.handleMessage(ws, ip, msg);
+      } catch {
+        this.send(ws, {
+          type: 'error',
+          code: 'BAD_PAYLOAD',
+          message: 'Geçersiz sinyal mesajı.',
+        });
+      }
+    });
+
+    ws.on('close', () => {
+      const id = this.socketToId.get(ws);
+      if (id) {
+        this.peers.delete(id);
+        this.socketToId.delete(ws);
+        // İlgili aktif oturumları temizle
+        for (const [sid, session] of this.sessions.entries()) {
+          if (session.callerId === id || session.calleeId === id) {
+            const otherId = session.callerId === id ? session.calleeId : session.callerId;
+            const other = this.peers.get(otherId);
+            if (other) {
+              this.send(other.socket, {
+                type: 'session-end',
+                sessionId: sid,
+                targetId: otherId,
+                reason: 'Karşı taraf bağlantıyı kapattı.',
+              });
+            }
+            this.sessions.delete(sid);
+          }
+        }
+        this.addAuditLog({
+          event: 'PEER_DISCONNECT',
+          sourceId: id,
+          ip,
+          detail: `Cihaz çevrimdışı oldu (${id})`,
+        });
+      }
+    });
+  }
+
+  private handleMessage(ws: WebSocket, ip: string, msg: SignalMessage): void {
+    const security = this.getSecurity();
+
+    if (msg.type === 'register') {
+      const existingId = this.socketToId.get(ws);
+      if (existingId) {
+        this.peers.delete(existingId);
+      }
+      const id = this.generateNineDigitId(msg.preferredId);
+      const peer: ConnectedPeer = {
+        socket: ws,
+        unattendedPasswordHash: msg.unattendedPasswordHash,
+        info: {
+          id,
+          displayName: msg.displayName || `Cihaz-${id.slice(-4)}`,
+          platform: msg.platform || 'web',
+          ip,
+          online: true,
+          connectedAt: new Date().toISOString(),
+          hasUnattendedPassword: Boolean(msg.hasUnattendedPassword && msg.unattendedPasswordHash),
+        },
+      };
+      this.peers.set(id, peer);
+      this.socketToId.set(ws, id);
+
+      const iceServers: Array<{ urls: string | string[]; username?: string; credential?: string }> =
+        security.turnUrls.map((url) =>
+          security.turnUsername
+            ? { urls: url, username: security.turnUsername, credential: security.turnCredential }
+            : { urls: url },
+        );
+
+      this.send(ws, {
+        type: 'registered',
+        id,
+        serverPublicKey: this.identity.publicKey,
+        iceServers,
+      });
+
+      this.addAuditLog({
+        event: 'PEER_REGISTER',
+        sourceId: id,
+        ip,
+        detail: `${peer.info.displayName} (${peer.info.platform}) bağlandı.`,
+      });
+      return;
+    }
+
+    const senderId = this.socketToId.get(ws);
+    if (!senderId) {
+      this.send(ws, {
+        type: 'error',
+        code: 'UNREGISTERED',
+        message: 'Önce cihaz kaydı yapılmalıdır.',
+      });
+      return;
+    }
+
+    if (msg.type === 'connect-request') {
+      const targetId = msg.targetId.replace(/\D/g, '');
+      const target = this.peers.get(targetId);
+      if (!target) {
+        this.send(ws, {
+          type: 'error',
+          code: 'PEER_OFFLINE',
+          message: `${targetId} numaralı cihaz çevrimdışı veya bulunamadı.`,
+        });
+        return;
+      }
+      if (targetId === senderId) {
+        this.send(ws, {
+          type: 'error',
+          code: 'SELF_CONNECT',
+          message: 'Kendi cihazınıza bağlanamazsınız.',
+        });
+        return;
+      }
+
+      const sessionId = crypto.randomUUID().slice(0, 12);
+      const passwordHash = msg.password
+        ? crypto.createHash('sha256').update(msg.password).digest('hex')
+        : '';
+      const passwordValid = Boolean(
+        target.unattendedPasswordHash &&
+          passwordHash &&
+          target.unattendedPasswordHash === passwordHash,
+      );
+
+      this.sessions.set(sessionId, {
+        sessionId,
+        callerId: senderId,
+        calleeId: targetId,
+        startedAt: new Date().toISOString(),
+        accepted: false,
+      });
+
+      this.addAuditLog({
+        event: 'SESSION_REQUEST',
+        sourceId: senderId,
+        targetId,
+        ip,
+        detail: `${msg.requesterName || senderId} → ${targetId} bağlantı isteği gönderdi.`,
+      });
+
+      this.send(target.socket, {
+        type: 'incoming-request',
+        sessionId,
+        fromId: senderId,
+        requesterName: msg.requesterName || `Kullanıcı ${senderId.slice(-4)}`,
+        requesterIp: ip,
+        passwordValid,
+      });
+      return;
+    }
+
+    if (msg.type === 'connect-response') {
+      const session = this.sessions.get(msg.sessionId);
+      const target = this.peers.get(msg.targetId);
+      if (!session || !target) return;
+
+      if (msg.accepted) {
+        session.accepted = true;
+        this.addAuditLog({
+          event: 'SESSION_ACCEPTED',
+          sourceId: senderId,
+          targetId: msg.targetId,
+          ip,
+          detail: `Oturum onaylandı (${msg.sessionId}).`,
+        });
+      } else {
+        this.sessions.delete(msg.sessionId);
+        this.addAuditLog({
+          event: 'SESSION_REJECTED',
+          sourceId: senderId,
+          targetId: msg.targetId,
+          ip,
+          detail: `Oturum reddedildi: ${msg.reason || 'Kullanıcı reddetti'}`,
+        });
+      }
+
+      this.send(target.socket, { ...msg, targetId: senderId });
+      return;
+    }
+
+    if (msg.type === 'webrtc-offer' || msg.type === 'webrtc-answer' || msg.type === 'webrtc-ice') {
+      const session = this.sessions.get(msg.sessionId);
+      const resolvedTargetId =
+        msg.targetId ||
+        (session ? (session.callerId === senderId ? session.calleeId : session.callerId) : '');
+      const target = this.peers.get(resolvedTargetId);
+      if (target) {
+        this.send(target.socket, { ...msg, targetId: senderId });
+      }
+      return;
+    }
+
+    if (msg.type === 'session-end') {
+      const session = this.sessions.get(msg.sessionId);
+      const resolvedTargetId =
+        msg.targetId ||
+        (session ? (session.callerId === senderId ? session.calleeId : session.callerId) : '');
+      this.sessions.delete(msg.sessionId);
+      const target = this.peers.get(resolvedTargetId);
+      if (target) {
+        this.send(target.socket, { ...msg, targetId: senderId });
+      }
+      this.addAuditLog({
+        event: 'SESSION_ENDED',
+        sourceId: senderId,
+        targetId: resolvedTargetId,
+        ip,
+        detail: `Oturum sonlandırıldı (${msg.sessionId}).`,
+      });
+    }
+  }
+}

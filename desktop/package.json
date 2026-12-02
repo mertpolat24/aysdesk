@@ -1,0 +1,61 @@
+{
+  "name": "@aysdesk/desktop",
+  "version": "1.0.0",
+  "private": true,
+  "description": "AysDesk Remote Desktop Client by Alaca Yazilim",
+  "author": "Alaca Yazilim",
+  "main": "dist-electron/main.cjs",
+  "scripts": {
+    "dev": "vite",
+    "build:electron": "esbuild electron/main.ts --bundle --platform=node --format=cjs --external:electron --external:koffi --outfile=dist-electron/main.cjs && esbuild electron/preload.ts --bundle --platform=node --format=cjs --external:electron --outfile=dist-electron/preload.cjs",
+    "build": "vite build && npm run build:electron",
+    "build:portable": "npm run build && electron-builder --win portable && node scripts/copy-template.mjs",
+    "start": "npm run build:electron && electron ."
+  },
+  "build": {
+    "appId": "com.alacayazilim.aysdesk",
+    "productName": "AysDesk",
+    "electronVersion": "33.2.1",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "dist/**/*",
+      "dist-electron/**/*"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "signAndEditExecutable": false
+    },
+    "portable": {
+      "artifactName": "AysDesk-template.exe"
+    }
+  },
+  "dependencies": {
+    "koffi": "^2.9.2",
+    "lucide-react": "^0.468.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.0.0",
+    "@types/node": "^22.10.2",
+    "@types/react": "^18.3.12",
+    "@types/react-dom": "^18.3.1",
+    "@vitejs/plugin-react": "^4.3.4",
+    "app-builder-bin": "^5.0.0-alpha.10",
+    "electron": "33.2.1",
+    "electron-builder": "^25.1.8",
+    "esbuild": "^0.24.2",
+    "tailwindcss": "^4.0.0",
+    "typescript": "^5.7.2",
+    "vite": "^6.0.3"
+  }
+}
