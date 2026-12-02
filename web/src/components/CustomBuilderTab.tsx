@@ -40,9 +40,49 @@ export const CustomBuilderTab: React.FC<Props> = ({
     if (!file) return;
     const reader = new FileReader();
     reader.onload = () => {
-      setConfig((prev) => ({ ...prev, logoDataUrl: String(reader.result || '') }));
+      const rawUrl = String(reader.result || '');
+      // Hangi format yüklenirse yüklensin (PNG/JPG/SVG/WebP) 256x256 PNG'ye çevir ki Windows .exe ikonu %100 değişsin
+      const img = new Image();
+      img.onload = () => {
+        const canvas = document.createElement('canvas');
+        canvas.width = 256;
+        canvas.height = 256;
+        const ctx = canvas.getContext('2d');
+        if (ctx) {
+          ctx.clearRect(0, 0, 256, 256);
+          const ratio = Math.min(256 / img.width, 256 / img.height);
+          const w = img.width * ratio;
+          const h = img.height * ratio;
+          ctx.drawImage(img, (256 - w) / 2, (256 - h) / 2, w, h);
+          setConfig((prev) => ({ ...prev, logoDataUrl: canvas.toDataURL('image/png') }));
+        } else {
+          setConfig((prev) => ({ ...prev, logoDataUrl: rawUrl }));
+        }
+      };
+      img.onerror = () => setConfig((prev) => ({ ...prev, logoDataUrl: rawUrl }));
+      img.src = rawUrl;
     };
     reader.readAsDataURL(file);
+  };
+
+  const computeSafeExeBase = () => {
+    const trMap: Record<string, string> = {
+      ç: 'c', Ç: 'C', ğ: 'g', Ğ: 'G', ı: 'i', İ: 'I', ö: 'o', Ö: 'O', ş: 's', Ş: 'S', ü: 'u', Ü: 'U',
+    };
+    const effectiveName =
+      config.appName.trim() && config.appName.trim() !== 'AysDesk'
+        ? config.appName.trim()
+        : config.companyName.trim() && config.companyName.trim() !== 'Alaca Yazılım'
+          ? config.companyName.trim()
+          : config.appName.trim() || 'AysDeskCustom';
+    return (
+      effectiveName
+        .split('')
+        .map((c) => trMap[c] || c)
+        .join('')
+        .replace(/[^a-zA-Z0-9_-]+/g, '')
+        .slice(0, 40) || 'AysDeskCustom'
+    );
   };
 
   const handleBuild = async (e: React.FormEvent) => {
@@ -51,8 +91,16 @@ export const CustomBuilderTab: React.FC<Props> = ({
     setBuildResult(null);
 
     try {
+      const effectiveAppName =
+        config.appName.trim() && config.appName.trim() !== 'AysDesk'
+          ? config.appName.trim()
+          : config.companyName.trim() && config.companyName.trim() !== 'Alaca Yazılım'
+            ? config.companyName.trim()
+            : config.appName.trim() || 'AysDesk';
+
       const payload: BrandingConfig = {
         ...config,
+        appName: effectiveAppName,
         ipWhitelist: ipText
           .split(/[\n,]/)
           .map((s) => s.trim())
@@ -68,15 +116,7 @@ export const CustomBuilderTab: React.FC<Props> = ({
       const mode = res.headers.get('X-AysDesk-Build-Mode') || 'config';
       const headerName = res.headers.get('X-AysDesk-Filename');
       const blob = await res.blob();
-      const trMap: Record<string, string> = {
-        ç: 'c', Ç: 'C', ğ: 'g', Ğ: 'G', ı: 'i', İ: 'I', ö: 'o', Ö: 'O', ş: 's', Ş: 'S', ü: 'u', Ü: 'U',
-      };
-      const safeName =
-        (config.appName || '')
-          .split('')
-          .map((c) => trMap[c] || c)
-          .join('')
-          .replace(/[^a-zA-Z0-9_-]+/g, '') || 'AysDeskCustom';
+      const safeName = computeSafeExeBase();
       const filename = headerName || (mode === 'exe' ? `${safeName}.exe` : `${safeName}.aysdesk.json`);
 
       const url = URL.createObjectURL(blob);
@@ -283,8 +323,8 @@ export const CustomBuilderTab: React.FC<Props> = ({
             {building
               ? 'Oluşturuluyor...'
               : hasTemplateExe
-                ? `${config.appName || 'AysDesk'}.exe Oluştur ve İndir`
-                : `${config.appName || 'AysDesk'} Özel Paketini İndir`}
+                ? `${computeSafeExeBase()}.exe Oluştur ve İndir`
+                : `${computeSafeExeBase()} Özel Paketini İndir`}
           </button>
         </form>
 

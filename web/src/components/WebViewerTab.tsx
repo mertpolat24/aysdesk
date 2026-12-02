@@ -42,6 +42,7 @@ interface IncomingReq {
 interface ChatItem {
   id: string;
   sender: string;
+  isMe: boolean;
   timestamp: string;
   text?: string;
   file?: {
@@ -91,6 +92,7 @@ export const WebViewerTab: React.FC<Props> = ({ initialTargetId = '', serverUrl 
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [isDraggingFile, setIsDraggingFile] = useState(false);
   const [toastText, setToastText] = useState('');
+  const [disconnectAlert, setDisconnectAlert] = useState('');
 
   const wsRef = useRef<WebSocket | null>(null);
   const pcRef = useRef<RTCPeerConnection | null>(null);
@@ -103,6 +105,8 @@ export const WebViewerTab: React.FC<Props> = ({ initialTargetId = '', serverUrl 
   const pendingTargetIdRef = useRef<string>('');
   const myIdRef = useRef<string>('');
   const chatOpenRef = useRef<boolean>(false);
+  const localDisconnectRef = useRef<boolean>(false);
+  const wasInSessionRef = useRef<boolean>(false);
   const pendingIceRef = useRef<RTCIceCandidateInit[]>([]);
   const iceServersRef = useRef<RTCIceServer[]>([{ urls: 'stun:stun.l.google.com:19302' }]);
   const fileBuffersRef = useRef<
@@ -159,14 +163,23 @@ export const WebViewerTab: React.FC<Props> = ({ initialTargetId = '', serverUrl 
     }
   };
 
-  const cleanupPeer = () => {
+  const cleanupPeer = (remoteClosedReason?: string) => {
+    const hadSession = wasInSessionRef.current;
+    wasInSessionRef.current = false;
     if (document.fullscreenElement) {
       document.exitFullscreen().catch(() => {});
     }
-    dcRef.current?.close();
-    dcRef.current = null;
-    pcRef.current?.close();
-    pcRef.current = null;
+    if (dcRef.current) {
+      dcRef.current.onclose = null;
+      dcRef.current.close();
+      dcRef.current = null;
+    }
+    if (pcRef.current) {
+      pcRef.current.onconnectionstatechange = null;
+      pcRef.current.oniceconnectionstatechange = null;
+      pcRef.current.close();
+      pcRef.current = null;
+    }
     if (localStreamRef.current) {
       localStreamRef.current.getTracks().forEach((t) => t.stop());
       localStreamRef.current = null;
@@ -185,6 +198,11 @@ export const WebViewerTab: React.FC<Props> = ({ initialTargetId = '', serverUrl 
     setActivePeerId('');
     sessionIdRef.current = '';
     peerIdRef.current = '';
+
+    if (hadSession && !localDisconnectRef.current) {
+      setDisconnectAlert(remoteClosedReason || 'Karşı taraf bağlantıyı kapattı.');
+    }
+    localDisconnectRef.current = false;
   };
 
   const flushPendingIce = async (pc: RTCPeerConnection) => {
@@ -246,7 +264,7 @@ export const WebViewerTab: React.FC<Props> = ({ initialTargetId = '', serverUrl 
   const wireDataChannel = (dc: RTCDataChannel) => {
     dcRef.current = dc;
     dc.onclose = () => {
-      cleanupPeer();
+      cleanupPeer('Karşı taraf bağlantıyı kapattı.');
       setStatusText('Oturum kapandı.');
     };
     dc.onmessage = (ev) => {
@@ -255,7 +273,7 @@ export const WebViewerTab: React.FC<Props> = ({ initialTargetId = '', serverUrl 
         if (evt.type === 'chat') {
           setChatLogs((prev) => [
             ...prev,
-            { id: `${Date.now()}-${Math.random()}`, sender: evt.sender, text: evt.text, timestamp: evt.timestamp },
+            { id: `${Date.now()}-${Math.random()}`, sender: evt.sender, isMe: false, text: evt.text, timestamp: evt.timestamp },
           ]);
           if (!chatOpenRef.current) setUnreadChat((n) => n + 1);
         } else if (evt.type === 'clipboard-sync' && navigator.clipboard) {
@@ -297,6 +315,7 @@ export const WebViewerTab: React.FC<Props> = ({ initialTargetId = '', serverUrl 
               {
                 id: `${Date.now()}-${Math.random()}`,
                 sender: 'Karşı Taraf',
+                isMe: false,
                 timestamp,
                 file: { name: entry.name, size: entry.size, mime: entry.mime, dataUrl },
               },
@@ -345,6 +364,7 @@ export const WebViewerTab: React.FC<Props> = ({ initialTargetId = '', serverUrl 
         {
           id: transferId,
           sender: 'Siz',
+          isMe: true,
           timestamp,
           file: {
             name: file.name,
@@ -413,6 +433,9 @@ export const WebViewerTab: React.FC<Props> = ({ initialTargetId = '', serverUrl 
         const remoteId = msg.targetId || pendingTargetIdRef.current;
         sessionIdRef.current = msg.sessionId;
         peerIdRef.current = remoteId;
+        wasInSessionRef.current = true;
+        localDisconnectRef.current = false;
+        setDisconnectAlert('');
         setActivePeerId(remoteId);
         setSessionRole('viewer');
         setInSession(true);
@@ -461,8 +484,8 @@ export const WebViewerTab: React.FC<Props> = ({ initialTargetId = '', serverUrl 
           }
         }
       } else if (msg.type === 'session-end') {
-        cleanupPeer();
-        setStatusText(msg.reason || 'Oturum sonlandırıldı.');
+        cleanupPeer(msg.reason || 'Karşı taraf bağlantıyı kapattı.');
+        setStatusText(msg.reason || 'Karşı taraf bağlantıyı kapattı.');
       }
     };
 
@@ -551,12 +574,13 @@ export const WebViewerTab: React.FC<Props> = ({ initialTargetId = '', serverUrl 
   };
 
   const handleDisconnect = () => {
+    localDisconnectRef.current = true;
     if (sessionIdRef.current) {
       sendSignal({
         type: 'session-end',
         sessionId: sessionIdRef.current,
         targetId: peerIdRef.current,
-        reason: 'Oturum kapatıldı.',
+        reason: 'Karşı taraf bağlantıyı kapattı.',
       });
     }
     cleanupPeer();
@@ -592,7 +616,7 @@ export const WebViewerTab: React.FC<Props> = ({ initialTargetId = '', serverUrl 
     const timestamp = new Date().toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' });
     setChatLogs((prev) => [
       ...prev,
-      { id: `${Date.now()}`, sender: 'Siz', text: chatInput.trim(), timestamp },
+      { id: `${Date.now()}`, sender: 'Siz', isMe: true, text: chatInput.trim(), timestamp },
     ]);
     sendControl({
       type: 'chat',
@@ -797,54 +821,68 @@ export const WebViewerTab: React.FC<Props> = ({ initialTargetId = '', serverUrl 
             </div>
           )}
 
-          {/* Sohbet & Dosya Çekmecesi */}
+          {/* Apple iMessage Tarzı Sohbet & Dosya Çekmecesi */}
           {chatOpen && (
-            <div className="absolute right-4 top-4 bottom-4 w-80 rounded-2xl bg-[#1C1C22]/95 backdrop-blur-xl shadow-2xl border border-white/10 flex flex-col overflow-hidden text-[#1D1D1F] dark:text-[#F5F5F7]">
+            <div className="absolute right-4 top-4 bottom-4 w-80 rounded-[22px] bg-[#16161C]/95 backdrop-blur-2xl shadow-2xl border border-white/12 flex flex-col overflow-hidden text-white">
               <div className="flex items-center justify-between px-4 py-3 border-b border-white/10">
-                <span className="text-sm font-semibold">Sohbet & Dosyalar</span>
-                <button onClick={() => setChatOpen(false)} className="text-[#8E8E93] hover:text-white">
+                <span className="text-sm font-semibold text-white">Sohbet & Dosyalar</span>
+                <button onClick={() => setChatOpen(false)} className="text-white/60 hover:text-white">
                   <X className="w-4 h-4" />
                 </button>
               </div>
-              <div className="flex-1 overflow-y-auto p-3 space-y-2.5 text-sm">
+              <div className="flex-1 overflow-y-auto p-3.5 space-y-3 text-sm">
                 {chatLogs.length === 0 && (
-                  <p className="text-xs text-[#8E8E93] text-center mt-8">
+                  <p className="text-xs text-white/45 text-center mt-8">
                     Mesaj yazın veya dosya yükleyin.
                   </p>
                 )}
                 {chatLogs.map((c) => (
-                  <div key={c.id} className="rounded-xl bg-black/[0.04] dark:bg-white/[0.06] border border-black/[0.05] dark:border-white/[0.06] px-3 py-2">
-                    <div className="flex justify-between text-[11px] text-[#8E8E93]">
-                      <span className="font-medium text-[#6E6E73] dark:text-[#A1A1A6]">{c.sender}</span>
+                  <div
+                    key={c.id}
+                    className={`flex flex-col ${c.isMe ? 'items-end' : 'items-start'}`}
+                  >
+                    <div className="flex items-center gap-1.5 text-[10px] text-white/45 mb-1 px-1">
+                      <span className="font-medium">{c.sender}</span>
+                      <span>·</span>
                       <span>{c.timestamp}</span>
                     </div>
-                    {c.text && <p className="mt-1 text-[13px] text-[#1D1D1F] dark:text-[#F5F5F7]">{c.text}</p>}
-                    {c.file && (
-                      <div className="mt-1.5 flex items-center justify-between gap-2 rounded-lg bg-black/30 p-2">
-                        <div className="flex items-center gap-2 min-w-0">
-                          <FileText className="w-4 h-4 text-[#0A84FF] shrink-0" />
-                          <div className="min-w-0">
-                            <div className="text-xs font-medium truncate">{c.file.name}</div>
-                            <div className="text-[10px] text-[#8E8E93]">{formatBytes(c.file.size)}</div>
+                    <div
+                      className={`max-w-[88%] px-3.5 py-2.5 shadow-sm ${
+                        c.isMe
+                          ? 'bg-[#0A84FF] text-white rounded-[18px] rounded-br-[5px]'
+                          : 'bg-[#2C2C35] text-[#F5F5F7] rounded-[18px] rounded-bl-[5px]'
+                      }`}
+                    >
+                      {c.text && (
+                        <p className="text-[13px] leading-snug break-words">{c.text}</p>
+                      )}
+                      {c.file && (
+                        <div className="mt-1 flex items-center justify-between gap-2 rounded-xl bg-black/25 p-2">
+                          <div className="flex items-center gap-2 min-w-0">
+                            <FileText className="w-4 h-4 text-white shrink-0" />
+                            <div className="min-w-0">
+                              <div className="text-xs font-medium truncate text-white">{c.file.name}</div>
+                              <div className="text-[10px] text-white/70">{formatBytes(c.file.size)}</div>
+                            </div>
                           </div>
+                          <a
+                            href={c.file.dataUrl}
+                            download={c.file.name}
+                            className="inline-flex items-center gap-1 rounded-full bg-white text-[#1D1D1F] hover:bg-white/90 px-2.5 py-1 text-[11px] font-semibold shrink-0 transition"
+                          >
+                            <Download className="w-3 h-3" />
+                            İndir
+                          </a>
                         </div>
-                        <a
-                          href={c.file.dataUrl}
-                          download={c.file.name}
-                          className="inline-flex items-center gap-1 rounded-full bg-[#0A84FF] hover:bg-[#1E8FFF] text-white px-2.5 py-1 text-[11px] font-medium shrink-0 transition"
-                        >
-                          <Download className="w-3 h-3" />
-                          İndir
-                        </a>
-                      </div>
-                    )}
+                      )}
+                    </div>
                   </div>
                 ))}
               </div>
-              <form onSubmit={sendChat} className="p-2.5 border-t border-white/10 flex items-center gap-1.5">
+              <form onSubmit={sendChat} className="p-2.5 border-t border-white/10 flex items-center gap-1.5 bg-black/25">
                 <label
                   title="Sohbete dosya yükle"
-                  className="cursor-pointer rounded-xl bg-white/[0.08] hover:bg-white/[0.15] p-2 text-[#6E6E73] dark:text-[#A1A1A6] hover:text-white transition"
+                  className="cursor-pointer rounded-xl bg-white/10 hover:bg-white/20 p-2 text-white/80 hover:text-white transition"
                 >
                   <Paperclip className="w-4 h-4" />
                   <input
@@ -861,7 +899,7 @@ export const WebViewerTab: React.FC<Props> = ({ initialTargetId = '', serverUrl 
                   value={chatInput}
                   onChange={(e) => setChatInput(e.target.value)}
                   placeholder="Mesaj yazın..."
-                  className="flex-1 apple-input px-3 py-2 text-xs"
+                  className="flex-1 rounded-xl bg-white/10 border border-white/10 text-white placeholder:text-white/45 px-3 py-2 text-xs focus:outline-none focus:border-[#0A84FF]"
                 />
                 <button
                   type="submit"
@@ -879,6 +917,22 @@ export const WebViewerTab: React.FC<Props> = ({ initialTargetId = '', serverUrl 
 
   return (
     <div className="space-y-8">
+      {/* Karşı taraf bağlantıyı kapattığında Apple uyarı bildirimi */}
+      {disconnectAlert && (
+        <div className="max-w-xl mx-auto flex items-center justify-between gap-3 rounded-2xl bg-[#FF453A]/15 border border-[#FF453A]/35 px-5 py-3.5 text-sm text-[#FF453A] dark:text-[#FF6961] shadow-sm">
+          <div className="flex items-center gap-2.5 font-medium">
+            <PhoneOff className="w-4 h-4 shrink-0" />
+            <span>{disconnectAlert}</span>
+          </div>
+          <button
+            onClick={() => setDisconnectAlert('')}
+            className="rounded-full p-1 hover:bg-black/10 dark:hover:bg-white/10 transition"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
       {/* Hero Başlık */}
       <div className="text-center max-w-2xl mx-auto pt-2">
         <div className="inline-flex items-center gap-2 rounded-full bg-black/[0.04] dark:bg-white/[0.06] px-3.5 py-1.5 text-xs font-medium text-[#6E6E73] dark:text-[#A1A1A6] border border-black/[0.07] dark:border-white/[0.08] mb-4">

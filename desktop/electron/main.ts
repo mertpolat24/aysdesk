@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { app, BrowserWindow, clipboard, desktopCapturer, ipcMain, screen } from 'electron';
+import { app, BrowserWindow, clipboard, desktopCapturer, ipcMain, nativeImage, screen } from 'electron';
 import type { RemoteControlEvent, ScreenInfo } from '@aysdesk/shared';
 import { loadEffectiveBranding, saveUserServerSettings } from './config';
 import { injectRemoteInput } from './input';
@@ -100,14 +100,40 @@ function togglePrivacyWindows(enabled: boolean) {
   }
 }
 
+function resolveWindowIcon(branding: ReturnType<typeof loadEffectiveBranding>) {
+  if (branding.logoDataUrl && branding.logoDataUrl.startsWith('data:image/')) {
+    try {
+      const img = nativeImage.createFromDataURL(branding.logoDataUrl);
+      if (!img.isEmpty()) return img;
+    } catch {
+      // fallback
+    }
+  }
+  const icoCandidates = [
+    path.join(__dirname, '../dist/favicon.ico'),
+    path.join(__dirname, '../public/favicon.ico'),
+    path.join(__dirname, '../build/icon.ico'),
+  ];
+  for (const p of icoCandidates) {
+    if (fs.existsSync(p)) {
+      const img = nativeImage.createFromPath(p);
+      if (!img.isEmpty()) return img;
+    }
+  }
+  return undefined;
+}
+
 function createWindow() {
   const branding = loadEffectiveBranding();
+  app.setName(branding.appName || 'AysDesk');
+  const winIcon = resolveWindowIcon(branding);
 
   mainWindow = new BrowserWindow({
     width: 1020,
     height: 700,
     minWidth: 800,
     minHeight: 580,
+    icon: winIcon,
     title: `${branding.appName} — ${branding.poweredByText}`,
     backgroundColor: '#F5F5F7',
     autoHideMenuBar: true,

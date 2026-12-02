@@ -59,6 +59,7 @@ interface IncomingReq {
 interface ChatItem {
   id: string;
   sender: string;
+  isMe: boolean;
   timestamp: string;
   text?: string;
   file?: {
@@ -112,6 +113,7 @@ export default function App() {
   const [statusText, setStatusText] = useState('Bağlanıyor...');
   const [errorText, setErrorText] = useState('');
   const [toastText, setToastText] = useState('');
+  const [disconnectAlert, setDisconnectAlert] = useState('');
 
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [editServerUrl, setEditServerUrl] = useState('');
@@ -151,6 +153,8 @@ export default function App() {
   const peerIdRef = useRef('');
   const pendingTargetIdRef = useRef('');
   const chatOpenRef = useRef(false);
+  const localDisconnectRef = useRef(false);
+  const wasInSessionRef = useRef(false);
   const pendingIceRef = useRef<RTCIceCandidateInit[]>([]);
   const permsRef = useRef<SessionPermissions>(DEFAULT_BRANDING.defaultPermissions);
   const brandingRef = useRef<BrandingConfig>(DEFAULT_BRANDING);
@@ -237,14 +241,23 @@ export default function App() {
     }
   };
 
-  const cleanupPeer = () => {
+  const cleanupPeer = (remoteClosedReason?: string) => {
+    const hadSession = wasInSessionRef.current;
+    wasInSessionRef.current = false;
     if (document.fullscreenElement) {
       document.exitFullscreen().catch(() => {});
     }
-    dcRef.current?.close();
-    dcRef.current = null;
-    pcRef.current?.close();
-    pcRef.current = null;
+    if (dcRef.current) {
+      dcRef.current.onclose = null;
+      dcRef.current.close();
+      dcRef.current = null;
+    }
+    if (pcRef.current) {
+      pcRef.current.onconnectionstatechange = null;
+      pcRef.current.oniceconnectionstatechange = null;
+      pcRef.current.close();
+      pcRef.current = null;
+    }
     localStreamRef.current?.getTracks().forEach((t) => t.stop());
     localStreamRef.current = null;
     if (videoRef.current) videoRef.current.srcObject = null;
@@ -262,6 +275,10 @@ export default function App() {
     setUnreadChat(0);
     sessionIdRef.current = '';
     peerIdRef.current = '';
+    if (hadSession && !localDisconnectRef.current) {
+      setDisconnectAlert(remoteClosedReason || 'Karşı taraf bağlantıyı kapattı.');
+    }
+    localDisconnectRef.current = false;
   };
 
   const flushPendingIce = async (pc: RTCPeerConnection) => {
@@ -309,7 +326,7 @@ export default function App() {
     if (evt.type === 'chat') {
       setChatLogs((prev) => [
         ...prev,
-        { id: `${Date.now()}-${Math.random()}`, sender: evt.sender, text: evt.text, timestamp: evt.timestamp },
+        { id: `${Date.now()}-${Math.random()}`, sender: evt.sender, isMe: false, text: evt.text, timestamp: evt.timestamp },
       ]);
       if (!chatOpenRef.current) setUnreadChat((n) => n + 1);
       return;
@@ -384,6 +401,7 @@ export default function App() {
           {
             id: `${Date.now()}-${Math.random()}`,
             sender: 'Karşı Taraf',
+            isMe: false,
             timestamp,
             file: { name: entry.name, size: entry.size, mime: entry.mime, base64: mergedBase64 },
           },
@@ -448,6 +466,9 @@ export default function App() {
       localStreamRef.current = stream;
       sessionIdRef.current = req.sessionId;
       peerIdRef.current = req.fromId;
+      wasInSessionRef.current = true;
+      localDisconnectRef.current = false;
+      setDisconnectAlert('');
       setActivePeerId(req.fromId);
       setSessionRole('host');
       setIncoming(null);
@@ -557,6 +578,9 @@ export default function App() {
         rememberDevice(remoteId);
         sessionIdRef.current = msg.sessionId;
         peerIdRef.current = remoteId;
+        wasInSessionRef.current = true;
+        localDisconnectRef.current = false;
+        setDisconnectAlert('');
         setActivePeerId(remoteId);
         setSessionRole('viewer');
 
@@ -603,7 +627,7 @@ export default function App() {
           }
         }
       } else if (msg.type === 'session-end') {
-        cleanupPeer();
+        cleanupPeer(msg.reason || 'Karşı taraf bağlantıyı kapattı.');
         setStatusText('Çevrimiçi · Bağlantıya hazır');
       }
     };
@@ -671,6 +695,7 @@ export default function App() {
         {
           id: transferId,
           sender: 'Siz',
+          isMe: true,
           timestamp,
           file: { name: file.name, size: file.size, mime, base64: parts.join('') },
         },
@@ -682,11 +707,13 @@ export default function App() {
   };
 
   const handleDisconnect = () => {
+    localDisconnectRef.current = true;
     if (sessionIdRef.current) {
       sendSignal({
         type: 'session-end',
         sessionId: sessionIdRef.current,
         targetId: peerIdRef.current,
+        reason: 'Karşı taraf bağlantıyı kapattı.',
       });
     }
     cleanupPeer();
@@ -724,7 +751,7 @@ export default function App() {
     e.preventDefault();
     if (!chatInput.trim()) return;
     const timestamp = new Date().toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' });
-    setChatLogs((prev) => [...prev, { id: `${Date.now()}`, sender: 'Siz', text: chatInput.trim(), timestamp }]);
+    setChatLogs((prev) => [...prev, { id: `${Date.now()}`, sender: 'Siz', isMe: true, text: chatInput.trim(), timestamp }]);
     sendControl({ type: 'chat', sender: hostname, text: chatInput.trim(), timestamp });
     setChatInput('');
   };
@@ -888,31 +915,41 @@ export default function App() {
                   <X className="w-4 h-4" />
                 </button>
               </div>
-              <div className="flex-1 overflow-y-auto p-3 space-y-2 text-xs">
+              <div className="flex-1 overflow-y-auto p-3.5 space-y-3 text-xs">
                 {chatLogs.map((c) => (
-                  <div key={c.id} className="rounded-xl bg-[#F5F5F7] px-3 py-2">
-                    <div className="flex justify-between text-[10px] text-[#6E6E73]">
+                  <div key={c.id} className={`flex flex-col ${c.isMe ? 'items-end' : 'items-start'}`}>
+                    <div className="flex items-center gap-1.5 text-[10px] text-[#86868B] mb-1 px-1">
                       <span className="font-medium">{c.sender}</span>
+                      <span>·</span>
                       <span>{c.timestamp}</span>
                     </div>
-                    {c.text && <p className="mt-0.5">{c.text}</p>}
-                    {c.file && (
-                      <div className="mt-1.5 flex items-center justify-between gap-2 rounded-lg bg-white p-2 border border-black/5">
-                        <div className="flex items-center gap-1.5 min-w-0">
-                          <FileText className="w-3.5 h-3.5 text-[#0071E3] shrink-0" />
-                          <div className="min-w-0">
-                            <div className="font-medium truncate">{c.file.name}</div>
-                            <div className="text-[10px] text-[#86868B]">{formatBytes(c.file.size)}</div>
+                    <div
+                      style={c.isMe ? { backgroundColor: branding.accentColor } : undefined}
+                      className={`max-w-[88%] px-3.5 py-2 shadow-sm ${
+                        c.isMe
+                          ? 'text-white rounded-[18px] rounded-br-[5px]'
+                          : 'bg-[#E9E9EB] text-[#1D1D1F] rounded-[18px] rounded-bl-[5px]'
+                      }`}
+                    >
+                      {c.text && <p className="text-[13px] leading-snug break-words">{c.text}</p>}
+                      {c.file && (
+                        <div className={`mt-1 flex items-center justify-between gap-2 rounded-xl p-2 ${c.isMe ? 'bg-black/20' : 'bg-white border border-black/5'}`}>
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <FileText className={`w-3.5 h-3.5 shrink-0 ${c.isMe ? 'text-white' : 'text-[#0071E3]'}`} />
+                            <div className="min-w-0">
+                              <div className="font-medium truncate">{c.file.name}</div>
+                              <div className={`text-[10px] ${c.isMe ? 'text-white/75' : 'text-[#86868B]'}`}>{formatBytes(c.file.size)}</div>
+                            </div>
                           </div>
+                          <button
+                            onClick={() => downloadChatFile(c.file!)}
+                            className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[10px] font-semibold shrink-0 ${c.isMe ? 'bg-white text-[#1D1D1F]' : 'bg-[#0071E3] text-white'}`}
+                          >
+                            <Download className="w-3 h-3" /> İndir
+                          </button>
                         </div>
-                        <button
-                          onClick={() => downloadChatFile(c.file!)}
-                          className="inline-flex items-center gap-1 rounded-full bg-[#0071E3] text-white px-2.5 py-1 text-[10px] font-medium shrink-0"
-                        >
-                          <Download className="w-3 h-3" /> İndir
-                        </button>
-                      </div>
-                    )}
+                      )}
+                    </div>
                   </div>
                 ))}
               </div>
@@ -989,6 +1026,17 @@ export default function App() {
 
       {/* Ana İçerik */}
       <main className="flex-1 max-w-4xl w-full mx-auto px-6 py-7 space-y-6">
+        {disconnectAlert && (
+          <div className="flex items-center justify-between gap-3 rounded-2xl bg-[#FF3B30]/12 border border-[#FF3B30]/30 px-4 py-3 text-xs font-medium text-[#D70015]">
+            <div className="flex items-center gap-2">
+              <PhoneOff className="w-4 h-4 shrink-0" />
+              <span>{disconnectAlert}</span>
+            </div>
+            <button onClick={() => setDisconnectAlert('')} className="p-1 hover:bg-black/5 rounded-full">
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
         <div className="grid grid-cols-1 md:grid-cols-2 gap-6 items-stretch">
           {/* Bu Cihazın Kodu */}
           <div className="apple-card p-7 flex flex-col justify-between">
@@ -1138,36 +1186,46 @@ export default function App() {
               </label>
             </div>
 
-            <div className="max-h-56 overflow-y-auto space-y-2 text-xs">
+            <div className="max-h-60 overflow-y-auto space-y-3 text-xs px-1">
               {chatLogs.length === 0 && (
                 <p className="text-[#86868B] text-center py-4">
                   Henüz mesaj veya dosya yok. Dosya yükleyip karşı tarafa gönderebilirsiniz.
                 </p>
               )}
               {chatLogs.map((c) => (
-                <div key={c.id} className="rounded-xl bg-[#F5F5F7] px-3.5 py-2.5">
-                  <div className="flex justify-between text-[10px] text-[#6E6E73]">
+                <div key={c.id} className={`flex flex-col ${c.isMe ? 'items-end' : 'items-start'}`}>
+                  <div className="flex items-center gap-1.5 text-[10px] text-[#86868B] mb-1 px-1">
                     <span className="font-medium">{c.sender}</span>
+                    <span>·</span>
                     <span>{c.timestamp}</span>
                   </div>
-                  {c.text && <p className="mt-0.5 text-[13px]">{c.text}</p>}
-                  {c.file && (
-                    <div className="mt-1.5 flex items-center justify-between gap-2 rounded-lg bg-white p-2 border border-black/5">
-                      <div className="flex items-center gap-2 min-w-0">
-                        <FileText className="w-4 h-4 text-[#0071E3] shrink-0" />
-                        <div className="min-w-0">
-                          <div className="font-medium truncate">{c.file.name}</div>
-                          <div className="text-[10px] text-[#86868B]">{formatBytes(c.file.size)}</div>
+                  <div
+                    style={c.isMe ? { backgroundColor: branding.accentColor } : undefined}
+                    className={`max-w-[80%] px-3.5 py-2 shadow-sm ${
+                      c.isMe
+                        ? 'text-white rounded-[18px] rounded-br-[5px]'
+                        : 'bg-[#E9E9EB] text-[#1D1D1F] rounded-[18px] rounded-bl-[5px]'
+                    }`}
+                  >
+                    {c.text && <p className="text-[13px] leading-snug break-words">{c.text}</p>}
+                    {c.file && (
+                      <div className={`mt-1 flex items-center justify-between gap-2 rounded-xl p-2 ${c.isMe ? 'bg-black/20' : 'bg-white border border-black/5'}`}>
+                        <div className="flex items-center gap-2 min-w-0">
+                          <FileText className={`w-4 h-4 shrink-0 ${c.isMe ? 'text-white' : 'text-[#0071E3]'}`} />
+                          <div className="min-w-0">
+                            <div className="font-medium truncate">{c.file.name}</div>
+                            <div className={`text-[10px] ${c.isMe ? 'text-white/75' : 'text-[#86868B]'}`}>{formatBytes(c.file.size)}</div>
+                          </div>
                         </div>
+                        <button
+                          onClick={() => downloadChatFile(c.file!)}
+                          className={`inline-flex items-center gap-1 rounded-full px-3 py-1 text-[11px] font-semibold shrink-0 ${c.isMe ? 'bg-white text-[#1D1D1F]' : 'bg-[#0071E3] text-white'}`}
+                        >
+                          <Download className="w-3 h-3" /> İndir
+                        </button>
                       </div>
-                      <button
-                        onClick={() => downloadChatFile(c.file!)}
-                        className="inline-flex items-center gap-1 rounded-full bg-[#0071E3] text-white px-3 py-1 text-[11px] font-medium shrink-0"
-                      >
-                        <Download className="w-3 h-3" /> İndir
-                      </button>
-                    </div>
-                  )}
+                    )}
+                  </div>
                 </div>
               ))}
             </div>
