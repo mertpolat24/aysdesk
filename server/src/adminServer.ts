@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { exec } from 'node:child_process';
+import { exec, execSync } from 'node:child_process';
 import express from 'express';
 import type { ServerIdentity } from './keys.js';
 import type { SecuritySettings } from './security.js';
@@ -73,6 +73,18 @@ export function openBrowserUrl(url: string): void {
     exec(`start "" "${url}"`);
   } else if (process.platform === 'darwin') {
     exec(`open "${url}"`);
+  }
+}
+
+function queryWindowsServiceState(): 'RUNNING' | 'STOPPED' | 'NOT_INSTALLED' {
+  if (process.platform !== 'win32') return 'NOT_INSTALLED';
+  try {
+    const out = execSync('sc query AysDeskServer', { encoding: 'utf-8', stdio: ['ignore', 'pipe', 'ignore'] });
+    if (out.includes('RUNNING')) return 'RUNNING';
+    if (out.includes('STOPPED')) return 'STOPPED';
+    return 'RUNNING';
+  } catch {
+    return 'NOT_INSTALLED';
   }
 }
 
@@ -174,12 +186,13 @@ const ADMIN_HTML = `<!doctype html>
 
     <div class="grid3">
       <div class="glass">
-        <div class="muted">Çevrimiçi Cihazlar</div>
-        <div id="mPeers" class="metric">0</div>
+        <div class="muted">Servis & Aktiflik Durumu</div>
+        <div id="mService" style="font-size:16px;font-weight:600;margin-top:8px;color:#30D158"><span class="dot"></span>Aktif</div>
+        <div id="mUptime" class="muted" style="margin-top:4px">Çalışma süresi: —</div>
       </div>
       <div class="glass">
-        <div class="muted">Aktif Oturumlar</div>
-        <div id="mSessions" class="metric">0</div>
+        <div class="muted">Çevrimiçi Cihazlar / Oturumlar</div>
+        <div class="metric"><span id="mPeers">0</span> <span class="muted" style="font-size:16px">/ <span id="mSessions">0</span> oturum</span></div>
       </div>
       <div class="glass">
         <div class="muted">Sunucu Public Key</div>
@@ -315,6 +328,11 @@ async function loadAll() {
       api('/admin-api/status'), api('/admin-api/peers'), api('/admin-api/sessions'), api('/admin-api/logs'), api('/admin-api/security')
     ]);
     document.getElementById('subInfo').textContent = 'Signaling Portu: ' + st.port + ' · Admin Portu: ' + st.adminPort + ' · Tek Aktif Oturum';
+    const svcText = st.serviceState === 'RUNNING' ? 'Windows Servisi (Çalışıyor)' : st.serviceState === 'STOPPED' ? 'Windows Servisi (Durdurulmuş)' : 'Aktif (' + st.runMode + ')';
+    document.getElementById('mService').innerHTML = '<span class="dot"></span>' + svcText;
+    const up = st.uptimeSeconds || 0;
+    const hrs = Math.floor(up / 3600), mins = Math.floor((up % 3600) / 60), secs = up % 60;
+    document.getElementById('mUptime').textContent = 'Çalışma süresi: ' + hrs + 'sa ' + mins + 'dk ' + secs + 'sn';
     document.getElementById('mPeers').textContent = pr.peers.length;
     document.getElementById('mSessions').textContent = ss.sessions.length;
     document.getElementById('mKey').textContent = st.publicKey;
@@ -525,6 +543,9 @@ export function startAdminServer(opts: {
       createdAt: opts.identity.createdAt,
       port: cfg?.port || 8787,
       adminPort: cfg?.adminPort || opts.initialAdminPort,
+      uptimeSeconds: Math.floor(process.uptime()),
+      runMode: process.env.AYSDESK_RUN_MODE === 'service' ? 'Windows Servisi' : 'Manuel',
+      serviceState: queryWindowsServiceState(),
       peersOnline: sig?.getPeers().length || 0,
       activeSessions: sig?.getSessions().length || 0,
     });
