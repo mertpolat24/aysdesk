@@ -4,6 +4,8 @@ import path from 'node:path';
 export interface SecuritySettings {
   ipWhitelist: string[];
   lanOnlyMode: boolean;
+  /** Boş bırakılırsa web sitesinin kurulu olduğu domain/host otomatik kullanılır */
+  publicServerUrl: string;
   githubRepoUrl: string;
   turnUrls: string[];
   turnUsername: string;
@@ -19,16 +21,17 @@ const DEFAULT_SETTINGS: SecuritySettings = {
     .map((s) => s.trim())
     .filter(Boolean),
   lanOnlyMode: process.env.AYSDESK_LAN_ONLY === 'true',
+  publicServerUrl: process.env.AYSDESK_PUBLIC_SERVER_URL || '',
   githubRepoUrl:
     process.env.AYSDESK_GITHUB_REPO || 'https://github.com/mertpolat24/aysdesk',
   turnUrls: [
     'stun:stun.l.google.com:19302',
     'stun:stun1.l.google.com:19302',
     'stun:stun.relay.metered.ca:80',
-    'turn:standard.relay.metered.ca:80',
-    'turn:standard.relay.metered.ca:80?transport=tcp',
-    'turn:standard.relay.metered.ca:443',
-    'turns:standard.relay.metered.ca:443?transport=tcp',
+    'turn:global.relay.metered.ca:80',
+    'turn:global.relay.metered.ca:80?transport=tcp',
+    'turn:global.relay.metered.ca:443',
+    'turns:global.relay.metered.ca:443?transport=tcp',
   ],
   turnUsername: 'e8dd65c92f6c1a2e4c7f23a9',
   turnCredential: 'uWdWNmkhvyqTWag2',

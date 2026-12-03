@@ -72,15 +72,35 @@ function startMainSignalingAndPortal(cfg: ServerRuntimeConfig) {
     });
   });
 
+  // Sahadaki mevcut Standart AysDesk.exe'lerin açılışta güncel sunucu adresini çekeceği endpoint
+  app.get('/api/client-bootstrap', (req, res) => {
+    const host =
+      (req.headers['x-forwarded-host'] as string | undefined) ||
+      req.headers.host ||
+      `localhost:${cfg.port}`;
+    const isHttps = req.protocol === 'https' || req.headers['x-forwarded-proto'] === 'https';
+    const wsProto = isHttps ? 'wss' : 'ws';
+    res.json({
+      serverUrl: securitySettings.publicServerUrl || `${wsProto}://${host}`,
+      serverPublicKey: identity.publicKey,
+      githubRepoUrl: securitySettings.githubRepoUrl,
+      version: '1.0.6',
+    });
+  });
+
   app.get('/api/download/standard', (req, res) => {
     const host = (req.headers['x-forwarded-host'] as string | undefined) || req.headers.host || `localhost:${cfg.port}`;
     const isHttps = req.protocol === 'https' || req.headers['x-forwarded-proto'] === 'https';
     const wsProto = isHttps ? 'wss' : 'ws';
+    const httpProto = isHttps ? 'https' : 'http';
     const config = sanitizeBranding(
       {
         ...DEFAULT_BRANDING,
-        serverUrl: `${wsProto}://${host}`,
+        serverUrl: securitySettings.publicServerUrl || `${wsProto}://${host}`,
+        bootstrapUrl: `${httpProto}://${host}/api/client-bootstrap`,
         serverPublicKey: identity.publicKey,
+        isCustomClient: false,
+        lockServerConfig: true,
       },
       identity.publicKey,
     );
@@ -88,6 +108,7 @@ function startMainSignalingAndPortal(cfg: ServerRuntimeConfig) {
     const patched = buildPatchedExe(config);
     if (patched) {
       res.setHeader('Content-Type', 'application/octet-stream');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
       res.setHeader('Content-Disposition', 'attachment; filename="AysDesk.exe"');
       res.send(patched);
       return;
@@ -100,7 +121,7 @@ function startMainSignalingAndPortal(cfg: ServerRuntimeConfig) {
 
   app.post('/api/build-custom', (req, res) => {
     const input = req.body as Partial<BrandingConfig>;
-    const config = sanitizeBranding(input, identity.publicKey);
+    const config = sanitizeBranding({ ...input, isCustomClient: true }, identity.publicKey);
     const safeFileBase = slugifyExeName(config.appName);
 
     signaling?.addAuditLog({
@@ -183,6 +204,18 @@ startAdminServer({
         Array.isArray(body.turnUrls) && body.turnUrls.length > 0
           ? body.turnUrls.map((s) => String(s).trim()).filter(Boolean)
           : securitySettings.turnUrls,
+      publicServerUrl:
+        typeof body.publicServerUrl === 'string'
+          ? body.publicServerUrl.trim()
+          : securitySettings.publicServerUrl,
+      turnUsername:
+        typeof body.turnUsername === 'string'
+          ? body.turnUsername.trim()
+          : securitySettings.turnUsername,
+      turnCredential:
+        typeof body.turnCredential === 'string'
+          ? body.turnCredential.trim()
+          : securitySettings.turnCredential,
       githubRepoUrl:
         typeof body.githubRepoUrl === 'string' && body.githubRepoUrl.trim()
           ? body.githubRepoUrl.trim()

@@ -6,6 +6,10 @@ export interface BrandingConfig {
   logoDataUrl?: string;
   serverUrl: string;
   serverPublicKey: string;
+  /** Standart AysDesk.exe açılışta güncel sunucu adresini bu URL'den otomatik çeker */
+  bootstrapUrl?: string;
+  /** false = Standart AysDesk.exe (Ayarlar'da sunucu/key gizli), true = Custom Exe */
+  isCustomClient?: boolean;
   lockServerConfig: boolean;
   allowUnattended: boolean;
   defaultPermissions: SessionPermissions;
@@ -44,6 +48,8 @@ export const DEFAULT_BRANDING: BrandingConfig = {
   accentColor: '#0071E3',
   serverUrl: 'ws://localhost:8787',
   serverPublicKey: '',
+  bootstrapUrl: '',
+  isCustomClient: false,
   lockServerConfig: false,
   allowUnattended: true,
   defaultPermissions: {

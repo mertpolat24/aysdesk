@@ -344,7 +344,7 @@ export const WebViewerTab: React.FC<Props> = ({ initialTargetId = '', serverUrl 
   };
 
   const createPeerConnection = (remoteId: string, sessionId: string) => {
-    const pc = new RTCPeerConnection({ iceServers: iceServersRef.current });
+    const pc = new RTCPeerConnection({ iceServers: iceServersRef.current, iceCandidatePoolSize: 10 });
     pcRef.current = pc;
 
     pc.onicecandidate = (e) => {
@@ -1316,7 +1316,7 @@ export const WebViewerTab: React.FC<Props> = ({ initialTargetId = '', serverUrl 
               e.preventDefault();
               sendControl({ type: 'key-up', key: e.key, code: e.code });
             }}
-            className={`w-full object-contain cursor-crosshair focus:outline-none transition-transform duration-75 ${
+            className={`w-full object-contain cursor-default focus:outline-none transition-transform duration-75 ${
               isFullscreen ? 'h-full max-h-full' : 'max-h-[75vh]'
             }`}
           />

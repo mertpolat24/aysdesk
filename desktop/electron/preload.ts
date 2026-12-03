@@ -18,5 +18,9 @@ contextBridge.exposeInMainWorld('aysDesktop', {
   stopRemoteCursor: (): Promise<void> => ipcRenderer.invoke('ays:cursor-stop'),
   saveReceivedFile: (fileName: string, dataBase64: string): Promise<string> =>
     ipcRenderer.invoke('ays:save-file', fileName, dataBase64),
+  checkUpdate: (): Promise<{ hasUpdate: boolean; latestVersion?: string; downloadUrl?: string }> =>
+    ipcRenderer.invoke('ays:check-update'),
+  installUpdate: (downloadUrl: string): Promise<{ ok: boolean; reason?: string }> =>
+    ipcRenderer.invoke('ays:install-update', downloadUrl),
   injectInput: (evt: RemoteControlEvent): void => ipcRenderer.send('ays:inject-input', evt),
 });

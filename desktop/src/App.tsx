@@ -49,6 +49,8 @@ declare global {
       startRemoteCursor: (label: string) => Promise<void>;
       stopRemoteCursor: () => Promise<void>;
       saveReceivedFile: (fileName: string, dataBase64: string) => Promise<string>;
+      checkUpdate: () => Promise<{ hasUpdate: boolean; latestVersion?: string; downloadUrl?: string }>;
+      installUpdate: (downloadUrl: string) => Promise<{ ok: boolean; reason?: string }>;
       injectInput: (evt: RemoteControlEvent) => void;
     };
   }
@@ -120,6 +122,8 @@ export default function App() {
   const [errorText, setErrorText] = useState('');
   const [toastText, setToastText] = useState('');
   const [disconnectAlert, setDisconnectAlert] = useState('');
+  const [updateInfo, setUpdateInfo] = useState<{ version: string; url: string } | null>(null);
+  const [updating, setUpdating] = useState(false);
 
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [editServerUrl, setEditServerUrl] = useState('');
@@ -254,13 +258,33 @@ export default function App() {
   useEffect(() => {
     const load = async () => {
       if (window.aysDesktop) {
-        const cfg = await window.aysDesktop.getBranding();
+        let cfg = await window.aysDesktop.getBranding();
         const host = await window.aysDesktop.getHostname();
+        // Standart AysDesk.exe: açılışta sunucudan en güncel adresi otomatik çek
+        if (!cfg.isCustomClient && cfg.bootstrapUrl) {
+          try {
+            const r = await fetch(cfg.bootstrapUrl);
+            if (r.ok) {
+              const boot = (await r.json()) as { serverUrl?: string; serverPublicKey?: string };
+              if (boot.serverUrl) cfg = { ...cfg, serverUrl: boot.serverUrl };
+              if (boot.serverPublicKey) cfg = { ...cfg, serverPublicKey: boot.serverPublicKey };
+            }
+          } catch {
+            // offline / fallback to embedded serverUrl
+          }
+        }
         setBranding(cfg);
         setPerms(cfg.defaultPermissions);
         setEditServerUrl(cfg.serverUrl);
         setEditPublicKey(cfg.serverPublicKey);
         setHostname(host);
+
+        // GitHub Releases otomatik güncelleme kontrolü
+        window.aysDesktop.checkUpdate().then((u) => {
+          if (u.hasUpdate && u.latestVersion && u.downloadUrl) {
+            setUpdateInfo({ version: u.latestVersion, url: u.downloadUrl });
+          }
+        }).catch(() => {});
       }
       setUnattendedPass(localStorage.getItem('aysdesk_unattended_pass') || '');
     };
@@ -465,7 +489,7 @@ export default function App() {
   };
 
   const createPc = (remoteId: string, sessionId: string) => {
-    const pc = new RTCPeerConnection({ iceServers: iceRef.current });
+    const pc = new RTCPeerConnection({ iceServers: iceRef.current, iceCandidatePoolSize: 10 });
     pcRef.current = pc;
 
     pc.onicecandidate = (e) => {
@@ -977,7 +1001,7 @@ export default function App() {
               e.preventDefault();
               sendControl({ type: 'key-up', key: e.key, code: e.code });
             }}
-            className="max-w-full max-h-full object-contain cursor-crosshair focus:outline-none"
+            className="max-w-full max-h-full object-contain cursor-default focus:outline-none"
           />
 
           {toastText && (
@@ -1086,7 +1110,24 @@ export default function App() {
           </div>
         </div>
 
-        <div className="flex items-center gap-3">
+        <div className="flex items-center gap-2.5">
+          {updateInfo && (
+            <button
+              disabled={updating}
+              onClick={async () => {
+                setUpdating(true);
+                const r = await window.aysDesktop?.installUpdate(updateInfo.url);
+                if (r && !r.ok) {
+                  setUpdating(false);
+                  showToast(r.reason || 'Güncelleme başarısız');
+                }
+              }}
+              className="inline-flex items-center gap-1.5 rounded-full bg-[#34C759] hover:bg-[#2db84e] text-white px-3 py-1 text-xs font-medium shadow-sm transition"
+            >
+              <Download className="w-3.5 h-3.5" />
+              {updating ? 'Güncelleniyor...' : `Güncelle (v${updateInfo.version})`}
+            </button>
+          )}
           <span className="inline-flex items-center gap-1.5 rounded-full bg-[#F5F5F7] px-3 py-1 text-xs font-medium text-[#6E6E73]">
             <span
               className={`h-2 w-2 rounded-full ${wsConnected ? 'bg-[#34C759]' : 'bg-[#FF9500]'}`}
@@ -1543,36 +1584,40 @@ export default function App() {
               </button>
             </div>
 
-            <div>
-              <div className="flex items-center justify-between mb-1">
-                <label className="text-xs font-medium text-[#6E6E73]">Sunucu Adresi (IP / URL)</label>
-                {branding.lockServerConfig && (
-                  <span className="inline-flex items-center gap-1 text-[10px] font-medium text-[#FF9500]">
-                    <Lock className="w-3 h-3" /> Yönetici tarafından kilitli
-                  </span>
-                )}
-              </div>
-              <input
-                disabled={branding.lockServerConfig}
-                value={editServerUrl}
-                onChange={(e) => setEditServerUrl(e.target.value)}
-                placeholder="ws://192.168.1.10:8787"
-                className="w-full apple-input px-3.5 py-2.5 text-xs font-mono disabled:opacity-60"
-              />
-            </div>
+            {branding.isCustomClient && (
+              <>
+                <div>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="text-xs font-medium text-[#6E6E73]">Sunucu Adresi (IP / URL)</label>
+                    {branding.lockServerConfig && (
+                      <span className="inline-flex items-center gap-1 text-[10px] font-medium text-[#FF9500]">
+                        <Lock className="w-3 h-3" /> Yönetici tarafından kilitli
+                      </span>
+                    )}
+                  </div>
+                  <input
+                    disabled={branding.lockServerConfig}
+                    value={editServerUrl}
+                    onChange={(e) => setEditServerUrl(e.target.value)}
+                    placeholder="ws://192.168.1.10:8787"
+                    className="w-full apple-input px-3.5 py-2.5 text-xs font-mono disabled:opacity-60"
+                  />
+                </div>
 
-            <div>
-              <label className="block text-xs font-medium text-[#6E6E73] mb-1">
-                Sunucu Public Key
-              </label>
-              <input
-                disabled={branding.lockServerConfig}
-                value={editPublicKey}
-                onChange={(e) => setEditPublicKey(e.target.value)}
-                placeholder="AYSDESK-PUB-..."
-                className="w-full apple-input px-3.5 py-2.5 text-xs font-mono disabled:opacity-60"
-              />
-            </div>
+                <div>
+                  <label className="block text-xs font-medium text-[#6E6E73] mb-1">
+                    Sunucu Public Key
+                  </label>
+                  <input
+                    disabled={branding.lockServerConfig}
+                    value={editPublicKey}
+                    onChange={(e) => setEditPublicKey(e.target.value)}
+                    placeholder="AYSDESK-PUB-..."
+                    className="w-full apple-input px-3.5 py-2.5 text-xs font-mono disabled:opacity-60"
+                  />
+                </div>
+              </>
+            )}
 
             <div>
               <label className="block text-xs font-medium text-[#6E6E73] mb-1">

@@ -71,6 +71,7 @@ test('IP Whitelist (CIDR) ve LAN-Only güvenlik kuralları', () => {
   const lanSec: SecuritySettings = {
     ipWhitelist: [],
     lanOnlyMode: true,
+    publicServerUrl: '',
     githubRepoUrl: '',
     turnUrls: [],
     turnUsername: '',
@@ -95,8 +96,9 @@ test('AysSignalingServer: ID kaydı, heartbeat, şifreli gizlilik yetkisi ve kap
   const sec: SecuritySettings = {
     ipWhitelist: [],
     lanOnlyMode: false,
+    publicServerUrl: '',
     githubRepoUrl: '',
-    turnUrls: ['stun:stun.l.google.com:19302', 'turn:standard.relay.metered.ca:443'],
+    turnUrls: ['stun:stun.l.google.com:19302', 'turn:global.relay.metered.ca:443'],
     turnUsername: 'u',
     turnCredential: 'p',
   };

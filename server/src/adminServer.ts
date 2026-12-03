@@ -214,9 +214,15 @@ const ADMIN_HTML = `<!doctype html>
         </label>
         <div class="muted" style="margin-bottom:6px">İzinli IP / CIDR Listesi (Her satıra bir kural)</div>
         <textarea id="whitelist" rows="4" class="mono" placeholder="192.168.1.0/24&#10;10.0.0.15"></textarea>
+        <div class="muted" style="margin:10px 0 6px">Ana Sunucu Bağlantı Adresi (Standart AysDesk.exe için — boşsa site adresi kullanılır)</div>
+        <input id="publicServerUrl" class="mono" placeholder="wss://aysdesk.com" />
         <div class="muted" style="margin:10px 0 6px">STUN / TURN Sunucuları (Her satıra bir URL)</div>
         <textarea id="turnUrls" rows="2" class="mono"></textarea>
-        <button class="btn" style="margin-top:12px;width:100%" onclick="saveSecurity()">Güvenlik Ayarlarını Kaydet</button>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px">
+          <input id="turnUser" class="mono" placeholder="TURN Kullanıcı Adı" />
+          <input id="turnCred" class="mono" placeholder="TURN Şifre" />
+        </div>
+        <button class="btn" style="margin-top:12px;width:100%" onclick="saveSecurity()">Ayarları Kaydet & Yayına Al</button>
         <div id="secMsg" class="muted" style="color:#30D158;margin-top:8px"></div>
       </div>
     </div>
@@ -338,7 +344,10 @@ async function loadAll() {
     document.getElementById('mKey').textContent = st.publicKey;
     document.getElementById('lanOnly').checked = !!sec.lanOnlyMode;
     document.getElementById('whitelist').value = (sec.ipWhitelist || []).join('\\n');
+    document.getElementById('publicServerUrl').value = sec.publicServerUrl || '';
     document.getElementById('turnUrls').value = (sec.turnUrls || []).join('\\n');
+    document.getElementById('turnUser').value = sec.turnUsername || '';
+    document.getElementById('turnCred').value = sec.turnCredential || '';
     document.getElementById('peersList').innerHTML = pr.peers.length ? pr.peers.map(p =>
       '<div class="row"><div><span class="dot"></span><b>' + p.id + '</b> <span class="badge">' + p.platform + '</span><div class="muted">' + p.displayName + ' · ' + p.ip + '</div></div></div>'
     ).join('') : '<div class="muted">Bağlı cihaz yok.</div>';
@@ -354,10 +363,13 @@ async function loadAll() {
 async function saveSecurity() {
   const ipWhitelist = document.getElementById('whitelist').value.split(/[\\n,]/).map(s => s.trim()).filter(Boolean);
   const turnUrls = document.getElementById('turnUrls').value.split(/[\\n,]/).map(s => s.trim()).filter(Boolean);
+  const publicServerUrl = document.getElementById('publicServerUrl').value.trim();
+  const turnUsername = document.getElementById('turnUser').value.trim();
+  const turnCredential = document.getElementById('turnCred').value.trim();
   const lanOnlyMode = document.getElementById('lanOnly').checked;
-  await api('/admin-api/security', { method: 'PUT', body: JSON.stringify({ ipWhitelist, lanOnlyMode, turnUrls }) });
-  document.getElementById('secMsg').textContent = 'Güvenlik ayarları kaydedildi.';
-  setTimeout(() => document.getElementById('secMsg').textContent = '', 2500);
+  await api('/admin-api/security', { method: 'PUT', body: JSON.stringify({ ipWhitelist, lanOnlyMode, publicServerUrl, turnUrls, turnUsername, turnCredential }) });
+  document.getElementById('secMsg').textContent = 'Ayarlar kaydedildi ve sahadaki istemcilere yayına alındı.';
+  setTimeout(() => document.getElementById('secMsg').textContent = '', 3000);
 }
 async function killSession(id) {
   await api('/admin-api/sessions/' + id, { method: 'DELETE' });

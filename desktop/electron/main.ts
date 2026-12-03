@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
+import { spawn } from 'node:child_process';
 import {
   app,
   BrowserWindow,
@@ -258,6 +259,49 @@ app.whenReady().then(() => {
     const target = path.join(dir, `${Date.now()}-${safeName}`);
     fs.writeFileSync(target, Buffer.from(dataBase64, 'base64'));
     return target;
+  });
+  ipcMain.handle('ays:check-update', async () => {
+    try {
+      const res = await fetch('https://api.github.com/repos/mertpolat24/aysdesk/releases/latest', {
+        headers: { 'User-Agent': 'AysDesk-Updater' },
+      });
+      if (!res.ok) return { hasUpdate: false };
+      const rel = (await res.json()) as {
+        tag_name?: string;
+        assets?: Array<{ name: string; browser_download_url: string }>;
+      };
+      const latest = (rel.tag_name || '').replace(/^v/i, '');
+      const current = app.getVersion();
+      const exeAsset = rel.assets?.find((a) => a.name.toLowerCase() === 'aysdesk.exe');
+      if (latest && latest !== current && exeAsset) {
+        return { hasUpdate: true, latestVersion: latest, downloadUrl: exeAsset.browser_download_url };
+      }
+      return { hasUpdate: false, latestVersion: current };
+    } catch {
+      return { hasUpdate: false };
+    }
+  });
+  ipcMain.handle('ays:install-update', async (_e, downloadUrl: string) => {
+    const targetExe = process.env.PORTABLE_EXECUTABLE_FILE;
+    if (!targetExe || !fs.existsSync(targetExe)) {
+      return { ok: false, reason: 'Otomatik güncelleme yalnızca kurulumsuz AysDesk.exe üzerinde çalışır.' };
+    }
+    try {
+      const res = await fetch(downloadUrl, { headers: { 'User-Agent': 'AysDesk-Updater' } });
+      if (!res.ok) return { ok: false, reason: 'Güncelleme dosyası indirilemedi.' };
+      const buf = Buffer.from(await res.arrayBuffer());
+      const newExe = `${targetExe}.new`;
+      fs.writeFileSync(newExe, buf);
+
+      const batPath = path.join(os.tmpdir(), `aysdesk-update-${Date.now()}.bat`);
+      const bat = `@echo off\r\nping 127.0.0.1 -n 3 > nul\r\nmove /Y "${newExe}" "${targetExe}" > nul\r\nstart "" "${targetExe}"\r\ndel "%~f0"\r\n`;
+      fs.writeFileSync(batPath, bat, 'utf-8');
+      spawn('cmd.exe', ['/c', batPath], { detached: true, stdio: 'ignore' }).unref();
+      app.quit();
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, reason: String(err) };
+    }
   });
   ipcMain.on('ays:inject-input', (_e, evt: RemoteControlEvent) => {
     if (evt.type === 'clipboard-sync') {
