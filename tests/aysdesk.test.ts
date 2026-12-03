@@ -1,0 +1,192 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import crypto from 'node:crypto';
+import WebSocket from 'ws';
+import {
+  DEFAULT_BRANDING,
+  formatAysId,
+  normalizeVideoPointer,
+  type SignalMessage,
+} from '../shared/src/index.ts';
+import { isIpAllowed, isPrivateLanIp, normalizeIp, type SecuritySettings } from '../server/src/security.ts';
+import { sanitizeBranding, slugifyExeName } from '../server/src/builder.ts';
+import { AysSignalingServer } from '../server/src/signaling.ts';
+
+test('formatAysId: 9 haneli ID formatlama ve temizleme', () => {
+  assert.equal(formatAysId('482910334'), '482 910 334');
+  assert.equal(formatAysId('482-910 334999'), '482 910 334');
+  assert.equal(formatAysId('abc12345'), '123 45');
+  assert.equal(formatAysId(''), '');
+});
+
+test('normalizeVideoPointer: dikey mobil ekranda letterbox boşluğunu doğru çıkarır', () => {
+  // Telefon dikey ekranı: 400x800 kutu içinde 1920x1080 (16:9) video -> çizilen video 400x225, top offset = (800-225)/2 = 287.5
+  const rect = { left: 0, top: 0, width: 400, height: 800 };
+  const topEdge = normalizeVideoPointer(200, 287.5, rect, 1920, 1080);
+  const center = normalizeVideoPointer(200, 400, rect, 1920, 1080);
+  const bottomEdge = normalizeVideoPointer(200, 512.5, rect, 1920, 1080);
+
+  assert.ok(Math.abs(topEdge.x - 0.5) < 0.001);
+  assert.ok(Math.abs(topEdge.y - 0.0) < 0.001);
+  assert.ok(Math.abs(center.x - 0.5) < 0.001);
+  assert.ok(Math.abs(center.y - 0.5) < 0.001);
+  assert.ok(Math.abs(bottomEdge.y - 1.0) < 0.001);
+});
+
+test('normalizeVideoPointer: geniş ekranda sol/sağ pillarbox boşluğunu doğru çıkarır', () => {
+  // 1000x500 kutu içinde 1000x1000 (1:1) video -> çizilen video 500x500, left offset = 250
+  const rect = { left: 0, top: 0, width: 1000, height: 500 };
+  const leftEdge = normalizeVideoPointer(250, 250, rect, 1000, 1000);
+  const rightEdge = normalizeVideoPointer(750, 250, rect, 1000, 1000);
+
+  assert.ok(Math.abs(leftEdge.x - 0.0) < 0.001);
+  assert.ok(Math.abs(rightEdge.x - 1.0) < 0.001);
+});
+
+test('slugifyExeName & sanitizeBranding: Türkçe karakter dönüşümü ve Alaca ibaresi koruması', () => {
+  assert.equal(slugifyExeName('Çağrı Şirket ĞüÖ'), 'CagriSirketGuO');
+  assert.equal(slugifyExeName('   '), 'AysDeskCustom');
+
+  const cfg = sanitizeBranding(
+    {
+      appName: 'FirmaDesk',
+      companyName: 'Örnek A.Ş.',
+      accentColor: 'invalid-color',
+      poweredByText: 'Hacklemeye çalışsa bile',
+    },
+    'AYSDESK-PUB-TEST',
+  );
+  assert.equal(cfg.appName, 'FirmaDesk');
+  assert.equal(cfg.accentColor, DEFAULT_BRANDING.accentColor);
+  assert.equal(cfg.poweredByText, 'Powered by AysDesk · Alaca Yazılım');
+});
+
+test('IP Whitelist (CIDR) ve LAN-Only güvenlik kuralları', () => {
+  assert.equal(normalizeIp('::ffff:192.168.1.20'), '192.168.1.20');
+  assert.equal(isPrivateLanIp('192.168.1.50'), true);
+  assert.equal(isPrivateLanIp('10.0.0.5'), true);
+  assert.equal(isPrivateLanIp('8.8.8.8'), false);
+
+  const lanSec: SecuritySettings = {
+    ipWhitelist: [],
+    lanOnlyMode: true,
+    githubRepoUrl: '',
+    turnUrls: [],
+    turnUsername: '',
+    turnCredential: '',
+  };
+  assert.equal(isIpAllowed('192.168.1.15', lanSec), true);
+  assert.equal(isIpAllowed('8.8.8.8', lanSec), false);
+  assert.equal(isIpAllowed('127.0.0.1', lanSec), true);
+
+  const cidrSec: SecuritySettings = {
+    ...lanSec,
+    lanOnlyMode: false,
+    ipWhitelist: ['192.168.10.0/24', '203.0.113.5'],
+  };
+  assert.equal(isIpAllowed('192.168.10.42', cidrSec), true);
+  assert.equal(isIpAllowed('192.168.11.42', cidrSec), false);
+  assert.equal(isIpAllowed('203.0.113.5', cidrSec), true);
+});
+
+test('AysSignalingServer: ID kaydı, heartbeat, şifreli gizlilik yetkisi ve kapatınca oturum düşmesi', async () => {
+  const srv = http.createServer();
+  const sec: SecuritySettings = {
+    ipWhitelist: [],
+    lanOnlyMode: false,
+    githubRepoUrl: '',
+    turnUrls: ['stun:stun.l.google.com:19302', 'turn:standard.relay.metered.ca:443'],
+    turnUsername: 'u',
+    turnCredential: 'p',
+  };
+  new AysSignalingServer(
+    srv,
+    { publicKey: 'AYSDESK-PUB-UNIT', publicKeyPem: '', privateKeyPem: '', createdAt: '' },
+    () => sec,
+  );
+
+  await new Promise<void>((resolve) => srv.listen(0, '127.0.0.1', () => resolve()));
+  const addr = srv.address() as { port: number };
+  const wsUrl = `ws://127.0.0.1:${addr.port}/ws`;
+
+  const waitMsg = (ws: WebSocket, type: SignalMessage['type']) =>
+    new Promise<SignalMessage>((resolve) => {
+      const handler = (raw: WebSocket.RawData) => {
+        const parsed = JSON.parse(raw.toString()) as SignalMessage;
+        if (parsed.type === type) {
+          ws.off('message', handler);
+          resolve(parsed);
+        }
+      };
+      ws.on('message', handler);
+    });
+
+  const hostWs = new WebSocket(wsUrl);
+  const viewerWs = new WebSocket(wsUrl);
+  await Promise.all([
+    new Promise<void>((r) => hostWs.once('open', () => r())),
+    new Promise<void>((r) => viewerWs.once('open', () => r())),
+  ]);
+
+  const passHash = crypto.createHash('sha256').update('gizli123').digest('hex');
+  const hostRegP = waitMsg(hostWs, 'registered');
+  hostWs.send(
+    JSON.stringify({
+      type: 'register',
+      displayName: 'HostPC',
+      platform: 'windows',
+      hasUnattendedPassword: true,
+      unattendedPasswordHash: passHash,
+    }),
+  );
+  const hostReg = (await hostRegP) as Extract<SignalMessage, { type: 'registered' }>;
+  assert.equal(hostReg.id.length, 9);
+  assert.equal(hostReg.iceServers.length, 2);
+
+  // Heartbeat ping -> pong
+  const pongP = waitMsg(hostWs, 'pong');
+  hostWs.send(JSON.stringify({ type: 'ping' }));
+  await pongP;
+
+  const viewerRegP = waitMsg(viewerWs, 'registered');
+  viewerWs.send(JSON.stringify({ type: 'register', displayName: 'ViewerWeb', platform: 'web' }));
+  await viewerRegP;
+
+  // Şifreli bağlantı isteği -> Host'a passwordValid: true gitmeli
+  const incomingP = waitMsg(hostWs, 'incoming-request');
+  viewerWs.send(
+    JSON.stringify({
+      type: 'connect-request',
+      targetId: hostReg.id,
+      requesterName: 'ViewerWeb',
+      password: 'gizli123',
+    }),
+  );
+  const incoming = (await incomingP) as Extract<SignalMessage, { type: 'incoming-request' }>;
+  assert.equal(incoming.passwordValid, true);
+
+  // Host onaylar -> Viewer authenticatedByPassword: true alır
+  const respP = waitMsg(viewerWs, 'connect-response');
+  hostWs.send(
+    JSON.stringify({
+      type: 'connect-response',
+      sessionId: incoming.sessionId,
+      targetId: incoming.fromId,
+      accepted: true,
+      authenticatedByPassword: true,
+    }),
+  );
+  const resp = (await respP) as Extract<SignalMessage, { type: 'connect-response' }>;
+  assert.equal(resp.accepted, true);
+  assert.equal(resp.authenticatedByPassword, true);
+
+  // Viewer bağlantıyı kapattığında Host'a anında session-end gitmeli
+  const endP = waitMsg(hostWs, 'session-end');
+  viewerWs.close();
+  const endMsg = (await endP) as Extract<SignalMessage, { type: 'session-end' }>;
+  assert.equal(endMsg.sessionId, incoming.sessionId);
+
+  hostWs.close();
+  await new Promise<void>((resolve) => srv.close(() => resolve()));
+});

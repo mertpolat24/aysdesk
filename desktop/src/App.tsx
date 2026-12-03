@@ -14,10 +14,13 @@ import {
   Minimize2,
   Monitor,
   Paperclip,
+  Pencil,
   PhoneOff,
+  Plus,
   Send,
   Settings,
   ShieldCheck,
+  Star,
   Trash2,
   Wifi,
   X,
@@ -30,7 +33,7 @@ import type {
   SessionPermissions,
   SignalMessage,
 } from '@aysdesk/shared';
-import { DEFAULT_BRANDING, formatAysId } from '@aysdesk/shared';
+import { DEFAULT_BRANDING, formatAysId, normalizeVideoPointer } from '@aysdesk/shared';
 
 declare global {
   interface Window {
@@ -39,6 +42,9 @@ declare global {
       getHostname: () => Promise<string>;
       saveServerSettings: (serverUrl: string, serverPublicKey: string) => Promise<BrandingConfig>;
       getScreens: () => Promise<ScreenInfo[]>;
+      setActiveScreen: (index: number) => Promise<void>;
+      focusWindow: () => Promise<void>;
+      wakeDisplay: () => Promise<void>;
       setPrivacyScreen: (enabled: boolean) => Promise<boolean>;
       startRemoteCursor: (label: string) => Promise<void>;
       stopRemoteCursor: () => Promise<void>;
@@ -126,6 +132,13 @@ export default function App() {
       return [];
     }
   });
+  const [editDeviceModal, setEditDeviceModal] = useState<{
+    isNew: boolean;
+    id: string;
+    alias: string;
+    password: string;
+    favorite: boolean;
+  } | null>(null);
 
   const [incoming, setIncoming] = useState<IncomingReq | null>(null);
   const [perms, setPerms] = useState<SessionPermissions>(DEFAULT_BRANDING.defaultPermissions);
@@ -136,6 +149,7 @@ export default function App() {
   const [remoteScreens, setRemoteScreens] = useState<ScreenInfo[]>([]);
   const [activeScreenIdx, setActiveScreenIdx] = useState(0);
   const [privacyEnabled, setPrivacyEnabled] = useState(false);
+  const [canUsePrivacy, setCanUsePrivacy] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [chatOpen, setChatOpen] = useState(false);
   const [unreadChat, setUnreadChat] = useState(0);
@@ -152,9 +166,12 @@ export default function App() {
   const sessionIdRef = useRef('');
   const peerIdRef = useRef('');
   const pendingTargetIdRef = useRef('');
+  const pendingPasswordRef = useRef('');
   const chatOpenRef = useRef(false);
   const localDisconnectRef = useRef(false);
   const wasInSessionRef = useRef(false);
+  const sessionAuthByPasswordRef = useRef(false);
+  const disconnectGraceRef = useRef<number | null>(null);
   const pendingIceRef = useRef<RTCIceCandidateInit[]>([]);
   const permsRef = useRef<SessionPermissions>(DEFAULT_BRANDING.defaultPermissions);
   const brandingRef = useRef<BrandingConfig>(DEFAULT_BRANDING);
@@ -186,8 +203,27 @@ export default function App() {
 
   useEffect(() => {
     const onFs = () => setIsFullscreen(Boolean(document.fullscreenElement));
+    const onUnload = () => {
+      if (sessionIdRef.current && wsRef.current?.readyState === WebSocket.OPEN) {
+        wsRef.current.send(
+          JSON.stringify({
+            type: 'session-end',
+            sessionId: sessionIdRef.current,
+            targetId: peerIdRef.current,
+            reason: 'Karşı taraf uygulamayı kapattı.',
+          }),
+        );
+        wsRef.current.close();
+      }
+    };
     document.addEventListener('fullscreenchange', onFs);
-    return () => document.removeEventListener('fullscreenchange', onFs);
+    window.addEventListener('beforeunload', onUnload);
+    window.addEventListener('pagehide', onUnload);
+    return () => {
+      document.removeEventListener('fullscreenchange', onFs);
+      window.removeEventListener('beforeunload', onUnload);
+      window.removeEventListener('pagehide', onUnload);
+    };
   }, []);
 
   const showToast = (msg: string) => {
@@ -195,7 +231,7 @@ export default function App() {
     setTimeout(() => setToastText(''), 3500);
   };
 
-  const rememberDevice = (id: string) => {
+  const rememberDevice = (id: string, usedPass?: string) => {
     const clean = id.replace(/\D/g, '');
     if (clean.length !== 9) return;
     setSavedDevices((prev) => {
@@ -204,10 +240,12 @@ export default function App() {
         {
           id: clean,
           alias: existing?.alias || `Cihaz ${clean.slice(-4)}`,
+          password: usedPass || existing?.password || '',
+          favorite: existing?.favorite || false,
           lastConnectedAt: new Date().toISOString(),
         },
         ...prev.filter((d) => d.id !== clean),
-      ].slice(0, 8);
+      ].slice(0, 16);
       localStorage.setItem('aysdesk_saved_devices', JSON.stringify(next));
       return next;
     });
@@ -267,6 +305,8 @@ export default function App() {
     window.aysDesktop?.stopRemoteCursor();
     setRemoteStream(null);
     setPrivacyEnabled(false);
+    setCanUsePrivacy(false);
+    sessionAuthByPasswordRef.current = false;
     setRemoteScreens([]);
     setActiveScreenIdx(0);
     setSessionRole(null);
@@ -348,6 +388,7 @@ export default function App() {
           localStreamRef.current?.getTracks().forEach((t) => t.stop());
           localStreamRef.current = newStream;
           setActiveScreenIdx(evt.index);
+          window.aysDesktop?.setActiveScreen(evt.index);
           sendControl({
             type: 'screens-list',
             screens: hostScreensRef.current,
@@ -413,6 +454,8 @@ export default function App() {
     }
     if (evt.type === 'clipboard-sync' && !permsRef.current.clipboard) return;
     if (evt.type === 'privacy-toggle') {
+      // Gizlilik modu yalnızca gözetimsiz şifreyle bağlanan oturumlarda aktif edilebilir
+      if (!sessionAuthByPasswordRef.current) return;
       window.aysDesktop?.setPrivacyScreen(evt.enabled);
       setPrivacyEnabled(evt.enabled);
       return;
@@ -437,19 +480,21 @@ export default function App() {
     };
 
     pc.onconnectionstatechange = () => {
-      if (
-        pc.connectionState === 'disconnected' ||
-        pc.connectionState === 'failed' ||
-        pc.connectionState === 'closed'
-      ) {
-        cleanupPeer();
-        setStatusText('Çevrimiçi · Bağlantıya hazır');
-      }
-    };
-
-    pc.oniceconnectionstatechange = () => {
-      if (pc.iceConnectionState === 'failed' || pc.iceConnectionState === 'closed') {
-        cleanupPeer();
+      if (pc.connectionState === 'connected') {
+        if (disconnectGraceRef.current) {
+          window.clearTimeout(disconnectGraceRef.current);
+          disconnectGraceRef.current = null;
+        }
+      } else if (pc.connectionState === 'disconnected') {
+        if (disconnectGraceRef.current) window.clearTimeout(disconnectGraceRef.current);
+        disconnectGraceRef.current = window.setTimeout(() => {
+          if (pcRef.current && pcRef.current.connectionState !== 'connected') {
+            cleanupPeer('Ağ bağlantısı kesildi (zaman aşımı).');
+            setStatusText('Çevrimiçi · Bağlantıya hazır');
+          }
+        }, 8000);
+      } else if (pc.connectionState === 'failed') {
+        cleanupPeer('Ağ bağlantısı kesildi.');
         setStatusText('Çevrimiçi · Bağlantıya hazır');
       }
     };
@@ -459,8 +504,12 @@ export default function App() {
 
   const acceptSessionAsHost = async (req: IncomingReq) => {
     try {
+      if (req.passwordValid) {
+        await window.aysDesktop?.wakeDisplay();
+      }
       const screens = (await window.aysDesktop?.getScreens()) || [];
       hostScreensRef.current = screens;
+      window.aysDesktop?.setActiveScreen(0);
       const stream = await captureScreenStream(screens[0]?.id);
 
       localStreamRef.current = stream;
@@ -468,6 +517,7 @@ export default function App() {
       peerIdRef.current = req.fromId;
       wasInSessionRef.current = true;
       localDisconnectRef.current = false;
+      sessionAuthByPasswordRef.current = Boolean(req.passwordValid);
       setDisconnectAlert('');
       setActivePeerId(req.fromId);
       setSessionRole('host');
@@ -484,10 +534,6 @@ export default function App() {
             sendControl({ type: 'screens-list', screens, activeIndex: 0 });
           }
         };
-        ev.channel.onclose = () => {
-          cleanupPeer();
-          setStatusText('Çevrimiçi · Bağlantıya hazır');
-        };
         ev.channel.onmessage = (m) => {
           try {
             handleIncomingDataEvent(JSON.parse(m.data) as RemoteControlEvent);
@@ -503,6 +549,7 @@ export default function App() {
         targetId: req.fromId,
         accepted: true,
         permissions: permsRef.current,
+        authenticatedByPassword: Boolean(req.passwordValid),
       });
     } catch {
       sendSignal({
@@ -518,127 +565,148 @@ export default function App() {
 
   useEffect(() => {
     if (!branding.serverUrl) return;
-    const base = branding.serverUrl.replace(/\/$/, '');
-    const wsUrl = base.endsWith('/ws') ? base : `${base}/ws`;
-    const ws = new WebSocket(wsUrl);
-    wsRef.current = ws;
+    let closedByEffect = false;
+    let reconnectTimer: number | null = null;
+    let heartbeatTimer: number | null = null;
 
-    ws.onopen = async () => {
-      setWsConnected(true);
-      setStatusText('Çevrimiçi · Bağlantıya hazır');
-      const savedId = localStorage.getItem('aysdesk_desktop_id') || undefined;
-      const pass = localStorage.getItem('aysdesk_unattended_pass') || '';
-      const passHash = pass ? await sha256Hex(pass) : undefined;
-      sendSignal({
-        type: 'register',
-        preferredId: savedId,
-        displayName: hostname,
-        platform: 'windows',
-        hasUnattendedPassword: Boolean(passHash),
-        unattendedPasswordHash: passHash,
-      });
-    };
+    const connectWs = () => {
+      if (closedByEffect) return;
+      const base = branding.serverUrl.replace(/\/$/, '');
+      const wsUrl = base.endsWith('/ws') ? base : `${base}/ws`;
+      const ws = new WebSocket(wsUrl);
+      wsRef.current = ws;
 
-    ws.onclose = () => {
-      setWsConnected(false);
-      setStatusText('Sunucuya bağlanılamıyor');
-      cleanupPeer();
-    };
+      ws.onopen = async () => {
+        setWsConnected(true);
+        if (!wasInSessionRef.current) setStatusText('Çevrimiçi · Bağlantıya hazır');
+        const savedId = localStorage.getItem('aysdesk_desktop_id') || undefined;
+        const pass = localStorage.getItem('aysdesk_unattended_pass') || '';
+        const passHash = pass ? await sha256Hex(pass) : undefined;
+        sendSignal({
+          type: 'register',
+          preferredId: savedId,
+          displayName: hostname,
+          platform: 'windows',
+          hasUnattendedPassword: Boolean(passHash),
+          unattendedPasswordHash: passHash,
+        });
+        if (heartbeatTimer) window.clearInterval(heartbeatTimer);
+        heartbeatTimer = window.setInterval(() => {
+          sendSignal({ type: 'ping' });
+        }, 20_000);
+      };
 
-    ws.onmessage = async (event) => {
-      const msg = JSON.parse(event.data) as SignalMessage;
-      if (msg.type === 'registered') {
-        setMyId(msg.id);
-        localStorage.setItem('aysdesk_desktop_id', msg.id);
-        if (msg.iceServers?.length) iceRef.current = msg.iceServers;
-      } else if (msg.type === 'error') {
-        setErrorText(msg.message);
-      } else if (msg.type === 'incoming-request') {
-        if (!isIpAllowedClient(msg.requesterIp, brandingRef.current)) {
-          sendSignal({
-            type: 'connect-response',
-            sessionId: msg.sessionId,
-            targetId: msg.fromId,
-            accepted: false,
-            reason: 'IP adresiniz bu cihazın güvenlik politikasında izinli değil.',
-          });
-          return;
+      ws.onclose = () => {
+        setWsConnected(false);
+        if (heartbeatTimer) {
+          window.clearInterval(heartbeatTimer);
+          heartbeatTimer = null;
         }
-        if (msg.passwordValid && brandingRef.current.allowUnattended) {
-          acceptSessionAsHost(msg);
-        } else {
-          setIncoming(msg);
+        if (!closedByEffect) {
+          if (!wasInSessionRef.current) setStatusText('Sunucuya yeniden bağlanılıyor...');
+          reconnectTimer = window.setTimeout(connectWs, 2000);
         }
-      } else if (msg.type === 'connect-response') {
-        if (!msg.accepted) {
-          setErrorText(msg.reason || 'Bağlantı reddedildi.');
-          return;
-        }
-        const remoteId = msg.targetId || pendingTargetIdRef.current;
-        rememberDevice(remoteId);
-        sessionIdRef.current = msg.sessionId;
-        peerIdRef.current = remoteId;
-        wasInSessionRef.current = true;
-        localDisconnectRef.current = false;
-        setDisconnectAlert('');
-        setActivePeerId(remoteId);
-        setSessionRole('viewer');
+      };
 
-        const pc = createPc(remoteId, msg.sessionId);
-        pc.addTransceiver('video', { direction: 'recvonly' });
-        const dc = pc.createDataChannel('aysdesk-control');
-        dcRef.current = dc;
-        dc.onclose = () => {
-          cleanupPeer();
-          setStatusText('Çevrimiçi · Bağlantıya hazır');
-        };
-        dc.onmessage = (m) => {
-          try {
-            handleIncomingDataEvent(JSON.parse(m.data) as RemoteControlEvent);
-          } catch {
-            // ignore
+      ws.onmessage = async (event) => {
+        const msg = JSON.parse(event.data) as SignalMessage;
+        if (msg.type === 'ping' || msg.type === 'pong') return;
+        if (msg.type === 'registered') {
+          setMyId(msg.id);
+          localStorage.setItem('aysdesk_desktop_id', msg.id);
+          if (msg.iceServers?.length) iceRef.current = msg.iceServers;
+        } else if (msg.type === 'error') {
+          setErrorText(msg.message);
+        } else if (msg.type === 'incoming-request') {
+          if (!isIpAllowedClient(msg.requesterIp, brandingRef.current)) {
+            sendSignal({
+              type: 'connect-response',
+              sessionId: msg.sessionId,
+              targetId: msg.fromId,
+              accepted: false,
+              reason: 'IP adresiniz bu cihazın güvenlik politikasında izinli değil.',
+            });
+            return;
           }
-        };
-
-        const offer = await pc.createOffer();
-        await pc.setLocalDescription(offer);
-        sendSignal({ type: 'webrtc-offer', sessionId: msg.sessionId, targetId: remoteId, sdp: offer });
-      } else if (msg.type === 'webrtc-offer') {
-        const pc = pcRef.current;
-        if (!pc) return;
-        await pc.setRemoteDescription(new RTCSessionDescription(msg.sdp as RTCSessionDescriptionInit));
-        await flushPendingIce(pc);
-        const answer = await pc.createAnswer();
-        await pc.setLocalDescription(answer);
-        sendSignal({ type: 'webrtc-answer', sessionId: msg.sessionId, targetId: msg.targetId, sdp: answer });
-      } else if (msg.type === 'webrtc-answer') {
-        const pc = pcRef.current;
-        if (!pc) return;
-        await pc.setRemoteDescription(new RTCSessionDescription(msg.sdp as RTCSessionDescriptionInit));
-        await flushPendingIce(pc);
-      } else if (msg.type === 'webrtc-ice') {
-        const pc = pcRef.current;
-        if (pc && msg.candidate) {
-          const cand = msg.candidate as RTCIceCandidateInit;
-          if (pc.remoteDescription) {
-            await pc.addIceCandidate(new RTCIceCandidate(cand)).catch(() => {});
+          if (msg.passwordValid && brandingRef.current.allowUnattended) {
+            acceptSessionAsHost(msg);
           } else {
-            pendingIceRef.current.push(cand);
+            window.aysDesktop?.focusWindow();
+            setIncoming(msg);
           }
+        } else if (msg.type === 'connect-response') {
+          if (!msg.accepted) {
+            setErrorText(msg.reason || 'Bağlantı reddedildi.');
+            return;
+          }
+          const remoteId = msg.targetId || pendingTargetIdRef.current;
+          rememberDevice(remoteId, pendingPasswordRef.current);
+          sessionIdRef.current = msg.sessionId;
+          peerIdRef.current = remoteId;
+          wasInSessionRef.current = true;
+          localDisconnectRef.current = false;
+          setDisconnectAlert('');
+          setCanUsePrivacy(Boolean(msg.authenticatedByPassword));
+          setActivePeerId(remoteId);
+          setSessionRole('viewer');
+
+          const pc = createPc(remoteId, msg.sessionId);
+          pc.addTransceiver('video', { direction: 'recvonly' });
+          const dc = pc.createDataChannel('aysdesk-control');
+          dcRef.current = dc;
+          dc.onmessage = (m) => {
+            try {
+              handleIncomingDataEvent(JSON.parse(m.data) as RemoteControlEvent);
+            } catch {
+              // ignore
+            }
+          };
+
+          const offer = await pc.createOffer();
+          await pc.setLocalDescription(offer);
+          sendSignal({ type: 'webrtc-offer', sessionId: msg.sessionId, targetId: remoteId, sdp: offer });
+        } else if (msg.type === 'webrtc-offer') {
+          const pc = pcRef.current;
+          if (!pc) return;
+          await pc.setRemoteDescription(new RTCSessionDescription(msg.sdp as RTCSessionDescriptionInit));
+          await flushPendingIce(pc);
+          const answer = await pc.createAnswer();
+          await pc.setLocalDescription(answer);
+          sendSignal({ type: 'webrtc-answer', sessionId: msg.sessionId, targetId: msg.targetId, sdp: answer });
+        } else if (msg.type === 'webrtc-answer') {
+          const pc = pcRef.current;
+          if (!pc) return;
+          await pc.setRemoteDescription(new RTCSessionDescription(msg.sdp as RTCSessionDescriptionInit));
+          await flushPendingIce(pc);
+        } else if (msg.type === 'webrtc-ice') {
+          const pc = pcRef.current;
+          if (pc && msg.candidate) {
+            const cand = msg.candidate as RTCIceCandidateInit;
+            if (pc.remoteDescription) {
+              await pc.addIceCandidate(new RTCIceCandidate(cand)).catch(() => {});
+            } else {
+              pendingIceRef.current.push(cand);
+            }
+          }
+        } else if (msg.type === 'session-end') {
+          cleanupPeer(msg.reason || 'Karşı taraf bağlantıyı kapattı.');
+          setStatusText('Çevrimiçi · Bağlantıya hazır');
         }
-      } else if (msg.type === 'session-end') {
-        cleanupPeer(msg.reason || 'Karşı taraf bağlantıyı kapattı.');
-        setStatusText('Çevrimiçi · Bağlantıya hazır');
-      }
+      };
     };
+
+    connectWs();
 
     return () => {
+      closedByEffect = true;
+      if (reconnectTimer) window.clearTimeout(reconnectTimer);
+      if (heartbeatTimer) window.clearInterval(heartbeatTimer);
       cleanupPeer();
-      ws.close();
+      wsRef.current?.close();
     };
   }, [branding.serverUrl, hostname]);
 
-  const handleConnect = (e?: React.FormEvent, overrideId?: string) => {
+  const handleConnect = (e?: React.FormEvent, overrideId?: string, overridePass?: string) => {
     e?.preventDefault();
     setErrorText('');
     const clean = (overrideId || targetId).replace(/\D/g, '');
@@ -646,13 +714,15 @@ export default function App() {
       setErrorText('9 haneli geçerli bir adres girin.');
       return;
     }
+    const usePass = overridePass !== undefined ? overridePass : connectPass;
     pendingTargetIdRef.current = clean;
+    pendingPasswordRef.current = usePass || '';
     if (overrideId) setTargetId(formatAysId(clean));
     sendSignal({
       type: 'connect-request',
       targetId: clean,
       requesterName: hostname,
-      password: connectPass || undefined,
+      password: usePass || undefined,
     });
   };
 
@@ -778,7 +848,10 @@ export default function App() {
                 {remoteScreens.map((sc) => (
                   <button
                     key={sc.id}
-                    onClick={() => sendControl({ type: 'switch-screen', index: sc.index })}
+                    onClick={() => {
+                      setActiveScreenIdx(sc.index);
+                      sendControl({ type: 'switch-screen', index: sc.index });
+                    }}
                     className={`px-2.5 py-0.5 rounded-full text-[11px] transition ${
                       activeScreenIdx === sc.index ? 'bg-white text-black font-medium' : 'text-white/70'
                     }`}
@@ -807,12 +880,19 @@ export default function App() {
               />
             </label>
             <button
+              disabled={!canUsePrivacy}
               onClick={() => {
+                if (!canUsePrivacy) return;
                 const next = !privacyEnabled;
                 setPrivacyEnabled(next);
                 sendControl({ type: 'privacy-toggle', enabled: next });
               }}
-              className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs transition ${
+              title={
+                canUsePrivacy
+                  ? 'Gizlilik Modu (Karşı monitörü karartır)'
+                  : 'Gizlilik modu yalnızca gözetimsiz şifreyle bağlanıldığında aktiftir'
+              }
+              className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs transition disabled:opacity-35 disabled:cursor-not-allowed ${
                 privacyEnabled ? 'bg-[#FF9500] text-black font-medium' : 'bg-white/10 hover:bg-white/20'
               }`}
             >
@@ -862,29 +942,28 @@ export default function App() {
             onContextMenu={(e) => e.preventDefault()}
             onMouseMove={(e) => {
               const r = e.currentTarget.getBoundingClientRect();
-              sendControl({
-                type: 'mouse-move',
-                x: (e.clientX - r.left) / r.width,
-                y: (e.clientY - r.top) / r.height,
-              });
+              const pt = normalizeVideoPointer(e.clientX, e.clientY, r, e.currentTarget.videoWidth, e.currentTarget.videoHeight);
+              sendControl({ type: 'mouse-move', x: pt.x, y: pt.y });
             }}
             onMouseDown={(e) => {
               e.currentTarget.focus();
               const r = e.currentTarget.getBoundingClientRect();
+              const pt = normalizeVideoPointer(e.clientX, e.clientY, r, e.currentTarget.videoWidth, e.currentTarget.videoHeight);
               sendControl({
                 type: 'mouse-down',
                 button: e.button === 2 ? 'right' : e.button === 1 ? 'middle' : 'left',
-                x: (e.clientX - r.left) / r.width,
-                y: (e.clientY - r.top) / r.height,
+                x: pt.x,
+                y: pt.y,
               });
             }}
             onMouseUp={(e) => {
               const r = e.currentTarget.getBoundingClientRect();
+              const pt = normalizeVideoPointer(e.clientX, e.clientY, r, e.currentTarget.videoWidth, e.currentTarget.videoHeight);
               sendControl({
                 type: 'mouse-up',
                 button: e.button === 2 ? 'right' : e.button === 1 ? 'middle' : 'left',
-                x: (e.clientX - r.left) / r.width,
-                y: (e.clientY - r.top) / r.height,
+                x: pt.x,
+                y: pt.y,
               });
             }}
             onWheel={(e) => sendControl({ type: 'mouse-wheel', deltaX: e.deltaX, deltaY: e.deltaY })}
@@ -1248,40 +1327,192 @@ export default function App() {
           </div>
         )}
 
-        {/* Son Bağlantılar / Adres Defteri */}
-        {savedDevices.length > 0 && (
-          <div className="apple-card p-6">
-            <div className="flex items-center justify-between mb-3.5">
-              <span className="text-xs font-semibold uppercase tracking-wider text-[#86868B] inline-flex items-center gap-1.5">
-                <Bookmark className="w-3.5 h-3.5" /> Son Bağlanılan Cihazlar
-              </span>
+        {/* Favoriler & Son Bağlantılar (Şifreyle Tek Tık Bağlan) */}
+        <div className="apple-card p-6">
+          <div className="flex items-center justify-between mb-3.5">
+            <span className="text-xs font-semibold uppercase tracking-wider text-[#86868B] inline-flex items-center gap-1.5">
+              <Bookmark className="w-3.5 h-3.5" /> Favoriler & Son Bağlantılar
+            </span>
+            <button
+              onClick={() =>
+                setEditDeviceModal({ isNew: true, id: '', alias: '', password: '', favorite: true })
+              }
+              style={{ backgroundColor: branding.accentColor }}
+              className="inline-flex items-center gap-1 rounded-full text-white px-3 py-1 text-[11px] font-medium"
+            >
+              <Plus className="w-3 h-3" /> Favori Ekle
+            </button>
+          </div>
+          {savedDevices.length === 0 ? (
+            <p className="text-xs text-[#86868B] text-center py-4">
+              Henüz kayıtlı cihaz yok. Bağlandığınız cihazlar otomatik buraya eklenir.
+            </p>
+          ) : (
+            <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">
+              {[...savedDevices]
+                .sort((a, b) =>
+                  Boolean(a.favorite) !== Boolean(b.favorite)
+                    ? a.favorite
+                      ? -1
+                      : 1
+                    : b.lastConnectedAt.localeCompare(a.lastConnectedAt),
+                )
+                .map((d) => (
+                  <div
+                    key={d.id}
+                    className="rounded-2xl bg-[#F5F5F7] hover:bg-[#ECECF0] p-3.5 flex items-center justify-between gap-2 transition"
+                  >
+                    <button
+                      onClick={() => {
+                        setTargetId(formatAysId(d.id));
+                        if (d.password) setConnectPass(d.password);
+                      }}
+                      onDoubleClick={() => handleConnect(undefined, d.id, d.password)}
+                      title="Bağlanmak için çift tıklayın"
+                      className="text-left min-w-0 flex-1 select-none"
+                    >
+                      <div className="flex items-center gap-1.5">
+                        <span className="text-sm font-semibold truncate">{d.alias}</span>
+                        {d.password && <Lock className="w-3 h-3 text-[#34C759] shrink-0" />}
+                      </div>
+                      <div className="text-[11px] font-mono tabular-nums text-[#6E6E73]">
+                        {formatAysId(d.id)} · <span className="font-sans text-[10px]">Çift tıkla</span>
+                      </div>
+                    </button>
+                    <div className="flex items-center gap-0.5 shrink-0">
+                      <button
+                        onClick={() => {
+                          const next = savedDevices.map((x) =>
+                            x.id === d.id ? { ...x, favorite: !x.favorite } : x,
+                          );
+                          setSavedDevices(next);
+                          localStorage.setItem('aysdesk_saved_devices', JSON.stringify(next));
+                        }}
+                        className="p-1"
+                      >
+                        <Star
+                          className={`w-3.5 h-3.5 ${
+                            d.favorite ? 'fill-[#FF9500] text-[#FF9500]' : 'text-[#86868B]'
+                          }`}
+                        />
+                      </button>
+                      <button
+                        onClick={() =>
+                          setEditDeviceModal({
+                            isNew: false,
+                            id: formatAysId(d.id),
+                            alias: d.alias,
+                            password: d.password || '',
+                            favorite: Boolean(d.favorite),
+                          })
+                        }
+                        className="p-1 text-[#86868B] hover:text-[#0071E3]"
+                      >
+                        <Pencil className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        onClick={() => {
+                          const next = savedDevices.filter((x) => x.id !== d.id);
+                          setSavedDevices(next);
+                          localStorage.setItem('aysdesk_saved_devices', JSON.stringify(next));
+                        }}
+                        className="p-1 text-[#86868B] hover:text-[#FF3B30]"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                ))}
             </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-3">
-              {savedDevices.map((d) => (
-                <div
-                  key={d.id}
-                  className="rounded-2xl bg-[#F5F5F7] hover:bg-[#ECECF0] p-3.5 flex items-center justify-between transition group"
+          )}
+        </div>
+
+        {editDeviceModal && (
+          <div className="fixed inset-0 z-50 bg-black/30 backdrop-blur-sm flex items-center justify-center p-4">
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                const clean = editDeviceModal.id.replace(/\D/g, '');
+                if (clean.length !== 9) return;
+                const entry: SavedDevice = {
+                  id: clean,
+                  alias: editDeviceModal.alias.trim() || `Cihaz ${clean.slice(-4)}`,
+                  password: editDeviceModal.password,
+                  favorite: editDeviceModal.favorite,
+                  lastConnectedAt: new Date().toISOString(),
+                };
+                const next = [entry, ...savedDevices.filter((x) => x.id !== clean)];
+                setSavedDevices(next);
+                localStorage.setItem('aysdesk_saved_devices', JSON.stringify(next));
+                setEditDeviceModal(null);
+              }}
+              className="w-full max-w-md rounded-[24px] bg-white p-6 shadow-2xl space-y-4"
+            >
+              <div className="flex items-center justify-between">
+                <h3 className="text-base font-semibold">
+                  {editDeviceModal.isNew ? 'Yeni Favori Cihaz Ekle' : 'Cihazı Düzenle'}
+                </h3>
+                <button type="button" onClick={() => setEditDeviceModal(null)}>
+                  <X className="w-4 h-4 text-[#86868B]" />
+                </button>
+              </div>
+              <input
+                required
+                disabled={!editDeviceModal.isNew}
+                value={editDeviceModal.id}
+                onChange={(e) =>
+                  setEditDeviceModal({ ...editDeviceModal, id: formatAysId(e.target.value) })
+                }
+                placeholder="9 haneli AysDesk ID"
+                maxLength={11}
+                className="w-full apple-input px-3.5 py-2.5 text-sm font-mono tabular-nums disabled:opacity-60"
+              />
+              <input
+                required
+                value={editDeviceModal.alias}
+                onChange={(e) =>
+                  setEditDeviceModal({ ...editDeviceModal, alias: e.target.value })
+                }
+                placeholder="Cihaz Adı (örn. Ofis PC)"
+                className="w-full apple-input px-3.5 py-2.5 text-sm"
+              />
+              <input
+                type="password"
+                value={editDeviceModal.password}
+                onChange={(e) =>
+                  setEditDeviceModal({ ...editDeviceModal, password: e.target.value })
+                }
+                placeholder="Gözetimsiz Erişim Şifresi (Opsiyonel)"
+                className="w-full apple-input px-3.5 py-2.5 text-sm"
+              />
+              <label className="flex items-center justify-between text-xs cursor-pointer">
+                <span>Favori olarak sabitle</span>
+                <input
+                  type="checkbox"
+                  checked={editDeviceModal.favorite}
+                  onChange={(e) =>
+                    setEditDeviceModal({ ...editDeviceModal, favorite: e.target.checked })
+                  }
+                  className="accent-[#0071E3]"
+                />
+              </label>
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setEditDeviceModal(null)}
+                  className="rounded-full bg-[#F5F5F7] px-4 py-2 text-xs font-medium"
                 >
-                  <button
-                    onClick={() => handleConnect(undefined, d.id)}
-                    className="text-left min-w-0 flex-1"
-                  >
-                    <div className="text-sm font-semibold tabular-nums">{formatAysId(d.id)}</div>
-                    <div className="text-[11px] text-[#6E6E73] truncate">{d.alias}</div>
-                  </button>
-                  <button
-                    onClick={() => {
-                      const next = savedDevices.filter((x) => x.id !== d.id);
-                      setSavedDevices(next);
-                      localStorage.setItem('aysdesk_saved_devices', JSON.stringify(next));
-                    }}
-                    className="opacity-0 group-hover:opacity-100 text-[#86868B] hover:text-[#FF3B30] p-1 transition"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-              ))}
-            </div>
+                  Vazgeç
+                </button>
+                <button
+                  type="submit"
+                  style={{ backgroundColor: branding.accentColor }}
+                  className="rounded-full text-white px-5 py-2 text-xs font-medium"
+                >
+                  Kaydet
+                </button>
+              </div>
+            </form>
           </div>
         )}
       </main>

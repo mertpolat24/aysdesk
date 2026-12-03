@@ -1,35 +1,58 @@
 import type { RemoteControlEvent } from '@aysdesk/shared';
 
-// Windows user32.dll native input (koffi üzerinden, C++ derleyici gerektirmez)
+export interface DisplayBounds {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
 let user32: {
   GetSystemMetrics: (nIndex: number) => number;
   SetCursorPos: (x: number, y: number) => boolean;
   mouse_event: (dwFlags: number, dx: number, dy: number, dwData: number, dwExtraInfo: number) => void;
   keybd_event: (bVk: number, bScan: number, dwFlags: number, dwExtraInfo: number) => void;
+  SetWindowDisplayAffinity: (hwnd: unknown, dwAffinity: number) => boolean;
+  SendMessageW: (hwnd: number, msg: number, wParam: number, lParam: number) => number;
 } | null = null;
 
-function ensureUser32() {
-  if (user32 || process.platform !== 'win32') return user32;
+let kernel32: {
+  SetThreadExecutionState: (esFlags: number) => number;
+} | null = null;
+
+function ensureWinApis() {
+  if (user32 || process.platform !== 'win32') return;
   try {
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     const koffi = require('koffi');
-    const lib = koffi.load('user32.dll');
+    const u32 = koffi.load('user32.dll');
     user32 = {
-      GetSystemMetrics: lib.func('int __stdcall GetSystemMetrics(int nIndex)'),
-      SetCursorPos: lib.func('bool __stdcall SetCursorPos(int X, int Y)'),
-      mouse_event: lib.func(
+      GetSystemMetrics: u32.func('int __stdcall GetSystemMetrics(int nIndex)'),
+      SetCursorPos: u32.func('bool __stdcall SetCursorPos(int X, int Y)'),
+      mouse_event: u32.func(
         'void __stdcall mouse_event(uint32 dwFlags, uint32 dx, uint32 dy, int32 dwData, uintptr dwExtraInfo)',
       ),
-      keybd_event: lib.func(
+      keybd_event: u32.func(
         'void __stdcall keybd_event(uint8 bVk, uint8 bScan, uint32 dwFlags, uintptr dwExtraInfo)',
       ),
+      SetWindowDisplayAffinity: u32.func(
+        'bool __stdcall SetWindowDisplayAffinity(uintptr hWnd, uint32 dwAffinity)',
+      ),
+      SendMessageW: u32.func(
+        'intptr __stdcall SendMessageW(uintptr hWnd, uint32 Msg, uintptr wParam, intptr lParam)',
+      ),
+    };
+    const k32 = koffi.load('kernel32.dll');
+    kernel32 = {
+      SetThreadExecutionState: k32.func('uint32 __stdcall SetThreadExecutionState(uint32 esFlags)'),
     };
   } catch {
     user32 = null;
+    kernel32 = null;
   }
-  return user32;
 }
 
+const MOUSEEVENTF_MOVE = 0x0001;
 const MOUSEEVENTF_LEFTDOWN = 0x0002;
 const MOUSEEVENTF_LEFTUP = 0x0004;
 const MOUSEEVENTF_RIGHTDOWN = 0x0008;
@@ -38,6 +61,11 @@ const MOUSEEVENTF_MIDDLEDOWN = 0x0020;
 const MOUSEEVENTF_MIDDLEUP = 0x0040;
 const MOUSEEVENTF_WHEEL = 0x0800;
 const KEYEVENTF_KEYUP = 0x0002;
+
+const WDA_EXCLUDEFROMCAPTURE = 0x00000011;
+const ES_CONTINUOUS = 0x80000000;
+const ES_SYSTEM_REQUIRED = 0x00000001;
+const ES_DISPLAY_REQUIRED = 0x00000002;
 
 const SPECIAL_VK: Record<string, number> = {
   Backspace: 0x08,
@@ -74,41 +102,84 @@ function keyToVk(key: string): number | null {
   return null;
 }
 
-export function injectRemoteInput(evt: RemoteControlEvent): void {
-  const api = ensureUser32();
-  if (!api) return;
+/**
+ * Privacy ekranını Windows ekran yakalamasından (WebRTC) hariç tutar.
+ * Fiziksel monitör simsiyah olur, bağlanan kişi gerçek ekranı görmeye devam eder.
+ */
+export function excludeWindowFromCapture(nativeHandleBuf: Buffer): boolean {
+  ensureWinApis();
+  if (!user32 || !nativeHandleBuf || nativeHandleBuf.length < 4) return false;
+  try {
+    const hwnd =
+      nativeHandleBuf.length >= 8
+        ? Number(nativeHandleBuf.readBigUInt64LE(0))
+        : nativeHandleBuf.readUInt32LE(0);
+    return user32.SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
+  } catch {
+    return false;
+  }
+}
 
-  const screenW = api.GetSystemMetrics(0) || 1920;
-  const screenH = api.GetSystemMetrics(1) || 1080;
+/**
+ * Ekran uykusunda veya monitör kapalı olan bilgisayarı uyandırır.
+ */
+export function wakeDisplay(): void {
+  ensureWinApis();
+  try {
+    kernel32?.SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED);
+    // HWND_BROADCAST (0xFFFF), WM_SYSCOMMAND (0x0112), SC_MONITORPOWER (0xF170), -1 (Monitor ON)
+    user32?.SendMessageW(0xffff, 0x0112, 0xf170, -1);
+    user32?.mouse_event(MOUSEEVENTF_MOVE, 1, 0, 0, 0);
+    user32?.mouse_event(MOUSEEVENTF_MOVE, -1, 0, 0, 0);
+  } catch {
+    // ignore
+  }
+}
+
+let isRemoteDragging = false;
+
+export function injectRemoteInput(evt: RemoteControlEvent, bounds?: DisplayBounds): void {
+  ensureWinApis();
+  if (!user32) return;
+
+  const bx = bounds ? bounds.x : 0;
+  const by = bounds ? bounds.y : 0;
+  const bw = bounds ? bounds.width : user32.GetSystemMetrics(0) || 1920;
+  const bh = bounds ? bounds.height : user32.GetSystemMetrics(1) || 1080;
 
   if (evt.type === 'mouse-move') {
-    api.SetCursorPos(Math.round(evt.x * screenW), Math.round(evt.y * screenH));
+    // İki imleç ayrımı: Sürükleme aktifken gerçek imleci de taşı, normal gezinmede sadece remote overlay hareket eder
+    if (isRemoteDragging) {
+      user32.SetCursorPos(Math.round(bx + evt.x * bw), Math.round(by + evt.y * bh));
+    }
   } else if (evt.type === 'mouse-down') {
-    api.SetCursorPos(Math.round(evt.x * screenW), Math.round(evt.y * screenH));
+    isRemoteDragging = true;
+    user32.SetCursorPos(Math.round(bx + evt.x * bw), Math.round(by + evt.y * bh));
     const flag =
       evt.button === 'right'
         ? MOUSEEVENTF_RIGHTDOWN
         : evt.button === 'middle'
           ? MOUSEEVENTF_MIDDLEDOWN
           : MOUSEEVENTF_LEFTDOWN;
-    api.mouse_event(flag, 0, 0, 0, 0);
+    user32.mouse_event(flag, 0, 0, 0, 0);
   } else if (evt.type === 'mouse-up') {
-    api.SetCursorPos(Math.round(evt.x * screenW), Math.round(evt.y * screenH));
+    isRemoteDragging = false;
+    user32.SetCursorPos(Math.round(bx + evt.x * bw), Math.round(by + evt.y * bh));
     const flag =
       evt.button === 'right'
         ? MOUSEEVENTF_RIGHTUP
         : evt.button === 'middle'
           ? MOUSEEVENTF_MIDDLEUP
           : MOUSEEVENTF_LEFTUP;
-    api.mouse_event(flag, 0, 0, 0, 0);
+    user32.mouse_event(flag, 0, 0, 0, 0);
   } else if (evt.type === 'mouse-wheel') {
     const delta = evt.deltaY > 0 ? -120 : 120;
-    api.mouse_event(MOUSEEVENTF_WHEEL, 0, 0, delta, 0);
+    user32.mouse_event(MOUSEEVENTF_WHEEL, 0, 0, delta, 0);
   } else if (evt.type === 'key-down') {
     const vk = keyToVk(evt.key);
-    if (vk !== null) api.keybd_event(vk, 0, 0, 0);
+    if (vk !== null) user32.keybd_event(vk, 0, 0, 0);
   } else if (evt.type === 'key-up') {
     const vk = keyToVk(evt.key);
-    if (vk !== null) api.keybd_event(vk, 0, KEYEVENTF_KEYUP, 0);
+    if (vk !== null) user32.keybd_event(vk, 0, KEYEVENTF_KEYUP, 0);
   }
 }

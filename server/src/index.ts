@@ -73,8 +73,9 @@ function startMainSignalingAndPortal(cfg: ServerRuntimeConfig) {
   });
 
   app.get('/api/download/standard', (req, res) => {
-    const host = req.headers.host || `localhost:${cfg.port}`;
-    const wsProto = req.protocol === 'https' ? 'wss' : 'ws';
+    const host = (req.headers['x-forwarded-host'] as string | undefined) || req.headers.host || `localhost:${cfg.port}`;
+    const isHttps = req.protocol === 'https' || req.headers['x-forwarded-proto'] === 'https';
+    const wsProto = isHttps ? 'wss' : 'ws';
     const config = sanitizeBranding(
       {
         ...DEFAULT_BRANDING,

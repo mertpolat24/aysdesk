@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { execSync } from 'node:child_process';
 import * as ResEdit from 'resedit';
 
 const src = path.resolve(process.cwd(), 'release/AysDesk-template.exe');
@@ -36,6 +37,7 @@ if (fs.existsSync(icoPath)) {
         FileDescription: 'AysDesk — Powered by AysDesk · Alaca Yazılım',
         ProductName: 'AysDesk',
         CompanyName: 'Alaca Yazılım',
+        LegalCopyright: 'Copyright © 2026 Alaca Yazılım',
         OriginalFilename: 'AysDesk.exe',
         InternalName: 'AysDesk',
       });
@@ -51,4 +53,21 @@ if (fs.existsSync(icoPath)) {
 
 fs.mkdirSync(destDir, { recursive: true });
 fs.writeFileSync(dest, exeBuf);
-console.log(`Template .exe hazır → ${dest} (${(exeBuf.length / 1024 / 1024).toFixed(1)} MB)`);
+
+// Alaca Yazılım Authenticode dijital imzalama
+try {
+  const psSign = `
+    $cert = Get-ChildItem Cert:\\CurrentUser\\My -CodeSigningCert | Where-Object { $_.Subject -like '*Alaca Yazilim*' } | Select-Object -First 1
+    if (-not $cert) {
+      $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject 'CN=Alaca Yazilim, O=Alaca Yazilim, C=TR' -FriendlyName 'Alaca Yazilim Code Signing' -CertStoreLocation Cert:\\CurrentUser\\My -NotAfter (Get-Date).AddYears(5)
+    }
+    Export-Certificate -Cert $cert -FilePath 'C:\\AysDesk\\desktop\\build\\AlacaYazilim.cer' -Force | Out-Null
+    $sig = Set-AuthenticodeSignature -FilePath '${dest.replace(/'/g, "''")}' -Certificate $cert -HashAlgorithm SHA256
+    Write-Output ("SIGN_STATUS: " + $sig.Status)
+  `;
+  execSync(`powershell -NoProfile -Command "${psSign.replace(/\r?\n/g, '; ')}"`, { stdio: 'inherit' });
+} catch (err) {
+  console.warn('Dijital imzalama atlandı:', err instanceof Error ? err.message : err);
+}
+
+console.log(`Template .exe hazır → ${dest} (${(fs.statSync(dest).size / 1024 / 1024).toFixed(1)} MB)`);

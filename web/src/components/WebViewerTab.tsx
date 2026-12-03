@@ -1,30 +1,42 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  Bookmark,
   Check,
+  ChevronDown,
+  ChevronUp,
   Copy,
   Download,
   EyeOff,
   FileText,
   FileUp,
+  Keyboard,
   Lock,
   Maximize2,
   MessageSquare,
   Minimize2,
   Monitor,
+  MousePointerClick,
   Paperclip,
+  Pencil,
   PhoneOff,
+  Plus,
   Send,
   ShieldCheck,
+  Star,
+  Trash2,
   Wifi,
   X,
+  ZoomIn,
+  ZoomOut,
 } from 'lucide-react';
 import type {
   RemoteControlEvent,
+  SavedDevice,
   ScreenInfo,
   SessionPermissions,
   SignalMessage,
 } from '@aysdesk/shared';
-import { formatAysId } from '@aysdesk/shared';
+import { formatAysId, normalizeVideoPointer } from '@aysdesk/shared';
 
 interface Props {
   initialTargetId?: string;
@@ -52,6 +64,8 @@ interface ChatItem {
     dataUrl: string;
   };
 }
+
+const DEVICES_KEY = 'aysdesk_web_saved_devices';
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -82,6 +96,22 @@ export const WebViewerTab: React.FC<Props> = ({ initialTargetId = '', serverUrl 
     privacyScreen: false,
   });
 
+  // Önceki bağlantılar & Şifreli Favoriler
+  const [savedDevices, setSavedDevices] = useState<SavedDevice[]>(() => {
+    try {
+      return JSON.parse(localStorage.getItem(DEVICES_KEY) || '[]') as SavedDevice[];
+    } catch {
+      return [];
+    }
+  });
+  const [editDeviceModal, setEditDeviceModal] = useState<{
+    isNew: boolean;
+    id: string;
+    alias: string;
+    password: string;
+    favorite: boolean;
+  } | null>(null);
+
   const [chatOpen, setChatOpen] = useState(false);
   const [unreadChat, setUnreadChat] = useState(0);
   const [chatInput, setChatInput] = useState('');
@@ -89,7 +119,11 @@ export const WebViewerTab: React.FC<Props> = ({ initialTargetId = '', serverUrl 
   const [remoteScreens, setRemoteScreens] = useState<ScreenInfo[]>([]);
   const [activeScreenIdx, setActiveScreenIdx] = useState(0);
   const [privacyEnabled, setPrivacyEnabled] = useState(false);
+  const [canUsePrivacy, setCanUsePrivacy] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [toolbarHidden, setToolbarHidden] = useState(false);
+  const [zoom, setZoom] = useState(1);
+  const [pan, setPan] = useState({ x: 0, y: 0 });
   const [isDraggingFile, setIsDraggingFile] = useState(false);
   const [toastText, setToastText] = useState('');
   const [disconnectAlert, setDisconnectAlert] = useState('');
@@ -99,19 +133,57 @@ export const WebViewerTab: React.FC<Props> = ({ initialTargetId = '', serverUrl 
   const dcRef = useRef<RTCDataChannel | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
+  const mobileKeyInputRef = useRef<HTMLInputElement | null>(null);
   const localStreamRef = useRef<MediaStream | null>(null);
   const sessionIdRef = useRef<string>('');
   const peerIdRef = useRef<string>('');
   const pendingTargetIdRef = useRef<string>('');
+  const pendingPasswordRef = useRef<string>('');
   const myIdRef = useRef<string>('');
   const chatOpenRef = useRef<boolean>(false);
   const localDisconnectRef = useRef<boolean>(false);
   const wasInSessionRef = useRef<boolean>(false);
+  const disconnectGraceRef = useRef<number | null>(null);
+  const zoomRef = useRef<number>(1);
+  const panRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
   const pendingIceRef = useRef<RTCIceCandidateInit[]>([]);
   const iceServersRef = useRef<RTCIceServer[]>([{ urls: 'stun:stun.l.google.com:19302' }]);
   const fileBuffersRef = useRef<
     Map<string, { name: string; size: number; mime: string; delivery: 'chat' | 'direct'; chunks: string[] }>
   >(new Map());
+
+  const touchStateRef = useRef<{
+    startX: number;
+    startY: number;
+    moved: boolean;
+    longPressTimer: number | null;
+    longPressed: boolean;
+    pinchStartDist: number | null;
+    pinchStartZoom: number;
+    twoFingerMidX: number | null;
+    twoFingerMidY: number | null;
+    twoFingerMoved: boolean;
+  }>({
+    startX: 0,
+    startY: 0,
+    moved: false,
+    longPressTimer: null,
+    longPressed: false,
+    pinchStartDist: null,
+    pinchStartZoom: 1,
+    twoFingerMidX: null,
+    twoFingerMidY: null,
+    twoFingerMoved: false,
+  });
+
+  useEffect(() => {
+    zoomRef.current = zoom;
+    if (zoom <= 1) setPan({ x: 0, y: 0 });
+  }, [zoom]);
+
+  useEffect(() => {
+    panRef.current = pan;
+  }, [pan]);
 
   useEffect(() => {
     chatOpenRef.current = chatOpen;
@@ -128,7 +200,6 @@ export const WebViewerTab: React.FC<Props> = ({ initialTargetId = '', serverUrl 
     }
   }, [initialTargetId]);
 
-  // Remote MediaStream'i <video> mount olduğunda güvenle bağla ve oynat
   useEffect(() => {
     const vid = videoRef.current;
     if (vid && remoteStream) {
@@ -137,14 +208,55 @@ export const WebViewerTab: React.FC<Props> = ({ initialTargetId = '', serverUrl 
     }
   }, [remoteStream, inSession, sessionRole]);
 
-  // Fullscreen değişimini dinle (ESC ile çıkış dahil)
   useEffect(() => {
     const onFsChange = () => {
-      setIsFullscreen(Boolean(document.fullscreenElement));
+      if (!document.fullscreenElement) setIsFullscreen(false);
+    };
+    const onUnload = () => {
+      if (sessionIdRef.current && wsRef.current?.readyState === WebSocket.OPEN) {
+        wsRef.current.send(
+          JSON.stringify({
+            type: 'session-end',
+            sessionId: sessionIdRef.current,
+            targetId: peerIdRef.current,
+            reason: 'Karşı taraf uygulamayı kapattı.',
+          }),
+        );
+        wsRef.current.close();
+      }
     };
     document.addEventListener('fullscreenchange', onFsChange);
-    return () => document.removeEventListener('fullscreenchange', onFsChange);
+    window.addEventListener('beforeunload', onUnload);
+    window.addEventListener('pagehide', onUnload);
+    return () => {
+      document.removeEventListener('fullscreenchange', onFsChange);
+      window.removeEventListener('beforeunload', onUnload);
+      window.removeEventListener('pagehide', onUnload);
+    };
   }, []);
+
+  const persistDevices = (next: SavedDevice[]) => {
+    setSavedDevices(next);
+    localStorage.setItem(DEVICES_KEY, JSON.stringify(next));
+  };
+
+  const rememberDevice = (id: string, usedPassword?: string) => {
+    const clean = id.replace(/\D/g, '');
+    if (clean.length !== 9) return;
+    setSavedDevices((prev) => {
+      const existing = prev.find((d) => d.id === clean);
+      const updated: SavedDevice = {
+        id: clean,
+        alias: existing?.alias || `Cihaz ${clean.slice(-4)}`,
+        password: usedPassword || existing?.password || '',
+        favorite: existing?.favorite || false,
+        lastConnectedAt: new Date().toISOString(),
+      };
+      const next = [updated, ...prev.filter((d) => d.id !== clean)].slice(0, 16);
+      localStorage.setItem(DEVICES_KEY, JSON.stringify(next));
+      return next;
+    });
+  };
 
   const showToast = (msg: string) => {
     setToastText(msg);
@@ -163,7 +275,15 @@ export const WebViewerTab: React.FC<Props> = ({ initialTargetId = '', serverUrl 
     }
   };
 
-  const cleanupPeer = (remoteClosedReason?: string) => {
+  const clearGraceTimer = () => {
+    if (disconnectGraceRef.current) {
+      window.clearTimeout(disconnectGraceRef.current);
+      disconnectGraceRef.current = null;
+    }
+  };
+
+  const cleanupPeer = (reason?: string) => {
+    clearGraceTimer();
     const hadSession = wasInSessionRef.current;
     wasInSessionRef.current = false;
     if (document.fullscreenElement) {
@@ -193,14 +313,18 @@ export const WebViewerTab: React.FC<Props> = ({ initialTargetId = '', serverUrl 
     setRemoteScreens([]);
     setActiveScreenIdx(0);
     setPrivacyEnabled(false);
+    setCanUsePrivacy(false);
+    setZoom(1);
+    setPan({ x: 0, y: 0 });
+    setToolbarHidden(false);
     setInSession(false);
     setSessionRole(null);
     setActivePeerId('');
     sessionIdRef.current = '';
     peerIdRef.current = '';
 
-    if (hadSession && !localDisconnectRef.current) {
-      setDisconnectAlert(remoteClosedReason || 'Karşı taraf bağlantıyı kapattı.');
+    if (hadSession && !localDisconnectRef.current && reason) {
+      setDisconnectAlert(reason);
     }
     localDisconnectRef.current = false;
   };
@@ -240,21 +364,21 @@ export const WebViewerTab: React.FC<Props> = ({ initialTargetId = '', serverUrl 
 
     pc.onconnectionstatechange = () => {
       if (pc.connectionState === 'connected') {
+        clearGraceTimer();
         setStatusText('Bağlandı · Şifreli WebRTC Akışı');
-      } else if (
-        pc.connectionState === 'disconnected' ||
-        pc.connectionState === 'failed' ||
-        pc.connectionState === 'closed'
-      ) {
-        cleanupPeer();
-        setStatusText('Bağlantı sonlandırıldı.');
-      }
-    };
-
-    pc.oniceconnectionstatechange = () => {
-      if (pc.iceConnectionState === 'failed' || pc.iceConnectionState === 'closed') {
-        cleanupPeer();
-        setStatusText('Bağlantı kesildi.');
+      } else if (pc.connectionState === 'disconnected') {
+        // Geçici mobil/Wi-Fi kopmalarında 8 sn tolerans tanı
+        setStatusText('Bağlantı yeniden kuruluyor...');
+        clearGraceTimer();
+        disconnectGraceRef.current = window.setTimeout(() => {
+          if (pcRef.current && pcRef.current.connectionState !== 'connected') {
+            cleanupPeer('Ağ bağlantısı kesildi (zaman aşımı).');
+            setStatusText('Çevrimiçi · Bağlantıya hazır');
+          }
+        }, 8000);
+      } else if (pc.connectionState === 'failed') {
+        cleanupPeer('Ağ bağlantısı kurulamadı veya kesildi.');
+        setStatusText('Çevrimiçi · Bağlantıya hazır');
       }
     };
 
@@ -263,10 +387,6 @@ export const WebViewerTab: React.FC<Props> = ({ initialTargetId = '', serverUrl 
 
   const wireDataChannel = (dc: RTCDataChannel) => {
     dcRef.current = dc;
-    dc.onclose = () => {
-      cleanupPeer('Karşı taraf bağlantıyı kapattı.');
-      setStatusText('Oturum kapandı.');
-    };
     dc.onmessage = (ev) => {
       try {
         const evt = JSON.parse(ev.data) as RemoteControlEvent;
@@ -380,125 +500,147 @@ export const WebViewerTab: React.FC<Props> = ({ initialTargetId = '', serverUrl 
     }
   };
 
+  // WebSocket bağlantısı + 20 sn Heartbeat + 2 sn Auto-Reconnect
   useEffect(() => {
-    const wsUrl = serverUrl.endsWith('/ws') ? serverUrl : `${serverUrl.replace(/\/$/, '')}/ws`;
-    const ws = new WebSocket(wsUrl);
-    wsRef.current = ws;
+    let closedByEffect = false;
+    let reconnectTimer: number | null = null;
+    let heartbeatTimer: number | null = null;
 
-    ws.onopen = () => {
-      setWsConnected(true);
-      setStatusText('Çevrimiçi · Bağlantıya hazır');
-      const savedId = localStorage.getItem('aysdesk_web_id') || undefined;
-      sendSignal({
-        type: 'register',
-        preferredId: savedId,
-        displayName: 'Web Tarayıcı',
-        platform: 'web',
-      });
-    };
+    const connectWs = () => {
+      if (closedByEffect) return;
+      const wsUrl = serverUrl.endsWith('/ws') ? serverUrl : `${serverUrl.replace(/\/$/, '')}/ws`;
+      const ws = new WebSocket(wsUrl);
+      wsRef.current = ws;
 
-    ws.onclose = () => {
-      setWsConnected(false);
-      setStatusText('Sunucu bağlantısı kesildi');
-      cleanupPeer();
-    };
-
-    ws.onmessage = async (event) => {
-      const msg = JSON.parse(event.data) as SignalMessage;
-
-      if (msg.type === 'registered') {
-        setMyId(msg.id);
-        localStorage.setItem('aysdesk_web_id', msg.id);
-        if (msg.iceServers?.length) {
-          iceServersRef.current = msg.iceServers;
-        }
-      } else if (msg.type === 'error') {
-        setErrorText(msg.message);
-        setStatusText('Hazır');
-      } else if (msg.type === 'incoming-request') {
-        setIncoming({
-          sessionId: msg.sessionId,
-          fromId: msg.fromId,
-          requesterName: msg.requesterName,
-          requesterIp: msg.requesterIp,
-          passwordValid: msg.passwordValid,
+      ws.onopen = () => {
+        setWsConnected(true);
+        if (!wasInSessionRef.current) setStatusText('Çevrimiçi · Bağlantıya hazır');
+        const savedId = localStorage.getItem('aysdesk_web_id') || undefined;
+        sendSignal({
+          type: 'register',
+          preferredId: savedId,
+          displayName: 'Web Tarayıcı',
+          platform: 'web',
         });
-      } else if (msg.type === 'connect-response') {
-        if (!msg.accepted) {
-          setErrorText(msg.reason || 'Bağlantı isteği reddedildi.');
+        if (heartbeatTimer) window.clearInterval(heartbeatTimer);
+        heartbeatTimer = window.setInterval(() => {
+          sendSignal({ type: 'ping' });
+        }, 20_000);
+      };
+
+      ws.onclose = () => {
+        setWsConnected(false);
+        if (heartbeatTimer) {
+          window.clearInterval(heartbeatTimer);
+          heartbeatTimer = null;
+        }
+        if (!closedByEffect) {
+          if (!wasInSessionRef.current) setStatusText('Sunucuya yeniden bağlanılıyor...');
+          reconnectTimer = window.setTimeout(connectWs, 2000);
+        }
+      };
+
+      ws.onmessage = async (event) => {
+        const msg = JSON.parse(event.data) as SignalMessage;
+        if (msg.type === 'pong' || msg.type === 'ping') return;
+
+        if (msg.type === 'registered') {
+          setMyId(msg.id);
+          localStorage.setItem('aysdesk_web_id', msg.id);
+          if (msg.iceServers?.length) iceServersRef.current = msg.iceServers;
+        } else if (msg.type === 'error') {
+          setErrorText(msg.message);
           setStatusText('Hazır');
-          return;
-        }
-        // Stale closure olmadan gerçek hedef ID'yi al
-        const remoteId = msg.targetId || pendingTargetIdRef.current;
-        sessionIdRef.current = msg.sessionId;
-        peerIdRef.current = remoteId;
-        wasInSessionRef.current = true;
-        localDisconnectRef.current = false;
-        setDisconnectAlert('');
-        setActivePeerId(remoteId);
-        setSessionRole('viewer');
-        setInSession(true);
-        setStatusText('Görüntü akışı başlatılıyor...');
-
-        const pc = createPeerConnection(remoteId, msg.sessionId);
-        pc.addTransceiver('video', { direction: 'recvonly' });
-        pc.addTransceiver('audio', { direction: 'recvonly' });
-        const dc = pc.createDataChannel('aysdesk-control', { ordered: true });
-        wireDataChannel(dc);
-
-        const offer = await pc.createOffer();
-        await pc.setLocalDescription(offer);
-        sendSignal({
-          type: 'webrtc-offer',
-          sessionId: msg.sessionId,
-          targetId: remoteId,
-          sdp: offer,
-        });
-      } else if (msg.type === 'webrtc-offer') {
-        const pc = pcRef.current;
-        if (!pc) return;
-        await pc.setRemoteDescription(new RTCSessionDescription(msg.sdp as RTCSessionDescriptionInit));
-        await flushPendingIce(pc);
-        const answer = await pc.createAnswer();
-        await pc.setLocalDescription(answer);
-        sendSignal({
-          type: 'webrtc-answer',
-          sessionId: msg.sessionId,
-          targetId: msg.targetId,
-          sdp: answer,
-        });
-      } else if (msg.type === 'webrtc-answer') {
-        const pc = pcRef.current;
-        if (!pc) return;
-        await pc.setRemoteDescription(new RTCSessionDescription(msg.sdp as RTCSessionDescriptionInit));
-        await flushPendingIce(pc);
-      } else if (msg.type === 'webrtc-ice') {
-        const pc = pcRef.current;
-        if (pc && msg.candidate) {
-          const cand = msg.candidate as RTCIceCandidateInit;
-          if (pc.remoteDescription) {
-            await pc.addIceCandidate(new RTCIceCandidate(cand)).catch(() => {});
-          } else {
-            pendingIceRef.current.push(cand);
+        } else if (msg.type === 'incoming-request') {
+          setIncoming({
+            sessionId: msg.sessionId,
+            fromId: msg.fromId,
+            requesterName: msg.requesterName,
+            requesterIp: msg.requesterIp,
+            passwordValid: msg.passwordValid,
+          });
+        } else if (msg.type === 'connect-response') {
+          if (!msg.accepted) {
+            setErrorText(msg.reason || 'Bağlantı isteği reddedildi.');
+            setStatusText('Hazır');
+            return;
           }
+          const remoteId = msg.targetId || pendingTargetIdRef.current;
+          rememberDevice(remoteId, pendingPasswordRef.current);
+          sessionIdRef.current = msg.sessionId;
+          peerIdRef.current = remoteId;
+          wasInSessionRef.current = true;
+          localDisconnectRef.current = false;
+          setDisconnectAlert('');
+          setCanUsePrivacy(Boolean(msg.authenticatedByPassword));
+          setActivePeerId(remoteId);
+          setSessionRole('viewer');
+          setInSession(true);
+          setStatusText('Görüntü akışı başlatılıyor...');
+
+          const pc = createPeerConnection(remoteId, msg.sessionId);
+          pc.addTransceiver('video', { direction: 'recvonly' });
+          pc.addTransceiver('audio', { direction: 'recvonly' });
+          const dc = pc.createDataChannel('aysdesk-control', { ordered: true });
+          wireDataChannel(dc);
+
+          const offer = await pc.createOffer();
+          await pc.setLocalDescription(offer);
+          sendSignal({
+            type: 'webrtc-offer',
+            sessionId: msg.sessionId,
+            targetId: remoteId,
+            sdp: offer,
+          });
+        } else if (msg.type === 'webrtc-offer') {
+          const pc = pcRef.current;
+          if (!pc) return;
+          await pc.setRemoteDescription(new RTCSessionDescription(msg.sdp as RTCSessionDescriptionInit));
+          await flushPendingIce(pc);
+          const answer = await pc.createAnswer();
+          await pc.setLocalDescription(answer);
+          sendSignal({
+            type: 'webrtc-answer',
+            sessionId: msg.sessionId,
+            targetId: msg.targetId,
+            sdp: answer,
+          });
+        } else if (msg.type === 'webrtc-answer') {
+          const pc = pcRef.current;
+          if (!pc) return;
+          await pc.setRemoteDescription(new RTCSessionDescription(msg.sdp as RTCSessionDescriptionInit));
+          await flushPendingIce(pc);
+        } else if (msg.type === 'webrtc-ice') {
+          const pc = pcRef.current;
+          if (pc && msg.candidate) {
+            const cand = msg.candidate as RTCIceCandidateInit;
+            if (pc.remoteDescription) {
+              await pc.addIceCandidate(new RTCIceCandidate(cand)).catch(() => {});
+            } else {
+              pendingIceRef.current.push(cand);
+            }
+          }
+        } else if (msg.type === 'session-end') {
+          cleanupPeer(msg.reason || 'Karşı taraf bağlantıyı kapattı.');
+          setStatusText('Çevrimiçi · Bağlantıya hazır');
         }
-      } else if (msg.type === 'session-end') {
-        cleanupPeer(msg.reason || 'Karşı taraf bağlantıyı kapattı.');
-        setStatusText(msg.reason || 'Karşı taraf bağlantıyı kapattı.');
-      }
+      };
     };
+
+    connectWs();
 
     return () => {
+      closedByEffect = true;
+      if (reconnectTimer) window.clearTimeout(reconnectTimer);
+      if (heartbeatTimer) window.clearInterval(heartbeatTimer);
       cleanupPeer();
-      ws.close();
+      wsRef.current?.close();
     };
   }, [serverUrl]);
 
-  const handleConnect = (e: React.FormEvent) => {
-    e.preventDefault();
+  const initiateConnect = (idInput: string, passInput?: string) => {
     setErrorText('');
-    const clean = targetId.replace(/\D/g, '');
+    const clean = idInput.replace(/\D/g, '');
     if (clean.length !== 9) {
       setErrorText('Lütfen 9 haneli geçerli bir AysDesk ID girin.');
       return;
@@ -507,17 +649,27 @@ export const WebViewerTab: React.FC<Props> = ({ initialTargetId = '', serverUrl 
       ? 'Edge Web'
       : /Firefox\//.test(navigator.userAgent)
         ? 'Firefox Web'
-        : /Chrome\//.test(navigator.userAgent)
-          ? 'Chrome Web'
-          : 'AysDesk Web';
+        : /Safari\//.test(navigator.userAgent) && !/Chrome\//.test(navigator.userAgent)
+          ? 'Safari Mobil'
+          : /Chrome\//.test(navigator.userAgent)
+            ? 'Chrome Web'
+            : 'AysDesk Web';
+
+    setTargetId(formatAysId(clean));
     pendingTargetIdRef.current = clean;
-    setStatusText(`${formatAysId(clean)} cihazından onay bekleniyor...`);
+    pendingPasswordRef.current = passInput || '';
+    setStatusText(`${formatAysId(clean)} cihazına bağlanılıyor...`);
     sendSignal({
       type: 'connect-request',
       targetId: clean,
       requesterName: browserLabel,
-      password: password || undefined,
+      password: passInput || undefined,
     });
+  };
+
+  const handleConnect = (e: React.FormEvent) => {
+    e.preventDefault();
+    initiateConnect(targetId, password);
   };
 
   const acceptIncoming = async () => {
@@ -530,6 +682,8 @@ export const WebViewerTab: React.FC<Props> = ({ initialTargetId = '', serverUrl 
       localStreamRef.current = stream;
       sessionIdRef.current = incoming.sessionId;
       peerIdRef.current = incoming.fromId;
+      wasInSessionRef.current = true;
+      localDisconnectRef.current = false;
       setActivePeerId(incoming.fromId);
       setSessionRole('host');
       setInSession(true);
@@ -588,23 +742,148 @@ export const WebViewerTab: React.FC<Props> = ({ initialTargetId = '', serverUrl 
   };
 
   const toggleFullscreen = async () => {
+    if (isFullscreen) {
+      if (document.fullscreenElement) await document.exitFullscreen().catch(() => {});
+      setIsFullscreen(false);
+      setToolbarHidden(false);
+      return;
+    }
+    setIsFullscreen(true);
     try {
-      if (document.fullscreenElement) {
-        await document.exitFullscreen();
-      } else {
-        await stageRef.current?.requestFullscreen();
-      }
+      if (stageRef.current?.requestFullscreen) await stageRef.current.requestFullscreen();
     } catch {
-      // ignore
+      // iOS Safari fallback
     }
   };
 
-  const getNormalizedCoords = (e: React.MouseEvent<HTMLVideoElement>) => {
-    const rect = e.currentTarget.getBoundingClientRect();
-    return {
-      x: Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width)),
-      y: Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height)),
-    };
+  const switchRemoteScreen = (index: number) => {
+    setActiveScreenIdx(index);
+    sendControl({ type: 'switch-screen', index });
+  };
+
+  const getNormalizedPoint = (el: HTMLVideoElement, clientX: number, clientY: number) => {
+    const rect = el.getBoundingClientRect();
+    return normalizeVideoPointer(clientX, clientY, rect, el.videoWidth, el.videoHeight);
+  };
+
+  const getNormalizedCoords = (e: React.MouseEvent<HTMLVideoElement>) =>
+    getNormalizedPoint(e.currentTarget, e.clientX, e.clientY);
+
+  // Dokunmatik: Tek dokunuş=Sol Tık, Sürükle=İmleç, Uzun Basma=Sağ Tık, 2 Parmak Pinch=Zoom, 2 Parmak Kaydır=Pan/Scroll
+  const handleTouchStart = (e: React.TouchEvent<HTMLVideoElement>) => {
+    e.preventDefault();
+    const st = touchStateRef.current;
+    if (st.longPressTimer) {
+      window.clearTimeout(st.longPressTimer);
+      st.longPressTimer = null;
+    }
+    if (e.touches.length === 2) {
+      const [t0, t1] = [e.touches[0], e.touches[1]];
+      st.pinchStartDist = Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY);
+      st.pinchStartZoom = zoomRef.current;
+      st.twoFingerMidX = (t0.clientX + t1.clientX) / 2;
+      st.twoFingerMidY = (t0.clientY + t1.clientY) / 2;
+      st.twoFingerMoved = false;
+      return;
+    }
+    if (e.touches.length === 1) {
+      const t = e.touches[0];
+      st.startX = t.clientX;
+      st.startY = t.clientY;
+      st.moved = false;
+      st.longPressed = false;
+      const { x, y } = getNormalizedPoint(e.currentTarget, t.clientX, t.clientY);
+      sendControl({ type: 'mouse-move', x, y });
+      st.longPressTimer = window.setTimeout(() => {
+        if (!st.moved) {
+          st.longPressed = true;
+          sendControl({ type: 'mouse-down', button: 'right', x, y });
+          sendControl({ type: 'mouse-up', button: 'right', x, y });
+          showToast('Sağ tık gönderildi');
+        }
+      }, 500);
+    }
+  };
+
+  const handleTouchMove = (e: React.TouchEvent<HTMLVideoElement>) => {
+    e.preventDefault();
+    const st = touchStateRef.current;
+    if (e.touches.length === 2 && st.pinchStartDist && st.twoFingerMidX !== null && st.twoFingerMidY !== null) {
+      const [t0, t1] = [e.touches[0], e.touches[1]];
+      const dist = Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY);
+      const midX = (t0.clientX + t1.clientX) / 2;
+      const midY = (t0.clientY + t1.clientY) / 2;
+
+      // Pinch-to-Zoom
+      if (Math.abs(dist - st.pinchStartDist) > 10) {
+        st.twoFingerMoved = true;
+        const nextZoom = Math.max(1, Math.min(3.5, st.pinchStartZoom * (dist / st.pinchStartDist)));
+        setZoom(Number(nextZoom.toFixed(2)));
+      }
+
+      const dx = midX - st.twoFingerMidX;
+      const dy = midY - st.twoFingerMidY;
+
+      if (zoomRef.current > 1.05) {
+        // Zoomlu iken 2 parmakla ekran içinde Pan
+        if (Math.abs(dx) > 2 || Math.abs(dy) > 2) {
+          st.twoFingerMoved = true;
+          setPan((p) => ({
+            x: Math.max(-400, Math.min(400, p.x + dx)),
+            y: Math.max(-300, Math.min(300, p.y + dy)),
+          }));
+        }
+      } else if (Math.abs(dy) > 8) {
+        // 1x'te 2 parmakla kaydırma -> Fare tekerleği
+        st.twoFingerMoved = true;
+        sendControl({ type: 'mouse-wheel', deltaX: 0, deltaY: -dy * 2 });
+      }
+      st.twoFingerMidX = midX;
+      st.twoFingerMidY = midY;
+      return;
+    }
+    if (e.touches.length === 1) {
+      const t = e.touches[0];
+      if (Math.hypot(t.clientX - st.startX, t.clientY - st.startY) > 8) {
+        st.moved = true;
+        if (st.longPressTimer) {
+          window.clearTimeout(st.longPressTimer);
+          st.longPressTimer = null;
+        }
+      }
+      const { x, y } = getNormalizedPoint(e.currentTarget, t.clientX, t.clientY);
+      sendControl({ type: 'mouse-move', x, y });
+    }
+  };
+
+  const handleTouchEnd = (e: React.TouchEvent<HTMLVideoElement>) => {
+    e.preventDefault();
+    const st = touchStateRef.current;
+    if (st.longPressTimer) {
+      window.clearTimeout(st.longPressTimer);
+      st.longPressTimer = null;
+    }
+    if (st.pinchStartDist !== null && e.touches.length === 0) {
+      if (!st.twoFingerMoved && e.changedTouches[0]) {
+        const { x, y } = getNormalizedPoint(
+          e.currentTarget,
+          e.changedTouches[0].clientX,
+          e.changedTouches[0].clientY,
+        );
+        sendControl({ type: 'mouse-down', button: 'right', x, y });
+        sendControl({ type: 'mouse-up', button: 'right', x, y });
+      }
+      st.pinchStartDist = null;
+      st.twoFingerMidX = null;
+      st.twoFingerMidY = null;
+      return;
+    }
+    if (!st.moved && !st.longPressed && e.changedTouches[0]) {
+      const t = e.changedTouches[0];
+      const { x, y } = getNormalizedPoint(e.currentTarget, t.clientX, t.clientY);
+      sendControl({ type: 'mouse-down', button: 'left', x, y });
+      sendControl({ type: 'mouse-up', button: 'left', x, y });
+    }
   };
 
   const buttonName = (b: number): 'left' | 'middle' | 'right' =>
@@ -627,6 +906,38 @@ export const WebViewerTab: React.FC<Props> = ({ initialTargetId = '', serverUrl 
     setChatInput('');
   };
 
+  const saveEditDeviceModal = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editDeviceModal) return;
+    const cleanId = editDeviceModal.id.replace(/\D/g, '');
+    if (cleanId.length !== 9) return;
+    const entry: SavedDevice = {
+      id: cleanId,
+      alias: editDeviceModal.alias.trim() || `Cihaz ${cleanId.slice(-4)}`,
+      password: editDeviceModal.password,
+      favorite: editDeviceModal.favorite,
+      lastConnectedAt: new Date().toISOString(),
+    };
+    const next = [entry, ...savedDevices.filter((d) => d.id !== cleanId)];
+    persistDevices(next);
+    setEditDeviceModal(null);
+  };
+
+  const toggleFavorite = (id: string) => {
+    persistDevices(
+      savedDevices.map((d) => (d.id === id ? { ...d, favorite: !d.favorite } : d)),
+    );
+  };
+
+  const removeSavedDevice = (id: string) => {
+    persistDevices(savedDevices.filter((d) => d.id !== id));
+  };
+
+  const sortedDevices = [...savedDevices].sort((a, b) => {
+    if (Boolean(a.favorite) !== Boolean(b.favorite)) return a.favorite ? -1 : 1;
+    return b.lastConnectedAt.localeCompare(a.lastConnectedAt);
+  });
+
   const copyId = () => {
     if (!myId) return;
     navigator.clipboard.writeText(formatAysId(myId));
@@ -634,109 +945,194 @@ export const WebViewerTab: React.FC<Props> = ({ initialTargetId = '', serverUrl 
     setTimeout(() => setCopied(false), 1800);
   };
 
-  // Aktif oturum görünümü (Viewer)
+  // Aktif oturum görünümü (Viewer — Yatay & Zoom & Mobil Tam Ekran)
   if (inSession && sessionRole === 'viewer') {
     return (
       <div
         ref={stageRef}
-        className={`relative overflow-hidden bg-[#0D0D10] shadow-2xl border border-white/10 flex flex-col ${
-          isFullscreen ? 'w-screen h-screen rounded-none' : 'rounded-[24px]'
+        className={`overflow-hidden bg-[#0D0D10] shadow-2xl border border-white/10 flex flex-col ${
+          isFullscreen
+            ? 'fixed inset-0 z-[100] w-screen h-[100dvh] rounded-none border-0'
+            : 'relative rounded-[20px] sm:rounded-[24px]'
         }`}
       >
-        {/* Yüzen Apple Dark Kontrol Çubuğu */}
-        <div className="flex items-center justify-between px-5 py-3 bg-[#18181D]/95 backdrop-blur-xl text-white border-b border-white/10 gap-2 flex-wrap shrink-0">
-          <div className="flex items-center gap-3">
-            <span className="h-2.5 w-2.5 rounded-full bg-[#30D158] animate-pulse" />
-            <span className="text-sm font-medium tabular-nums">
-              {formatAysId(activePeerId)}
-            </span>
-            {remoteScreens.length > 1 && (
-              <div className="flex items-center gap-1 bg-white/10 rounded-full p-0.5">
-                {remoteScreens.map((sc) => (
-                  <button
-                    key={sc.id}
-                    onClick={() => sendControl({ type: 'switch-screen', index: sc.index })}
-                    className={`px-2.5 py-0.5 rounded-full text-[11px] transition ${
-                      activeScreenIdx === sc.index ? 'bg-white text-black font-medium' : 'text-white/70'
-                    }`}
-                  >
-                    Ekran {sc.index + 1}
-                  </button>
-                ))}
+        <input
+          ref={mobileKeyInputRef}
+          type="text"
+          autoComplete="off"
+          autoCorrect="off"
+          autoCapitalize="off"
+          spellCheck={false}
+          onInput={(e) => {
+            const val = e.currentTarget.value;
+            for (const ch of val) {
+              sendControl({ type: 'key-down', key: ch, code: '' });
+              sendControl({ type: 'key-up', key: ch, code: '' });
+            }
+            e.currentTarget.value = '';
+          }}
+          onKeyDown={(e) => {
+            if (e.key === 'Backspace' || e.key === 'Enter' || e.key === 'Tab' || e.key === 'Escape') {
+              e.preventDefault();
+              sendControl({ type: 'key-down', key: e.key, code: e.code });
+              sendControl({ type: 'key-up', key: e.key, code: e.code });
+            }
+          }}
+          className="fixed -top-40 left-0 opacity-0 w-1 h-1 pointer-events-none"
+        />
+
+        {/* Gizli üst bar durumunda minik açma hapı (yatay modda %100 ekran!) */}
+        {toolbarHidden ? (
+          <button
+            onClick={() => setToolbarHidden(false)}
+            className="absolute top-2 left-1/2 -translate-x-1/2 z-30 inline-flex items-center gap-1 rounded-full bg-black/70 backdrop-blur-md border border-white/15 px-3 py-1 text-[11px] font-medium text-white/90 shadow-lg"
+          >
+            <ChevronDown className="w-3.5 h-3.5" /> Kontroller
+          </button>
+        ) : (
+          <div className="flex items-center justify-between px-3 sm:px-5 py-2 sm:py-2.5 bg-[#18181D]/95 backdrop-blur-xl text-white border-b border-white/10 gap-2 shrink-0 overflow-x-auto">
+            <div className="flex items-center gap-2 shrink-0">
+              <span className="h-2 w-2 rounded-full bg-[#30D158] animate-pulse shrink-0" />
+              <span className="text-xs sm:text-sm font-medium tabular-nums whitespace-nowrap">
+                {formatAysId(activePeerId)}
+              </span>
+              {remoteScreens.length > 1 && (
+                <div className="flex items-center gap-1 bg-white/10 rounded-full p-0.5">
+                  {remoteScreens.map((sc) => (
+                    <button
+                      key={sc.id}
+                      onClick={() => switchRemoteScreen(sc.index)}
+                      className={`px-2.5 py-0.5 rounded-full text-[11px] transition whitespace-nowrap ${
+                        activeScreenIdx === sc.index ? 'bg-white text-black font-semibold' : 'text-white/75'
+                      }`}
+                    >
+                      Ekran {sc.index + 1}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="flex items-center gap-1.5 shrink-0">
+              {/* Zoom kontrolleri */}
+              <div className="flex items-center gap-0.5 rounded-full bg-white/10 p-0.5">
+                <button
+                  onClick={() => setZoom((z) => Math.max(1, Number((z - 0.5).toFixed(1))))}
+                  title="Uzaklaştır"
+                  className="rounded-full p-1 hover:bg-white/15"
+                >
+                  <ZoomOut className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  onClick={() => {
+                    setZoom(1);
+                    setPan({ x: 0, y: 0 });
+                  }}
+                  className="px-1.5 text-[11px] font-mono tabular-nums"
+                >
+                  {zoom.toFixed(1)}x
+                </button>
+                <button
+                  onClick={() => setZoom((z) => Math.min(3.5, Number((z + 0.5).toFixed(1))))}
+                  title="Yakınlaştır"
+                  className="rounded-full p-1 hover:bg-white/15"
+                >
+                  <ZoomIn className="w-3.5 h-3.5" />
+                </button>
               </div>
-            )}
-            <span className="text-xs text-white/55 hidden md:inline">{statusText}</span>
-          </div>
 
-          <div className="flex items-center gap-2">
-            <label className="cursor-pointer flex items-center gap-1.5 rounded-full bg-white/10 hover:bg-white/20 px-3 py-1.5 text-xs font-medium transition">
-              <FileUp className="w-3.5 h-3.5" />
-              Sohbete Dosya Yükle
-              <input
-                type="file"
-                onChange={(e) => {
-                  const f = e.target.files?.[0];
-                  if (f) {
-                    sendFile(f, 'chat');
-                    setChatOpen(true);
-                  }
-                  e.target.value = '';
+              <button
+                onClick={() => mobileKeyInputRef.current?.focus()}
+                title="Mobil Klavye"
+                className="flex sm:hidden items-center rounded-full bg-white/10 active:bg-white/25 px-2.5 py-1.5 text-xs"
+              >
+                <Keyboard className="w-3.5 h-3.5" />
+              </button>
+              <button
+                onClick={() => {
+                  sendControl({ type: 'mouse-down', button: 'right', x: 0.5, y: 0.5 });
+                  sendControl({ type: 'mouse-up', button: 'right', x: 0.5, y: 0.5 });
                 }}
-                className="hidden"
-              />
-            </label>
-            <button
-              onClick={() => {
-                const next = !privacyEnabled;
-                setPrivacyEnabled(next);
-                sendControl({ type: 'privacy-toggle', enabled: next });
-              }}
-              className={`flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium transition ${
-                privacyEnabled ? 'bg-[#FF9F0A] text-black' : 'bg-white/10 hover:bg-white/20'
-              }`}
-            >
-              <EyeOff className="w-3.5 h-3.5" />
-              Gizlilik
-            </button>
-            <button
-              onClick={() => setChatOpen((v) => !v)}
-              className="relative flex items-center gap-1.5 rounded-full bg-white/10 hover:bg-white/20 px-3 py-1.5 text-xs font-medium transition"
-            >
-              <MessageSquare className="w-3.5 h-3.5" />
-              Sohbet
-              {unreadChat > 0 && (
-                <span className="ml-0.5 inline-flex items-center justify-center h-4 min-w-4 px-1 rounded-full bg-[#0A84FF] text-[10px] font-bold text-white">
-                  {unreadChat}
-                </span>
-              )}
-            </button>
-            <button
-              onClick={toggleFullscreen}
-              className="flex items-center gap-1.5 rounded-full bg-white/10 hover:bg-white/20 px-3 py-1.5 text-xs font-medium transition"
-            >
-              {isFullscreen ? (
-                <>
-                  <Minimize2 className="w-3.5 h-3.5" />
-                  Tam Ekrandan Çık
-                </>
-              ) : (
-                <>
-                  <Maximize2 className="w-3.5 h-3.5" />
-                  Tam Ekran
-                </>
-              )}
-            </button>
-            <button
-              onClick={handleDisconnect}
-              className="flex items-center gap-1.5 rounded-full bg-[#FF453A] hover:bg-[#e5332a] px-3.5 py-1.5 text-xs font-medium transition"
-            >
-              <PhoneOff className="w-3.5 h-3.5" />
-              Kapat
-            </button>
+                title="Sağ Tık"
+                className="flex sm:hidden items-center rounded-full bg-white/10 active:bg-white/25 px-2.5 py-1.5 text-xs"
+              >
+                <MousePointerClick className="w-3.5 h-3.5" />
+              </button>
+              <label className="cursor-pointer flex items-center gap-1 rounded-full bg-white/10 hover:bg-white/20 px-2.5 py-1.5 text-xs font-medium whitespace-nowrap">
+                <FileUp className="w-3.5 h-3.5" />
+                <span className="hidden md:inline">Dosya</span>
+                <input
+                  type="file"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    if (f) {
+                      sendFile(f, 'chat');
+                      setChatOpen(true);
+                    }
+                    e.target.value = '';
+                  }}
+                  className="hidden"
+                />
+              </label>
+              <button
+                disabled={!canUsePrivacy}
+                onClick={() => {
+                  if (!canUsePrivacy) return;
+                  const next = !privacyEnabled;
+                  setPrivacyEnabled(next);
+                  sendControl({ type: 'privacy-toggle', enabled: next });
+                }}
+                title={
+                  canUsePrivacy
+                    ? 'Gizlilik Modu (Karşı monitörü karartır)'
+                    : 'Gizlilik modu yalnızca gözetimsiz şifreyle bağlanıldığında aktiftir'
+                }
+                className={`flex items-center gap-1 rounded-full px-2.5 py-1.5 text-xs font-medium whitespace-nowrap disabled:opacity-35 disabled:cursor-not-allowed ${
+                  privacyEnabled ? 'bg-[#FF9F0A] text-black' : 'bg-white/10 hover:bg-white/20'
+                }`}
+              >
+                <EyeOff className="w-3.5 h-3.5" />
+                <span className="hidden md:inline">Gizlilik</span>
+              </button>
+              <button
+                onClick={() => setChatOpen((v) => !v)}
+                className="relative flex items-center gap-1 rounded-full bg-white/10 hover:bg-white/20 px-2.5 py-1.5 text-xs font-medium whitespace-nowrap"
+              >
+                <MessageSquare className="w-3.5 h-3.5" />
+                <span className="hidden md:inline">Sohbet</span>
+                {unreadChat > 0 && (
+                  <span className="inline-flex items-center justify-center h-4 min-w-4 px-1 rounded-full bg-[#0A84FF] text-[10px] font-bold">
+                    {unreadChat}
+                  </span>
+                )}
+              </button>
+              <button
+                onClick={toggleFullscreen}
+                title={isFullscreen ? 'Tam Ekrandan Çık' : 'Tam Ekran'}
+                className="flex items-center gap-1 rounded-full bg-white/10 hover:bg-white/20 px-2.5 py-1.5 text-xs font-medium whitespace-nowrap"
+              >
+                {isFullscreen ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
+                <span className="hidden md:inline">{isFullscreen ? 'Çık' : 'Tam Ekran'}</span>
+              </button>
+              <button
+                onClick={() => setToolbarHidden(true)}
+                title="Çubuğu Gizle (Yatay Tam Görünüm)"
+                className="flex items-center rounded-full bg-white/10 hover:bg-white/20 p-1.5"
+              >
+                <ChevronUp className="w-3.5 h-3.5" />
+              </button>
+              <button
+                onClick={handleDisconnect}
+                className="flex items-center gap-1 rounded-full bg-[#FF453A] hover:bg-[#e5332a] px-3 py-1.5 text-xs font-medium whitespace-nowrap"
+              >
+                <PhoneOff className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Kapat</span>
+              </button>
+            </div>
           </div>
-        </div>
+        )}
 
-        {/* Canlı Uzak Ekran (Sürükle-bırak direkt masaüstüne gönderir) */}
+        {/* Canlı Uzak Ekran */}
         <div
           onDragOver={(e) => {
             e.preventDefault();
@@ -749,8 +1145,8 @@ export const WebViewerTab: React.FC<Props> = ({ initialTargetId = '', serverUrl 
             const f = e.dataTransfer.files?.[0];
             if (f) sendFile(f, 'direct');
           }}
-          className={`relative flex-1 flex items-center justify-center bg-black ${
-            isFullscreen ? 'h-full' : 'min-h-[540px]'
+          className={`relative flex-1 flex items-center justify-center bg-black overflow-hidden ${
+            isFullscreen ? 'h-full' : 'min-h-[340px] sm:min-h-[540px]'
           }`}
         >
           <video
@@ -759,7 +1155,15 @@ export const WebViewerTab: React.FC<Props> = ({ initialTargetId = '', serverUrl 
             muted
             playsInline
             tabIndex={0}
+            style={{
+              touchAction: 'none',
+              transform: `translate3d(${pan.x}px, ${pan.y}px, 0) scale(${zoom})`,
+              transformOrigin: 'center center',
+            }}
             onContextMenu={(e) => e.preventDefault()}
+            onTouchStart={handleTouchStart}
+            onTouchMove={handleTouchMove}
+            onTouchEnd={handleTouchEnd}
             onMouseMove={(e) => {
               const { x, y } = getNormalizedCoords(e);
               sendControl({ type: 'mouse-move', x, y });
@@ -773,11 +1177,8 @@ export const WebViewerTab: React.FC<Props> = ({ initialTargetId = '', serverUrl 
               const { x, y } = getNormalizedCoords(e);
               sendControl({ type: 'mouse-up', button: buttonName(e.button), x, y });
             }}
-            onWheel={(e) => {
-              sendControl({ type: 'mouse-wheel', deltaX: e.deltaX, deltaY: e.deltaY });
-            }}
+            onWheel={(e) => sendControl({ type: 'mouse-wheel', deltaX: e.deltaX, deltaY: e.deltaY })}
             onKeyDown={(e) => {
-              // ESC tuşu tam ekrandayken çıkabilsin
               if (e.key === 'Escape' && document.fullscreenElement) return;
               e.preventDefault();
               sendControl({
@@ -795,7 +1196,7 @@ export const WebViewerTab: React.FC<Props> = ({ initialTargetId = '', serverUrl 
               e.preventDefault();
               sendControl({ type: 'key-up', key: e.key, code: e.code });
             }}
-            className={`w-full object-contain cursor-crosshair focus:outline-none ${
+            className={`w-full object-contain cursor-crosshair focus:outline-none transition-transform duration-75 ${
               isFullscreen ? 'h-full max-h-full' : 'max-h-[75vh]'
             }`}
           />
@@ -821,9 +1222,9 @@ export const WebViewerTab: React.FC<Props> = ({ initialTargetId = '', serverUrl 
             </div>
           )}
 
-          {/* Apple iMessage Tarzı Sohbet & Dosya Çekmecesi */}
+          {/* Apple iMessage Sohbet Çekmecesi */}
           {chatOpen && (
-            <div className="absolute right-4 top-4 bottom-4 w-80 rounded-[22px] bg-[#16161C]/95 backdrop-blur-2xl shadow-2xl border border-white/12 flex flex-col overflow-hidden text-white">
+            <div className="absolute right-2 sm:right-4 top-2 sm:top-4 bottom-2 sm:bottom-4 left-2 sm:left-auto sm:w-80 rounded-[22px] bg-[#16161C]/95 backdrop-blur-2xl shadow-2xl border border-white/12 flex flex-col overflow-hidden text-white z-40">
               <div className="flex items-center justify-between px-4 py-3 border-b border-white/10">
                 <span className="text-sm font-semibold text-white">Sohbet & Dosyalar</span>
                 <button onClick={() => setChatOpen(false)} className="text-white/60 hover:text-white">
@@ -832,15 +1233,10 @@ export const WebViewerTab: React.FC<Props> = ({ initialTargetId = '', serverUrl 
               </div>
               <div className="flex-1 overflow-y-auto p-3.5 space-y-3 text-sm">
                 {chatLogs.length === 0 && (
-                  <p className="text-xs text-white/45 text-center mt-8">
-                    Mesaj yazın veya dosya yükleyin.
-                  </p>
+                  <p className="text-xs text-white/45 text-center mt-8">Mesaj yazın veya dosya yükleyin.</p>
                 )}
                 {chatLogs.map((c) => (
-                  <div
-                    key={c.id}
-                    className={`flex flex-col ${c.isMe ? 'items-end' : 'items-start'}`}
-                  >
+                  <div key={c.id} className={`flex flex-col ${c.isMe ? 'items-end' : 'items-start'}`}>
                     <div className="flex items-center gap-1.5 text-[10px] text-white/45 mb-1 px-1">
                       <span className="font-medium">{c.sender}</span>
                       <span>·</span>
@@ -853,9 +1249,7 @@ export const WebViewerTab: React.FC<Props> = ({ initialTargetId = '', serverUrl 
                           : 'bg-[#2C2C35] text-[#F5F5F7] rounded-[18px] rounded-bl-[5px]'
                       }`}
                     >
-                      {c.text && (
-                        <p className="text-[13px] leading-snug break-words">{c.text}</p>
-                      )}
+                      {c.text && <p className="text-[13px] leading-snug break-words">{c.text}</p>}
                       {c.file && (
                         <div className="mt-1 flex items-center justify-between gap-2 rounded-xl bg-black/25 p-2">
                           <div className="flex items-center gap-2 min-w-0">
@@ -870,8 +1264,7 @@ export const WebViewerTab: React.FC<Props> = ({ initialTargetId = '', serverUrl 
                             download={c.file.name}
                             className="inline-flex items-center gap-1 rounded-full bg-white text-[#1D1D1F] hover:bg-white/90 px-2.5 py-1 text-[11px] font-semibold shrink-0 transition"
                           >
-                            <Download className="w-3 h-3" />
-                            İndir
+                            <Download className="w-3 h-3" /> İndir
                           </a>
                         </div>
                       )}
@@ -880,10 +1273,7 @@ export const WebViewerTab: React.FC<Props> = ({ initialTargetId = '', serverUrl 
                 ))}
               </div>
               <form onSubmit={sendChat} className="p-2.5 border-t border-white/10 flex items-center gap-1.5 bg-black/25">
-                <label
-                  title="Sohbete dosya yükle"
-                  className="cursor-pointer rounded-xl bg-white/10 hover:bg-white/20 p-2 text-white/80 hover:text-white transition"
-                >
+                <label className="cursor-pointer rounded-xl bg-white/10 hover:bg-white/20 p-2 text-white/80 hover:text-white transition">
                   <Paperclip className="w-4 h-4" />
                   <input
                     type="file"
@@ -901,10 +1291,7 @@ export const WebViewerTab: React.FC<Props> = ({ initialTargetId = '', serverUrl 
                   placeholder="Mesaj yazın..."
                   className="flex-1 rounded-xl bg-white/10 border border-white/10 text-white placeholder:text-white/45 px-3 py-2 text-xs focus:outline-none focus:border-[#0A84FF]"
                 />
-                <button
-                  type="submit"
-                  className="rounded-xl bg-[#0A84FF] text-white px-3 py-2 hover:bg-[#1E8FFF] transition"
-                >
+                <button type="submit" className="rounded-xl bg-[#0A84FF] text-white px-3 py-2 hover:bg-[#1E8FFF]">
                   <Send className="w-3.5 h-3.5" />
                 </button>
               </form>
@@ -916,8 +1303,7 @@ export const WebViewerTab: React.FC<Props> = ({ initialTargetId = '', serverUrl 
   }
 
   return (
-    <div className="space-y-8">
-      {/* Karşı taraf bağlantıyı kapattığında Apple uyarı bildirimi */}
+    <div className="space-y-7">
       {disconnectAlert && (
         <div className="max-w-xl mx-auto flex items-center justify-between gap-3 rounded-2xl bg-[#FF453A]/15 border border-[#FF453A]/35 px-5 py-3.5 text-sm text-[#FF453A] dark:text-[#FF6961] shadow-sm">
           <div className="flex items-center gap-2.5 font-medium">
@@ -934,25 +1320,22 @@ export const WebViewerTab: React.FC<Props> = ({ initialTargetId = '', serverUrl 
       )}
 
       {/* Hero Başlık */}
-      <div className="text-center max-w-2xl mx-auto pt-2">
-        <div className="inline-flex items-center gap-2 rounded-full bg-black/[0.04] dark:bg-white/[0.06] px-3.5 py-1.5 text-xs font-medium text-[#6E6E73] dark:text-[#A1A1A6] border border-black/[0.07] dark:border-white/[0.08] mb-4">
-          <span
-            className={`h-2 w-2 rounded-full ${wsConnected ? 'bg-[#30D158]' : 'bg-[#FF9F0A]'}`}
-          />
+      <div className="text-center max-w-2xl mx-auto pt-1">
+        <div className="inline-flex items-center gap-2 rounded-full bg-black/[0.04] dark:bg-white/[0.06] px-3.5 py-1.5 text-xs font-medium text-[#6E6E73] dark:text-[#A1A1A6] border border-black/[0.07] dark:border-white/[0.08] mb-3.5">
+          <span className={`h-2 w-2 rounded-full ${wsConnected ? 'bg-[#30D158]' : 'bg-[#FF9F0A]'}`} />
           {statusText}
         </div>
-        <h1 className="text-4xl sm:text-5xl font-semibold tracking-tight text-[#1D1D1F] dark:text-[#F5F5F7]">
+        <h1 className="text-3xl sm:text-5xl font-semibold tracking-tight text-[#1D1D1F] dark:text-[#F5F5F7]">
           Saniyeler içinde bağlanın.
         </h1>
-        <p className="mt-3 text-base sm:text-lg text-[#6E6E73] dark:text-[#A1A1A6] leading-relaxed">
+        <p className="mt-2.5 text-sm sm:text-lg text-[#6E6E73] dark:text-[#A1A1A6] leading-relaxed">
           Kurulum gerektirmeden tarayıcıdan uzak masaüstüne bağlanın veya 9 haneli kodunuzu paylaşın.
         </p>
       </div>
 
       {/* Ana İkili Kart */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        {/* Sol Kart: Bu Cihazın Kodu */}
-        <div className="apple-card p-8 flex flex-col justify-between">
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 sm:gap-6">
+        <div className="apple-card p-5 sm:p-8 flex flex-col justify-between">
           <div>
             <div className="flex items-center justify-between">
               <span className="text-xs font-semibold uppercase tracking-wider text-[#8E8E93]">
@@ -964,8 +1347,8 @@ export const WebViewerTab: React.FC<Props> = ({ initialTargetId = '', serverUrl 
               </span>
             </div>
 
-            <div className="mt-5 flex items-center justify-between gap-4">
-              <div className="text-4xl sm:text-5xl font-semibold tracking-tight tabular-nums text-[#1D1D1F] dark:text-[#F5F5F7]">
+            <div className="mt-4 sm:mt-5 flex items-center justify-between gap-3">
+              <div className="text-3xl sm:text-5xl font-semibold tracking-tight tabular-nums text-[#1D1D1F] dark:text-[#F5F5F7]">
                 {myId ? formatAysId(myId) : '--- --- ---'}
               </div>
               <button
@@ -980,49 +1363,26 @@ export const WebViewerTab: React.FC<Props> = ({ initialTargetId = '', serverUrl 
 
             <p className="mt-4 text-sm text-[#6E6E73] dark:text-[#A1A1A6] leading-relaxed">
               Başka bir tarayıcı sekmesinden veya AysDesk masaüstü uygulamasından bu kodu girerek
-              ekranınızı anında paylaşabilirsiniz. Tam mouse/klavye kontrolü için masaüstü istemcisini kullanın.
+              ekranınızı anında paylaşabilirsiniz.
             </p>
           </div>
 
-          {inSession && sessionRole === 'host' ? (
-            <div className="mt-6 flex items-center justify-between rounded-2xl bg-[#30D158]/15 border border-[#30D158]/25 px-4 py-3 text-sm gap-2">
-              <span className="font-medium text-[#1D1D1F] dark:text-[#F5F5F7]">
-                Ekranınız {formatAysId(activePeerId)} ile paylaşılıyor
-              </span>
-              <div className="flex items-center gap-2">
-                <button
-                  onClick={() => setChatOpen((v) => !v)}
-                  className="rounded-full bg-white/15 hover:bg-white/25 text-white px-3 py-1.5 text-xs font-medium transition"
-                >
-                  Sohbet & Dosya {unreadChat > 0 ? `(${unreadChat})` : ''}
-                </button>
-                <button
-                  onClick={handleDisconnect}
-                  className="rounded-full bg-[#FF453A] text-white px-3.5 py-1.5 text-xs font-medium hover:bg-[#e5332a] transition"
-                >
-                  Durdur
-                </button>
-              </div>
-            </div>
-          ) : (
-            <div className="mt-8 pt-5 border-t border-black/[0.07] dark:border-white/[0.08] flex items-center justify-between text-xs text-[#8E8E93]">
-              <span className="inline-flex items-center gap-1.5">
-                <ShieldCheck className="w-4 h-4 text-[#0A84FF]" />
-                Uçtan uca şifreli WebRTC
-              </span>
-              <span>Powered by AysDesk · Alaca Yazılım</span>
-            </div>
-          )}
+          <div className="mt-7 pt-4 border-t border-black/[0.07] dark:border-white/[0.08] flex items-center justify-between text-xs text-[#8E8E93]">
+            <span className="inline-flex items-center gap-1.5">
+              <ShieldCheck className="w-4 h-4 text-[#0A84FF]" />
+              Uçtan uca şifreli WebRTC
+            </span>
+            <span>Powered by AysDesk · Alaca Yazılım</span>
+          </div>
         </div>
 
-        {/* Sağ Kart: Uzak Masaüstüne Bağlan */}
-        <form onSubmit={handleConnect} className="apple-card p-8 flex flex-col justify-between">
+        <form onSubmit={handleConnect} className="apple-card p-5 sm:p-8 flex flex-col justify-between">
           <div>
             <span className="text-xs font-semibold uppercase tracking-wider text-[#8E8E93]">
               Uzak Masaüstüne Bağlan
             </span>
 
-            <div className="mt-5 space-y-3.5">
+            <div className="mt-4 sm:mt-5 space-y-3.5">
               <div>
                 <label className="block text-xs font-medium text-[#6E6E73] dark:text-[#A1A1A6] mb-1.5">
                   AysDesk Adresi (9 Haneli Kod)
@@ -1031,6 +1391,7 @@ export const WebViewerTab: React.FC<Props> = ({ initialTargetId = '', serverUrl 
                   <Monitor className="w-4 h-4 text-[#8E8E93] absolute left-4 top-1/2 -translate-y-1/2" />
                   <input
                     type="text"
+                    inputMode="numeric"
                     value={targetId}
                     onChange={(e) => setTargetId(formatAysId(e.target.value))}
                     placeholder="482 910 334"
@@ -1074,60 +1435,192 @@ export const WebViewerTab: React.FC<Props> = ({ initialTargetId = '', serverUrl 
         </form>
       </div>
 
-      {/* Host modunda Sohbet & Dosya Paneli */}
-      {inSession && sessionRole === 'host' && chatOpen && (
-        <div className="apple-card p-5 space-y-3">
-          <div className="flex items-center justify-between">
-            <span className="text-sm font-semibold text-[#1D1D1F] dark:text-[#F5F5F7]">Oturum Sohbeti & Dosya Paylaşımı</span>
-            <button onClick={() => setChatOpen(false)} className="text-[#8E8E93] hover:text-white">
-              <X className="w-4 h-4" />
-            </button>
+      {/* Önceki Bağlantılar & Şifreli Favoriler */}
+      <div className="apple-card p-5 sm:p-7">
+        <div className="flex items-center justify-between gap-3 mb-4">
+          <div>
+            <h2 className="text-sm font-semibold text-[#1D1D1F] dark:text-[#F5F5F7] inline-flex items-center gap-2">
+              <Bookmark className="w-4 h-4 text-[#0A84FF]" />
+              Favoriler & Önceki Bağlantılar
+            </h2>
+            <p className="text-xs text-[#6E6E73] dark:text-[#A1A1A6] mt-0.5">
+              Cihazlara isim ve gözetimsiz şifre kaydedip tek tıkla bağlanın.
+            </p>
           </div>
-          <div className="max-h-52 overflow-y-auto space-y-2 text-xs">
-            {chatLogs.map((c) => (
-              <div key={c.id} className="rounded-xl bg-black/[0.04] dark:bg-white/[0.06] px-3 py-2">
-                <div className="flex justify-between text-[10px] text-[#8E8E93]">
-                  <span>{c.sender}</span>
-                  <span>{c.timestamp}</span>
-                </div>
-                {c.text && <p className="mt-0.5 text-[#1D1D1F] dark:text-[#F5F5F7]">{c.text}</p>}
-                {c.file && (
-                  <div className="mt-1 flex items-center justify-between gap-2 rounded-lg bg-black/30 p-2">
-                    <span className="truncate">{c.file.name} ({formatBytes(c.file.size)})</span>
-                    <a
-                      href={c.file.dataUrl}
-                      download={c.file.name}
-                      className="rounded-full bg-[#0A84FF] text-white px-2.5 py-1 text-[10px] font-medium"
-                    >
-                      İndir
-                    </a>
+          <button
+            onClick={() =>
+              setEditDeviceModal({ isNew: true, id: '', alias: '', password: '', favorite: true })
+            }
+            className="inline-flex items-center gap-1.5 rounded-full bg-[#0A84FF] hover:bg-[#1E8FFF] text-white px-3.5 py-2 text-xs font-medium transition shrink-0"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            Favori Ekle
+          </button>
+        </div>
+
+        {sortedDevices.length === 0 ? (
+          <p className="text-xs text-[#8E8E93] text-center py-6">
+            Henüz kayıtlı cihaz yok. Bir cihaza bağlandığınızda buraya otomatik eklenir veya sağ üstten manuel ekleyebilirsiniz.
+          </p>
+        ) : (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+            {sortedDevices.map((d) => (
+              <div
+                key={d.id}
+                className="rounded-2xl bg-black/[0.04] dark:bg-white/[0.05] border border-black/[0.05] dark:border-white/[0.07] p-4 flex items-center justify-between gap-2 hover:border-[#0A84FF]/40 transition"
+              >
+                <button
+                  onClick={() => {
+                    setTargetId(formatAysId(d.id));
+                    if (d.password) setPassword(d.password);
+                  }}
+                  onDoubleClick={() => initiateConnect(d.id, d.password)}
+                  title="Bağlanmak için çift tıklayın"
+                  className="text-left min-w-0 flex-1 select-none"
+                >
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-sm font-semibold text-[#1D1D1F] dark:text-[#F5F5F7] truncate">
+                      {d.alias}
+                    </span>
+                    {d.password && (
+                      <Lock className="w-3 h-3 text-[#30D158] shrink-0" />
+                    )}
                   </div>
-                )}
+                  <div className="text-xs font-mono tabular-nums text-[#6E6E73] dark:text-[#A1A1A6] mt-0.5">
+                    {formatAysId(d.id)} · <span className="font-sans text-[10px] opacity-75">Çift tıkla bağlan</span>
+                  </div>
+                </button>
+
+                <div className="flex items-center gap-1 shrink-0">
+                  <button
+                    onClick={() => toggleFavorite(d.id)}
+                    title="Favorilere ekle/çıkar"
+                    className="p-1.5 rounded-full hover:bg-black/10 dark:hover:bg-white/10 transition"
+                  >
+                    <Star
+                      className={`w-4 h-4 ${
+                        d.favorite ? 'fill-[#FFD60A] text-[#FFD60A]' : 'text-[#8E8E93]'
+                      }`}
+                    />
+                  </button>
+                  <button
+                    onClick={() =>
+                      setEditDeviceModal({
+                        isNew: false,
+                        id: formatAysId(d.id),
+                        alias: d.alias,
+                        password: d.password || '',
+                        favorite: Boolean(d.favorite),
+                      })
+                    }
+                    title="İsim ve şifre düzenle"
+                    className="p-1.5 rounded-full hover:bg-black/10 dark:hover:bg-white/10 text-[#8E8E93] hover:text-[#0A84FF] transition"
+                  >
+                    <Pencil className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    onClick={() => removeSavedDevice(d.id)}
+                    title="Sil"
+                    className="p-1.5 rounded-full hover:bg-black/10 dark:hover:bg-white/10 text-[#8E8E93] hover:text-[#FF453A] transition"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </div>
               </div>
             ))}
           </div>
-          <form onSubmit={sendChat} className="flex items-center gap-2">
-            <label className="cursor-pointer rounded-xl bg-white/[0.08] hover:bg-white/[0.15] p-2 text-[#6E6E73] dark:text-[#A1A1A6]">
-              <Paperclip className="w-4 h-4" />
+        )}
+      </div>
+
+      {/* Favori / Cihaz Düzenleme Modalı */}
+      {editDeviceModal && (
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-md flex items-center justify-center p-4">
+          <form
+            onSubmit={saveEditDeviceModal}
+            className="w-full max-w-md rounded-[24px] bg-white dark:bg-[#1C1C22] border border-black/10 dark:border-white/10 p-6 shadow-2xl space-y-4"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-semibold text-[#1D1D1F] dark:text-[#F5F5F7]">
+                {editDeviceModal.isNew ? 'Yeni Favori Cihaz Ekle' : 'Cihazı Düzenle'}
+              </h3>
+              <button type="button" onClick={() => setEditDeviceModal(null)} className="text-[#8E8E93]">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-[#6E6E73] dark:text-[#A1A1A6] mb-1">
+                9 Haneli AysDesk ID
+              </label>
               <input
-                type="file"
-                onChange={(e) => {
-                  const f = e.target.files?.[0];
-                  if (f) sendFile(f, 'chat');
-                  e.target.value = '';
-                }}
-                className="hidden"
+                required
+                inputMode="numeric"
+                disabled={!editDeviceModal.isNew}
+                value={editDeviceModal.id}
+                onChange={(e) =>
+                  setEditDeviceModal({ ...editDeviceModal, id: formatAysId(e.target.value) })
+                }
+                placeholder="482 910 334"
+                maxLength={11}
+                className="w-full apple-input px-3.5 py-2.5 text-sm font-mono tabular-nums disabled:opacity-60"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-[#6E6E73] dark:text-[#A1A1A6] mb-1">
+                Cihaz Adı
+              </label>
+              <input
+                required
+                value={editDeviceModal.alias}
+                onChange={(e) => setEditDeviceModal({ ...editDeviceModal, alias: e.target.value })}
+                placeholder="Örn: Ofis Muhasebe PC"
+                className="w-full apple-input px-3.5 py-2.5 text-sm"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-[#6E6E73] dark:text-[#A1A1A6] mb-1">
+                Gözetimsiz Erişim Şifresi <span className="text-[#8E8E93]">(Tek tıkla bağlanmak için)</span>
+              </label>
+              <input
+                type="password"
+                value={editDeviceModal.password}
+                onChange={(e) =>
+                  setEditDeviceModal({ ...editDeviceModal, password: e.target.value })
+                }
+                placeholder="Opsiyonel"
+                className="w-full apple-input px-3.5 py-2.5 text-sm"
+              />
+            </div>
+
+            <label className="flex items-center justify-between rounded-xl bg-black/[0.04] dark:bg-white/[0.05] px-3.5 py-2.5 text-xs cursor-pointer">
+              <span className="text-[#1D1D1F] dark:text-[#F5F5F7]">Favori olarak sabitle</span>
+              <input
+                type="checkbox"
+                checked={editDeviceModal.favorite}
+                onChange={(e) =>
+                  setEditDeviceModal({ ...editDeviceModal, favorite: e.target.checked })
+                }
+                className="accent-[#0A84FF]"
               />
             </label>
-            <input
-              value={chatInput}
-              onChange={(e) => setChatInput(e.target.value)}
-              placeholder="Mesaj yazın..."
-              className="flex-1 apple-input px-3 py-2 text-xs"
-            />
-            <button type="submit" className="rounded-xl bg-[#0A84FF] text-white px-3.5 py-2 text-xs">
-              Gönder
-            </button>
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setEditDeviceModal(null)}
+                className="rounded-full bg-black/[0.06] dark:bg-white/10 px-4 py-2 text-xs font-medium"
+              >
+                Vazgeç
+              </button>
+              <button
+                type="submit"
+                className="rounded-full bg-[#0A84FF] hover:bg-[#1E8FFF] text-white px-5 py-2 text-xs font-medium"
+              >
+                Kaydet
+              </button>
+            </div>
           </form>
         </div>
       )}
@@ -1135,21 +1628,21 @@ export const WebViewerTab: React.FC<Props> = ({ initialTargetId = '', serverUrl 
       {/* Gelen Bağlantı İsteği Modalı */}
       {incoming && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-md p-4">
-          <div className="w-full max-w-md rounded-[26px] bg-[#1C1C22] p-7 shadow-2xl border border-white/10 text-[#1D1D1F] dark:text-[#F5F5F7]">
+          <div className="w-full max-w-md rounded-[26px] bg-[#1C1C22] p-7 shadow-2xl border border-white/10 text-white">
             <div className="flex items-center gap-3">
               <div className="h-11 w-11 rounded-2xl bg-[#0A84FF]/15 text-[#0A84FF] flex items-center justify-center">
                 <Monitor className="w-5 h-5" />
               </div>
               <div>
-                <h3 className="text-lg font-semibold text-[#1D1D1F] dark:text-[#F5F5F7]">Bağlantı İsteği</h3>
-                <p className="text-xs text-[#6E6E73] dark:text-[#A1A1A6]">
+                <h3 className="text-lg font-semibold">Bağlantı İsteği</h3>
+                <p className="text-xs text-white/60">
                   {incoming.requesterName} ({formatAysId(incoming.fromId)}) · {incoming.requesterIp}
                 </p>
               </div>
             </div>
 
-            <div className="mt-5 space-y-2.5 rounded-2xl bg-black/[0.04] dark:bg-white/[0.05] p-4 text-sm">
-              <p className="text-xs font-semibold text-[#8E8E93] uppercase tracking-wider mb-2">
+            <div className="mt-5 space-y-2.5 rounded-2xl bg-white/[0.06] p-4 text-sm">
+              <p className="text-xs font-semibold text-white/50 uppercase tracking-wider mb-2">
                 Oturum İzinleri
               </p>
               {(
@@ -1160,7 +1653,7 @@ export const WebViewerTab: React.FC<Props> = ({ initialTargetId = '', serverUrl 
                 ] as const
               ).map(([key, label]) => (
                 <label key={key} className="flex items-center justify-between cursor-pointer">
-                  <span className="text-[13px] text-[#1D1D1F] dark:text-[#F5F5F7]">{label}</span>
+                  <span className="text-[13px]">{label}</span>
                   <input
                     type="checkbox"
                     checked={perms[key]}
@@ -1174,7 +1667,7 @@ export const WebViewerTab: React.FC<Props> = ({ initialTargetId = '', serverUrl 
             <div className="mt-6 grid grid-cols-2 gap-3">
               <button
                 onClick={rejectIncoming}
-                className="rounded-full bg-black/[0.05] hover:bg-black/[0.09] dark:bg-white/[0.08] dark:hover:bg-white/[0.14] py-2.5 text-sm font-medium text-[#1D1D1F] dark:text-[#F5F5F7] transition"
+                className="rounded-full bg-white/10 hover:bg-white/15 py-2.5 text-sm font-medium transition"
               >
                 Reddet
               </button>

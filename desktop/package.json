@@ -16,6 +16,7 @@
     "appId": "com.alacayazilim.aysdesk",
     "productName": "AysDesk",
     "electronVersion": "33.2.1",
+    "afterPack": "scripts/after-pack.cjs",
     "directories": {
       "output": "release"
     },

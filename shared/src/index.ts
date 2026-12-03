@@ -32,6 +32,8 @@ export interface ScreenInfo {
 export interface SavedDevice {
   id: string;
   alias: string;
+  password?: string;
+  favorite?: boolean;
   lastConnectedAt: string;
 }
 
@@ -120,6 +122,7 @@ export type SignalMessage =
       accepted: boolean;
       reason?: string;
       permissions?: SessionPermissions;
+      authenticatedByPassword?: boolean;
     }
   | {
       type: 'webrtc-offer';
@@ -149,7 +152,9 @@ export type SignalMessage =
       type: 'error';
       code: string;
       message: string;
-    };
+    }
+  | { type: 'ping' }
+  | { type: 'pong' };
 
 export type RemoteControlEvent =
   | { type: 'mouse-move'; x: number; y: number }
@@ -172,4 +177,50 @@ export const EMBEDDED_CONFIG_MAGIC = 'AYSDESK_CFG_V1\0\0';
 export function formatAysId(raw: string): string {
   const digits = raw.replace(/\D/g, '').slice(0, 9);
   return digits.replace(/(\d{3})(?=\d)/g, '$1 ').trim();
+}
+
+/**
+ * <video style="object-fit: contain"> içindeki siyah letterbox boşluklarını çıkararak
+ * gerçek video içeriğinin çizildiği dikdörtgeni hesaplar ve 0..1 normalize koordinat döner.
+ */
+export function normalizeVideoPointer(
+  clientX: number,
+  clientY: number,
+  rect: { left: number; top: number; width: number; height: number },
+  videoWidth: number,
+  videoHeight: number,
+): { x: number; y: number } {
+  if (!rect.width || !rect.height) return { x: 0, y: 0 };
+  if (!videoWidth || !videoHeight) {
+    return {
+      x: Math.max(0, Math.min(1, (clientX - rect.left) / rect.width)),
+      y: Math.max(0, Math.min(1, (clientY - rect.top) / rect.height)),
+    };
+  }
+
+  const videoAspect = videoWidth / videoHeight;
+  const boxAspect = rect.width / rect.height;
+
+  let contentWidth = rect.width;
+  let contentHeight = rect.height;
+  let offsetX = 0;
+  let offsetY = 0;
+
+  if (boxAspect > videoAspect) {
+    // Sol ve sağda siyah boşluk (pillarbox)
+    contentWidth = rect.height * videoAspect;
+    offsetX = (rect.width - contentWidth) / 2;
+  } else {
+    // Üst ve altta siyah boşluk (letterbox — mobilde dikey ekranda sık görülür)
+    contentHeight = rect.width / videoAspect;
+    offsetY = (rect.height - contentHeight) / 2;
+  }
+
+  const x = (clientX - (rect.left + offsetX)) / contentWidth;
+  const y = (clientY - (rect.top + offsetY)) / contentHeight;
+
+  return {
+    x: Math.max(0, Math.min(1, x)),
+    y: Math.max(0, Math.min(1, y)),
+  };
 }

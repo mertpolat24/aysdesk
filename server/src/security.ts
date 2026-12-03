@@ -21,9 +21,17 @@ const DEFAULT_SETTINGS: SecuritySettings = {
   lanOnlyMode: process.env.AYSDESK_LAN_ONLY === 'true',
   githubRepoUrl:
     process.env.AYSDESK_GITHUB_REPO || 'https://github.com/mertpolat24/aysdesk',
-  turnUrls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302'],
-  turnUsername: '',
-  turnCredential: '',
+  turnUrls: [
+    'stun:stun.l.google.com:19302',
+    'stun:stun1.l.google.com:19302',
+    'stun:stun.relay.metered.ca:80',
+    'turn:standard.relay.metered.ca:80',
+    'turn:standard.relay.metered.ca:80?transport=tcp',
+    'turn:standard.relay.metered.ca:443',
+    'turns:standard.relay.metered.ca:443?transport=tcp',
+  ],
+  turnUsername: 'e8dd65c92f6c1a2e4c7f23a9',
+  turnCredential: 'uWdWNmkhvyqTWag2',
 };
 
 export function loadSecuritySettings(): SecuritySettings {

@@ -1,25 +1,54 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { app, BrowserWindow, clipboard, desktopCapturer, ipcMain, nativeImage, screen } from 'electron';
+import {
+  app,
+  BrowserWindow,
+  clipboard,
+  desktopCapturer,
+  ipcMain,
+  nativeImage,
+  powerSaveBlocker,
+  screen,
+} from 'electron';
 import type { RemoteControlEvent, ScreenInfo } from '@aysdesk/shared';
 import { loadEffectiveBranding, saveUserServerSettings } from './config';
-import { injectRemoteInput } from './input';
+import {
+  excludeWindowFromCapture,
+  injectRemoteInput,
+  wakeDisplay,
+  type DisplayBounds,
+} from './input';
 
 let mainWindow: BrowserWindow | null = null;
 let privacyWindows: BrowserWindow[] = [];
 let cursorWindow: BrowserWindow | null = null;
+let activeScreenIndex = 0;
+let currentCursorLabel = 'Uzak Kullanıcı';
+let powerBlockerId: number | null = null;
 
-function openRemoteCursorOverlay(label: string) {
+function getDisplayBounds(index: number): DisplayBounds {
+  const displays = screen.getAllDisplays();
+  const d = displays[index] || screen.getPrimaryDisplay();
+  return {
+    x: d.bounds.x,
+    y: d.bounds.y,
+    width: d.bounds.width,
+    height: d.bounds.height,
+  };
+}
+
+function openRemoteCursorOverlay(label: string, displayIndex = activeScreenIndex) {
   closeRemoteCursorOverlay();
-  const primary = screen.getPrimaryDisplay();
+  currentCursorLabel = label;
+  const bounds = getDisplayBounds(displayIndex);
   const safeLabel = label.replace(/[<>&"']/g, '').slice(0, 32) || 'Uzak Kullanıcı';
 
   cursorWindow = new BrowserWindow({
-    x: primary.bounds.x,
-    y: primary.bounds.y,
-    width: primary.bounds.width,
-    height: primary.bounds.height,
+    x: bounds.x,
+    y: bounds.y,
+    width: bounds.width,
+    height: bounds.height,
     frame: false,
     transparent: true,
     alwaysOnTop: true,
@@ -33,11 +62,11 @@ function openRemoteCursorOverlay(label: string) {
   cursorWindow.setIgnoreMouseEvents(true);
 
   const html = `<!doctype html><html><body style="margin:0;overflow:hidden;background:transparent;pointer-events:none;user-select:none">
-    <div id="cur" style="position:fixed;left:-200px;top:-200px;display:flex;align-items:flex-start;gap:4px;will-change:transform;transition:transform 28ms linear">
+    <div id="cur" style="position:fixed;left:-200px;top:-200px;display:flex;align-items:flex-start;gap:4px;will-change:transform;transition:transform 22ms linear">
       <svg width="24" height="24" viewBox="0 0 24 24" fill="none" style="filter:drop-shadow(0 2px 5px rgba(0,0,0,.45))">
         <path d="M4 2.5L20.5 11.5L13 13.8L9.8 21L4 2.5Z" fill="#0A84FF" stroke="#FFFFFF" stroke-width="1.8" stroke-linejoin="round"/>
       </svg>
-      <div id="tag" style="margin-top:14px;margin-left:-4px;background:rgba(10,132,255,0.92);color:#fff;font-family:-apple-system,Segoe UI,sans-serif;font-size:10.5px;font-weight:500;letter-spacing:.01em;padding:2px 8px;border-radius:999px;white-space:nowrap;box-shadow:0 2px 8px rgba(0,0,0,.3);border:1px solid rgba(255,255,255,.35)">${safeLabel}</div>
+      <div style="margin-top:14px;margin-left:-4px;background:rgba(10,132,255,0.92);color:#fff;font-family:-apple-system,Segoe UI,sans-serif;font-size:10.5px;font-weight:500;letter-spacing:.01em;padding:2px 8px;border-radius:999px;white-space:nowrap;box-shadow:0 2px 8px rgba(0,0,0,.3);border:1px solid rgba(255,255,255,.35)">${safeLabel}</div>
     </div>
     <script>
       window.__moveCursor = (x, y, clicking) => {
@@ -45,7 +74,7 @@ function openRemoteCursorOverlay(label: string) {
         if (!el) return;
         el.style.left = '0px';
         el.style.top = '0px';
-        el.style.transform = 'translate3d(' + x + 'px,' + y + 'px,0) scale(' + (clicking ? 0.9 : 1) + ')';
+        el.style.transform = 'translate3d(' + x + 'px,' + y + 'px,0) scale(' + (clicking ? 0.88 : 1) + ')';
       };
     </script>
   </body></html>`;
@@ -90,7 +119,11 @@ function togglePrivacyWindows(enabled: boolean) {
       backgroundColor: '#000000',
       webPreferences: { contextIsolation: true },
     });
+    win.setAlwaysOnTop(true, 'screen-saver');
     win.setIgnoreMouseEvents(true);
+    // Kritik: Fiziksel monitörde simsiyah, ama ekran yakalamada (bağlanan kişiye) tamamen şeffaf!
+    win.setContentProtection(true);
+    excludeWindowFromCapture(win.getNativeWindowHandle());
     win.loadURL(
       `data:text/html;charset=utf-8,${encodeURIComponent(
         `<html><body style="margin:0;background:#000;color:#48484a;font-family:-apple-system,sans-serif;display:flex;align-items:center;justify-content:center;height:100vh;user-select:none"><div style="text-align:center"><div style="font-size:15px;font-weight:500">Gizlilik Modu Aktif</div><div style="font-size:11px;margin-top:6px;opacity:.6">Powered by AysDesk · Alaca Yazılım</div></div></body></html>`,
@@ -121,6 +154,17 @@ function resolveWindowIcon(branding: ReturnType<typeof loadEffectiveBranding>) {
     }
   }
   return undefined;
+}
+
+function bringMainWindowToFront() {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  mainWindow.show();
+  mainWindow.setAlwaysOnTop(true);
+  mainWindow.focus();
+  setTimeout(() => {
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.setAlwaysOnTop(false);
+  }, 1500);
 }
 
 function createWindow() {
@@ -166,15 +210,34 @@ app.whenReady().then(() => {
       index: idx,
     }));
   });
+  ipcMain.handle('ays:set-active-screen', (_e, index: number) => {
+    activeScreenIndex = index;
+    if (cursorWindow && !cursorWindow.isDestroyed()) {
+      openRemoteCursorOverlay(currentCursorLabel, index);
+    }
+  });
+  ipcMain.handle('ays:focus-window', () => {
+    bringMainWindowToFront();
+  });
+  ipcMain.handle('ays:wake-display', () => {
+    wakeDisplay();
+    if (powerBlockerId === null) {
+      powerBlockerId = powerSaveBlocker.start('prevent-display-sleep');
+    }
+  });
   ipcMain.handle('ays:set-privacy', (_e, enabled: boolean) => {
     togglePrivacyWindows(enabled);
     return enabled;
   });
   ipcMain.handle('ays:cursor-start', (_e, label: string) => {
-    openRemoteCursorOverlay(label);
+    openRemoteCursorOverlay(label, activeScreenIndex);
   });
   ipcMain.handle('ays:cursor-stop', () => {
     closeRemoteCursorOverlay();
+    if (powerBlockerId !== null && powerSaveBlocker.isStarted(powerBlockerId)) {
+      powerSaveBlocker.stop(powerBlockerId);
+    }
+    powerBlockerId = null;
   });
   ipcMain.handle('ays:save-file', (_e, fileName: string, dataBase64: string) => {
     const safeName = path.basename(fileName).replace(/[<>:"/\\|?*]/g, '_');
@@ -193,6 +256,7 @@ app.whenReady().then(() => {
       togglePrivacyWindows(evt.enabled);
       return;
     }
+    const bounds = getDisplayBounds(activeScreenIndex);
     if (evt.type === 'mouse-move') {
       moveRemoteCursor(evt.x, evt.y, false);
     } else if (evt.type === 'mouse-down') {
@@ -200,7 +264,7 @@ app.whenReady().then(() => {
     } else if (evt.type === 'mouse-up') {
       moveRemoteCursor(evt.x, evt.y, false);
     }
-    injectRemoteInput(evt);
+    injectRemoteInput(evt, bounds);
   });
 
   createWindow();

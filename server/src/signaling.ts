@@ -34,6 +34,19 @@ export class AysSignalingServer {
   ) {
     this.wss = new WebSocketServer({ server: httpServer, path: '/ws' });
     this.wss.on('connection', (ws, req) => this.handleConnection(ws, req));
+
+    // Cloudflare / Reverse Proxy idle timeout (100sn) önlemek için 20sn'de bir heartbeat
+    setInterval(() => {
+      for (const client of this.wss.clients) {
+        if (client.readyState === WebSocket.OPEN) {
+          try {
+            client.ping();
+          } catch {
+            // ignore
+          }
+        }
+      }
+    }, 20_000).unref();
   }
 
   public addAuditLog(entry: Omit<AuditLogEntry, 'id' | 'timestamp'>): void {
@@ -167,6 +180,12 @@ export class AysSignalingServer {
   }
 
   private handleMessage(ws: WebSocket, ip: string, msg: SignalMessage): void {
+    if (msg.type === 'ping') {
+      this.send(ws, { type: 'pong' });
+      return;
+    }
+    if (msg.type === 'pong') return;
+
     const security = this.getSecurity();
 
     if (msg.type === 'register') {
@@ -193,7 +212,7 @@ export class AysSignalingServer {
 
       const iceServers: Array<{ urls: string | string[]; username?: string; credential?: string }> =
         security.turnUrls.map((url) =>
-          security.turnUsername
+          (url.startsWith('turn:') || url.startsWith('turns:')) && security.turnUsername
             ? { urls: url, username: security.turnUsername, credential: security.turnCredential }
             : { urls: url },
         );

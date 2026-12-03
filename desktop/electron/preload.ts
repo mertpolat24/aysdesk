@@ -7,6 +7,10 @@ contextBridge.exposeInMainWorld('aysDesktop', {
   saveServerSettings: (serverUrl: string, serverPublicKey: string): Promise<BrandingConfig> =>
     ipcRenderer.invoke('ays:save-server', serverUrl, serverPublicKey),
   getScreens: (): Promise<ScreenInfo[]> => ipcRenderer.invoke('ays:get-screens'),
+  setActiveScreen: (index: number): Promise<void> =>
+    ipcRenderer.invoke('ays:set-active-screen', index),
+  focusWindow: (): Promise<void> => ipcRenderer.invoke('ays:focus-window'),
+  wakeDisplay: (): Promise<void> => ipcRenderer.invoke('ays:wake-display'),
   setPrivacyScreen: (enabled: boolean): Promise<boolean> =>
     ipcRenderer.invoke('ays:set-privacy', enabled),
   startRemoteCursor: (label: string): Promise<void> =>

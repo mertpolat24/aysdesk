@@ -75,14 +75,14 @@ export default function App() {
         />
       </div>
 
-      {/* Apple Cam Efektli Sabit Üst Çubuk */}
+      {/* Apple Cam Efektli Sabit Üst Çubuk (Mobil + Masaüstü) */}
       <header className="sticky top-0 z-40 apple-glass border-b border-black/[0.06] dark:border-white/[0.08]">
-        <div className="max-w-6xl mx-auto px-5 h-16 flex items-center justify-between gap-4">
+        <div className="max-w-6xl mx-auto px-3.5 sm:px-5 py-2.5 sm:py-0 sm:h-16 flex flex-wrap items-center justify-between gap-2.5 sm:gap-4">
           <button
             onClick={() => setTab('connect')}
             className="flex items-center gap-2.5 text-left group"
           >
-            <div className="h-9 w-9 rounded-xl bg-white dark:bg-white/[0.08] border border-black/10 dark:border-white/15 flex items-center justify-center p-1.5 shadow-sm group-hover:scale-105 transition">
+            <div className="h-8 w-8 sm:h-9 sm:w-9 rounded-xl bg-white dark:bg-white/[0.08] border border-black/10 dark:border-white/15 flex items-center justify-center p-1.5 shadow-sm group-hover:scale-105 transition">
               <img
                 src="/alaca-logo.svg"
                 alt="Alaca Yazılım"
@@ -90,7 +90,7 @@ export default function App() {
               />
             </div>
             <div>
-              <div className="text-[15px] font-semibold tracking-tight text-[#1D1D1F] dark:text-[#F5F5F7] leading-none">
+              <div className="text-[14px] sm:text-[15px] font-semibold tracking-tight text-[#1D1D1F] dark:text-[#F5F5F7] leading-none">
                 AysDesk
               </div>
               <div className="text-[10px] font-medium text-[#6E6E73] dark:text-[#8E8E93] mt-0.5">
@@ -99,50 +99,50 @@ export default function App() {
             </div>
           </button>
 
-          {/* Segmented Pill Navigasyon */}
-          <nav className="flex items-center gap-1 rounded-full bg-black/[0.05] dark:bg-white/[0.06] border border-black/[0.04] dark:border-white/[0.07] p-1">
+          {/* Sağ Üst: Tema Değiştirici (Mobilde 2. sırada logo karşısında) */}
+          <button
+            onClick={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
+            title={theme === 'dark' ? 'Aydınlık temaya geç' : 'Karanlık temaya geç'}
+            className="sm:order-3 inline-flex items-center gap-1.5 rounded-full bg-black/[0.05] hover:bg-black/[0.09] dark:bg-white/[0.08] dark:hover:bg-white/[0.14] border border-black/[0.05] dark:border-white/10 px-3 sm:px-3.5 py-1.5 text-xs font-medium text-[#1D1D1F] dark:text-[#F5F5F7] transition active:scale-95"
+          >
+            {theme === 'dark' ? (
+              <>
+                <Sun className="w-3.5 h-3.5 text-[#FFD60A]" />
+                <span>Aydınlık</span>
+              </>
+            ) : (
+              <>
+                <Moon className="w-3.5 h-3.5 text-[#5856D6]" />
+                <span>Karanlık</span>
+              </>
+            )}
+          </button>
+
+          {/* Segmented Pill Navigasyon (Mobilde tam genişlikte rahat dokunulabilir) */}
+          <nav className="sm:order-2 w-full sm:w-auto grid grid-cols-3 sm:flex items-center gap-1 rounded-full bg-black/[0.05] dark:bg-white/[0.06] border border-black/[0.04] dark:border-white/[0.07] p-1">
             {navItems.map((item) => {
               const active = tab === item.key;
               return (
                 <button
                   key={item.key}
                   onClick={() => setTab(item.key)}
-                  className={`inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-xs sm:text-[13px] font-medium transition ${
+                  className={`inline-flex items-center justify-center gap-1.5 rounded-full px-3 sm:px-4 py-1.5 text-xs sm:text-[13px] font-medium transition ${
                     active
                       ? 'bg-white dark:bg-white/[0.14] text-[#1D1D1F] dark:text-white shadow-sm'
                       : 'text-[#6E6E73] dark:text-[#A1A1A6] hover:text-[#1D1D1F] dark:hover:text-white'
                   }`}
                 >
                   {item.icon}
-                  <span className="hidden sm:inline">{item.label}</span>
+                  <span>{item.label}</span>
                 </button>
               );
             })}
           </nav>
-
-          {/* Sağ Üst: Tema Değiştirici (Karanlık / Aydınlık) */}
-          <button
-            onClick={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
-            title={theme === 'dark' ? 'Aydınlık temaya geç' : 'Karanlık temaya geç'}
-            className="inline-flex items-center gap-1.5 rounded-full bg-black/[0.05] hover:bg-black/[0.09] dark:bg-white/[0.08] dark:hover:bg-white/[0.14] border border-black/[0.05] dark:border-white/10 px-3.5 py-1.5 text-xs font-medium text-[#1D1D1F] dark:text-[#F5F5F7] transition active:scale-95"
-          >
-            {theme === 'dark' ? (
-              <>
-                <Sun className="w-3.5 h-3.5 text-[#FFD60A]" />
-                <span className="hidden sm:inline">Aydınlık</span>
-              </>
-            ) : (
-              <>
-                <Moon className="w-3.5 h-3.5 text-[#5856D6]" />
-                <span className="hidden sm:inline">Karanlık</span>
-              </>
-            )}
-          </button>
         </div>
       </header>
 
       {/* Ana İçerik */}
-      <main className="flex-1 max-w-6xl w-full mx-auto px-5 py-10">
+      <main className="flex-1 max-w-6xl w-full mx-auto px-3.5 sm:px-5 py-6 sm:py-10">
         {tab === 'connect' && <WebViewerTab serverUrl={defaultServerUrl} />}
         {tab === 'download' && (
           <DownloadSelfHostTab
