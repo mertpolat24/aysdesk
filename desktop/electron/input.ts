@@ -7,11 +7,18 @@ export interface DisplayBounds {
   height: number;
 }
 
+interface PointStruct {
+  x: number;
+  y: number;
+}
+
 let user32: {
   GetSystemMetrics: (nIndex: number) => number;
+  GetCursorPos: (lpPoint: PointStruct) => boolean;
   SetCursorPos: (x: number, y: number) => boolean;
   mouse_event: (dwFlags: number, dx: number, dy: number, dwData: number, dwExtraInfo: number) => void;
   keybd_event: (bVk: number, bScan: number, dwFlags: number, dwExtraInfo: number) => void;
+  VkKeyScanW: (ch: number) => number;
   SetWindowDisplayAffinity: (hwnd: unknown, dwAffinity: number) => boolean;
   SendMessageW: (hwnd: number, msg: number, wParam: number, lParam: number) => number;
 } | null = null;
@@ -25,9 +32,11 @@ function ensureWinApis() {
   try {
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     const koffi = require('koffi');
+    const POINT = koffi.struct('POINT', { x: 'long', y: 'long' });
     const u32 = koffi.load('user32.dll');
     user32 = {
       GetSystemMetrics: u32.func('int __stdcall GetSystemMetrics(int nIndex)'),
+      GetCursorPos: u32.func('bool __stdcall GetCursorPos(_Out_ POINT *lpPoint)'),
       SetCursorPos: u32.func('bool __stdcall SetCursorPos(int X, int Y)'),
       mouse_event: u32.func(
         'void __stdcall mouse_event(uint32 dwFlags, uint32 dx, uint32 dy, int32 dwData, uintptr dwExtraInfo)',
@@ -35,6 +44,7 @@ function ensureWinApis() {
       keybd_event: u32.func(
         'void __stdcall keybd_event(uint8 bVk, uint8 bScan, uint32 dwFlags, uintptr dwExtraInfo)',
       ),
+      VkKeyScanW: u32.func('short __stdcall VkKeyScanW(uint16 ch)'),
       SetWindowDisplayAffinity: u32.func(
         'bool __stdcall SetWindowDisplayAffinity(uintptr hWnd, uint32 dwAffinity)',
       ),
@@ -61,6 +71,9 @@ const MOUSEEVENTF_MIDDLEDOWN = 0x0020;
 const MOUSEEVENTF_MIDDLEUP = 0x0040;
 const MOUSEEVENTF_WHEEL = 0x0800;
 const KEYEVENTF_KEYUP = 0x0002;
+const VK_SHIFT = 0x10;
+const VK_CONTROL = 0x11;
+const VK_MENU = 0x12;
 
 const WDA_EXCLUDEFROMCAPTURE = 0x00000011;
 const ES_CONTINUOUS = 0x80000000;
@@ -88,24 +101,38 @@ const SPECIAL_VK: Record<string, number> = {
   Meta: 0x5b,
 };
 
-function keyToVk(key: string): number | null {
-  if (SPECIAL_VK[key]) return SPECIAL_VK[key];
-  if (key.length === 1) {
-    const code = key.toUpperCase().charCodeAt(0);
-    if ((code >= 0x30 && code <= 0x39) || (code >= 0x41 && code <= 0x5a)) {
-      return code;
-    }
+function sendCharViaVkKeyScan(key: string, isDown: boolean): boolean {
+  if (!user32 || key.length !== 1) return false;
+  const res = user32.VkKeyScanW(key.charCodeAt(0));
+  if (res === -1) return false;
+  const vk = res & 0xff;
+  const shiftState = (res >> 8) & 0xff;
+  const needShift = Boolean(shiftState & 1);
+  const needCtrl = Boolean(shiftState & 2);
+  const needAlt = Boolean(shiftState & 4);
+
+  if (isDown) {
+    if (needCtrl) user32.keybd_event(VK_CONTROL, 0, 0, 0);
+    if (needAlt) user32.keybd_event(VK_MENU, 0, 0, 0);
+    if (needShift) user32.keybd_event(VK_SHIFT, 0, 0, 0);
+    user32.keybd_event(vk, 0, 0, 0);
+  } else {
+    user32.keybd_event(vk, 0, KEYEVENTF_KEYUP, 0);
+    if (needShift) user32.keybd_event(VK_SHIFT, 0, KEYEVENTF_KEYUP, 0);
+    if (needAlt) user32.keybd_event(VK_MENU, 0, KEYEVENTF_KEYUP, 0);
+    if (needCtrl) user32.keybd_event(VK_CONTROL, 0, KEYEVENTF_KEYUP, 0);
   }
+  return true;
+}
+
+function keyToSpecialVk(key: string): number | null {
+  if (SPECIAL_VK[key]) return SPECIAL_VK[key];
   if (/^F([1-9]|1[0-2])$/.test(key)) {
     return 0x6f + Number(key.slice(1));
   }
   return null;
 }
 
-/**
- * Privacy ekranını Windows ekran yakalamasından (WebRTC) hariç tutar.
- * Fiziksel monitör simsiyah olur, bağlanan kişi gerçek ekranı görmeye devam eder.
- */
 export function excludeWindowFromCapture(nativeHandleBuf: Buffer): boolean {
   ensureWinApis();
   if (!user32 || !nativeHandleBuf || nativeHandleBuf.length < 4) return false;
@@ -120,14 +147,10 @@ export function excludeWindowFromCapture(nativeHandleBuf: Buffer): boolean {
   }
 }
 
-/**
- * Ekran uykusunda veya monitör kapalı olan bilgisayarı uyandırır.
- */
 export function wakeDisplay(): void {
   ensureWinApis();
   try {
     kernel32?.SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED);
-    // HWND_BROADCAST (0xFFFF), WM_SYSCOMMAND (0x0112), SC_MONITORPOWER (0xF170), -1 (Monitor ON)
     user32?.SendMessageW(0xffff, 0x0112, 0xf170, -1);
     user32?.mouse_event(MOUSEEVENTF_MOVE, 1, 0, 0, 0);
     user32?.mouse_event(MOUSEEVENTF_MOVE, -1, 0, 0, 0);
@@ -137,6 +160,7 @@ export function wakeDisplay(): void {
 }
 
 let isRemoteDragging = false;
+let savedLocalCursor: PointStruct | null = null;
 
 export function injectRemoteInput(evt: RemoteControlEvent, bounds?: DisplayBounds): void {
   ensureWinApis();
@@ -148,11 +172,15 @@ export function injectRemoteInput(evt: RemoteControlEvent, bounds?: DisplayBound
   const bh = bounds ? bounds.height : user32.GetSystemMetrics(1) || 1080;
 
   if (evt.type === 'mouse-move') {
-    // İki imleç ayrımı: Sürükleme aktifken gerçek imleci de taşı, normal gezinmede sadece remote overlay hareket eder
     if (isRemoteDragging) {
       user32.SetCursorPos(Math.round(bx + evt.x * bw), Math.round(by + evt.y * bh));
     }
   } else if (evt.type === 'mouse-down') {
+    // Yerel kullanıcının imleç konumunu kaydet ki tıklama bitince ışınlanıp kalmasın
+    const pt: PointStruct = { x: 0, y: 0 };
+    if (user32.GetCursorPos(pt)) {
+      savedLocalCursor = { x: pt.x, y: pt.y };
+    }
     isRemoteDragging = true;
     user32.SetCursorPos(Math.round(bx + evt.x * bw), Math.round(by + evt.y * bh));
     const flag =
@@ -172,14 +200,31 @@ export function injectRemoteInput(evt: RemoteControlEvent, bounds?: DisplayBound
           ? MOUSEEVENTF_MIDDLEUP
           : MOUSEEVENTF_LEFTUP;
     user32.mouse_event(flag, 0, 0, 0, 0);
+
+    // Tıklama tamamlandıktan hemen sonra yerel kullanıcının imlecini eski yerine geri koy
+    if (savedLocalCursor) {
+      const restore = savedLocalCursor;
+      savedLocalCursor = null;
+      setTimeout(() => {
+        user32?.SetCursorPos(restore.x, restore.y);
+      }, 15);
+    }
   } else if (evt.type === 'mouse-wheel') {
     const delta = evt.deltaY > 0 ? -120 : 120;
     user32.mouse_event(MOUSEEVENTF_WHEEL, 0, 0, delta, 0);
   } else if (evt.type === 'key-down') {
-    const vk = keyToVk(evt.key);
-    if (vk !== null) user32.keybd_event(vk, 0, 0, 0);
+    const special = keyToSpecialVk(evt.key);
+    if (special !== null) {
+      user32.keybd_event(special, 0, 0, 0);
+    } else {
+      sendCharViaVkKeyScan(evt.key, true);
+    }
   } else if (evt.type === 'key-up') {
-    const vk = keyToVk(evt.key);
-    if (vk !== null) user32.keybd_event(vk, 0, KEYEVENTF_KEYUP, 0);
+    const special = keyToSpecialVk(evt.key);
+    if (special !== null) {
+      user32.keybd_event(special, 0, KEYEVENTF_KEYUP, 0);
+    } else {
+      sendCharViaVkKeyScan(evt.key, false);
+    }
   }
 }

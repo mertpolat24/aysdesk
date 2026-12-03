@@ -15,6 +15,7 @@ import {
   MessageSquare,
   Minimize2,
   Monitor,
+  MoreHorizontal,
   MousePointerClick,
   Paperclip,
   Pencil,
@@ -122,6 +123,7 @@ export const WebViewerTab: React.FC<Props> = ({ initialTargetId = '', serverUrl 
   const [canUsePrivacy, setCanUsePrivacy] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [toolbarHidden, setToolbarHidden] = useState(false);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState({ x: 0, y: 0 });
   const [isDraggingFile, setIsDraggingFile] = useState(false);
@@ -985,19 +987,19 @@ export const WebViewerTab: React.FC<Props> = ({ initialTargetId = '', serverUrl 
         {toolbarHidden ? (
           <button
             onClick={() => setToolbarHidden(false)}
-            className="absolute top-2 left-1/2 -translate-x-1/2 z-30 inline-flex items-center gap-1 rounded-full bg-black/70 backdrop-blur-md border border-white/15 px-3 py-1 text-[11px] font-medium text-white/90 shadow-lg"
+            className="absolute top-2 left-1/2 -translate-x-1/2 z-30 inline-flex items-center gap-1 rounded-full bg-black/75 backdrop-blur-md border border-white/15 px-3.5 py-1.5 text-xs font-medium text-white shadow-lg"
           >
             <ChevronDown className="w-3.5 h-3.5" /> Kontroller
           </button>
         ) : (
-          <div className="flex items-center justify-between px-3 sm:px-5 py-2 sm:py-2.5 bg-[#18181D]/95 backdrop-blur-xl text-white border-b border-white/10 gap-2 shrink-0 overflow-x-auto">
-            <div className="flex items-center gap-2 shrink-0">
+          <div className="relative flex items-center justify-between px-3 sm:px-5 py-2 sm:py-2.5 bg-[#18181D]/95 backdrop-blur-xl text-white border-b border-white/10 gap-2 shrink-0">
+            <div className="flex items-center gap-2 min-w-0">
               <span className="h-2 w-2 rounded-full bg-[#30D158] animate-pulse shrink-0" />
-              <span className="text-xs sm:text-sm font-medium tabular-nums whitespace-nowrap">
+              <span className="text-xs sm:text-sm font-medium tabular-nums truncate">
                 {formatAysId(activePeerId)}
               </span>
               {remoteScreens.length > 1 && (
-                <div className="flex items-center gap-1 bg-white/10 rounded-full p-0.5">
+                <div className="hidden sm:flex items-center gap-1 bg-white/10 rounded-full p-0.5">
                   {remoteScreens.map((sc) => (
                     <button
                       key={sc.id}
@@ -1013,8 +1015,39 @@ export const WebViewerTab: React.FC<Props> = ({ initialTargetId = '', serverUrl 
               )}
             </div>
 
-            <div className="flex items-center gap-1.5 shrink-0">
-              {/* Zoom kontrolleri */}
+            {/* MOBİL: Kaydırmasız 3 net buton (Klavye, Araçlar ⋯, Kapat) */}
+            <div className="flex sm:hidden items-center gap-1.5 shrink-0">
+              <button
+                onClick={() => mobileKeyInputRef.current?.focus()}
+                title="Klavye"
+                className="flex items-center justify-center rounded-full bg-white/12 active:bg-white/25 px-3 py-1.5 text-xs font-medium"
+              >
+                <Keyboard className="w-4 h-4" />
+              </button>
+              <button
+                onClick={() => setMobileMenuOpen((v) => !v)}
+                className={`relative flex items-center gap-1 rounded-full px-3 py-1.5 text-xs font-medium ${
+                  mobileMenuOpen ? 'bg-[#0A84FF] text-white' : 'bg-white/12 active:bg-white/25'
+                }`}
+              >
+                <MoreHorizontal className="w-4 h-4" />
+                <span>Araçlar</span>
+                {unreadChat > 0 && (
+                  <span className="inline-flex items-center justify-center h-4 min-w-4 px-1 rounded-full bg-[#FF453A] text-[10px] font-bold">
+                    {unreadChat}
+                  </span>
+                )}
+              </button>
+              <button
+                onClick={handleDisconnect}
+                className="flex items-center justify-center rounded-full bg-[#FF453A] active:bg-[#e5332a] px-3 py-1.5 text-xs font-medium"
+              >
+                <PhoneOff className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* MASAÜSTÜ: Tüm kontroller yan yana */}
+            <div className="hidden sm:flex items-center gap-1.5 shrink-0">
               <div className="flex items-center gap-0.5 rounded-full bg-white/10 p-0.5">
                 <button
                   onClick={() => setZoom((z) => Math.max(1, Number((z - 0.5).toFixed(1))))}
@@ -1040,24 +1073,6 @@ export const WebViewerTab: React.FC<Props> = ({ initialTargetId = '', serverUrl 
                   <ZoomIn className="w-3.5 h-3.5" />
                 </button>
               </div>
-
-              <button
-                onClick={() => mobileKeyInputRef.current?.focus()}
-                title="Mobil Klavye"
-                className="flex sm:hidden items-center rounded-full bg-white/10 active:bg-white/25 px-2.5 py-1.5 text-xs"
-              >
-                <Keyboard className="w-3.5 h-3.5" />
-              </button>
-              <button
-                onClick={() => {
-                  sendControl({ type: 'mouse-down', button: 'right', x: 0.5, y: 0.5 });
-                  sendControl({ type: 'mouse-up', button: 'right', x: 0.5, y: 0.5 });
-                }}
-                title="Sağ Tık"
-                className="flex sm:hidden items-center rounded-full bg-white/10 active:bg-white/25 px-2.5 py-1.5 text-xs"
-              >
-                <MousePointerClick className="w-3.5 h-3.5" />
-              </button>
               <label className="cursor-pointer flex items-center gap-1 rounded-full bg-white/10 hover:bg-white/20 px-2.5 py-1.5 text-xs font-medium whitespace-nowrap">
                 <FileUp className="w-3.5 h-3.5" />
                 <span className="hidden md:inline">Dosya</span>
@@ -1116,7 +1131,7 @@ export const WebViewerTab: React.FC<Props> = ({ initialTargetId = '', serverUrl 
               </button>
               <button
                 onClick={() => setToolbarHidden(true)}
-                title="Çubuğu Gizle (Yatay Tam Görünüm)"
+                title="Çubuğu Gizle"
                 className="flex items-center rounded-full bg-white/10 hover:bg-white/20 p-1.5"
               >
                 <ChevronUp className="w-3.5 h-3.5" />
@@ -1126,7 +1141,112 @@ export const WebViewerTab: React.FC<Props> = ({ initialTargetId = '', serverUrl 
                 className="flex items-center gap-1 rounded-full bg-[#FF453A] hover:bg-[#e5332a] px-3 py-1.5 text-xs font-medium whitespace-nowrap"
               >
                 <PhoneOff className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">Kapat</span>
+                <span>Kapat</span>
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* MOBİL AÇILIR APPLE ARAÇLAR MENÜSÜ (Kaydırmasız, tüm aksiyonlar tek dokunuşta) */}
+        {mobileMenuOpen && !toolbarHidden && (
+          <div className="sm:hidden absolute right-2 top-12 z-50 w-64 rounded-2xl bg-[#1C1C24]/95 backdrop-blur-2xl border border-white/15 shadow-2xl p-3 space-y-2.5 text-white">
+            <div className="flex items-center justify-between rounded-xl bg-white/[0.07] px-2.5 py-1.5">
+              <span className="text-xs text-white/70">Yakınlaştırma</span>
+              <div className="flex items-center gap-1">
+                <button
+                  onClick={() => setZoom((z) => Math.max(1, Number((z - 0.5).toFixed(1))))}
+                  className="rounded-lg bg-white/10 p-1.5"
+                >
+                  <ZoomOut className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  onClick={() => { setZoom(1); setPan({ x: 0, y: 0 }); }}
+                  className="px-2 text-xs font-mono"
+                >
+                  {zoom.toFixed(1)}x
+                </button>
+                <button
+                  onClick={() => setZoom((z) => Math.min(3.5, Number((z + 0.5).toFixed(1))))}
+                  className="rounded-lg bg-white/10 p-1.5"
+                >
+                  <ZoomIn className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+
+            {remoteScreens.length > 1 && (
+              <div className="grid grid-cols-2 gap-1.5">
+                {remoteScreens.map((sc) => (
+                  <button
+                    key={sc.id}
+                    onClick={() => { switchRemoteScreen(sc.index); setMobileMenuOpen(false); }}
+                    className={`rounded-xl py-2 text-xs font-medium ${
+                      activeScreenIdx === sc.index ? 'bg-[#0A84FF] text-white' : 'bg-white/[0.08] text-white/80'
+                    }`}
+                  >
+                    Ekran {sc.index + 1}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            <div className="grid grid-cols-2 gap-1.5 text-xs">
+              <button
+                onClick={() => { toggleFullscreen(); setMobileMenuOpen(false); }}
+                className="flex items-center justify-center gap-1.5 rounded-xl bg-white/[0.08] py-2.5 font-medium"
+              >
+                {isFullscreen ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
+                {isFullscreen ? 'Çık' : 'Tam Ekran'}
+              </button>
+              <button
+                onClick={() => { setToolbarHidden(true); setMobileMenuOpen(false); }}
+                className="flex items-center justify-center gap-1.5 rounded-xl bg-white/[0.08] py-2.5 font-medium"
+              >
+                <ChevronUp className="w-3.5 h-3.5" /> Barı Gizle
+              </button>
+              <button
+                onClick={() => { setChatOpen(true); setMobileMenuOpen(false); }}
+                className="flex items-center justify-center gap-1.5 rounded-xl bg-white/[0.08] py-2.5 font-medium"
+              >
+                <MessageSquare className="w-3.5 h-3.5" /> Sohbet {unreadChat > 0 ? `(${unreadChat})` : ''}
+              </button>
+              <label className="cursor-pointer flex items-center justify-center gap-1.5 rounded-xl bg-white/[0.08] py-2.5 font-medium">
+                <FileUp className="w-3.5 h-3.5" /> Dosya
+                <input
+                  type="file"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    if (f) { sendFile(f, 'chat'); setChatOpen(true); }
+                    setMobileMenuOpen(false);
+                    e.target.value = '';
+                  }}
+                  className="hidden"
+                />
+              </label>
+              <button
+                onClick={() => {
+                  sendControl({ type: 'mouse-down', button: 'right', x: 0.5, y: 0.5 });
+                  sendControl({ type: 'mouse-up', button: 'right', x: 0.5, y: 0.5 });
+                  setMobileMenuOpen(false);
+                }}
+                className="flex items-center justify-center gap-1.5 rounded-xl bg-white/[0.08] py-2.5 font-medium"
+              >
+                <MousePointerClick className="w-3.5 h-3.5" /> Sağ Tık
+              </button>
+              <button
+                disabled={!canUsePrivacy}
+                onClick={() => {
+                  if (!canUsePrivacy) return;
+                  const next = !privacyEnabled;
+                  setPrivacyEnabled(next);
+                  sendControl({ type: 'privacy-toggle', enabled: next });
+                  setMobileMenuOpen(false);
+                }}
+                className={`flex items-center justify-center gap-1.5 rounded-xl py-2.5 font-medium disabled:opacity-35 ${
+                  privacyEnabled ? 'bg-[#FF9F0A] text-black' : 'bg-white/[0.08]'
+                }`}
+              >
+                <EyeOff className="w-3.5 h-3.5" /> Gizlilik
               </button>
             </div>
           </div>

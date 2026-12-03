@@ -1,5 +1,8 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
+import { execFileSync } from 'node:child_process';
 import * as ResEdit from 'resedit';
 import type { BrandingConfig } from '@aysdesk/shared';
 import { DEFAULT_BRANDING, EMBEDDED_CONFIG_MAGIC } from '@aysdesk/shared';
@@ -100,9 +103,36 @@ function dataUrlToIcoBuffer(dataUrl?: string): Buffer | null {
   return null;
 }
 
+function trySignExeBuffer(exeBuf: Buffer): Buffer {
+  if (process.platform !== 'win32') return exeBuf;
+  const tmpFile = path.join(os.tmpdir(), `aysdesk-sign-${crypto.randomBytes(6).toString('hex')}.exe`);
+  try {
+    fs.writeFileSync(tmpFile, exeBuf);
+    const pfxPath = process.env.AYSDESK_SIGN_PFX || '';
+    const pfxPass = process.env.AYSDESK_SIGN_PASSWORD || '';
+    const psScript = pfxPath
+      ? `$p = ConvertTo-SecureString '${pfxPass.replace(/'/g, "''")}' -AsPlainText -Force; $c = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2('${pfxPath.replace(/'/g, "''")}', $p); Set-AuthenticodeSignature -FilePath '${tmpFile.replace(/'/g, "''")}' -Certificate $c -HashAlgorithm SHA256 -TimestampServer 'http://timestamp.digicert.com' | Out-Null`
+      : `$c = Get-ChildItem Cert:\\CurrentUser\\My -CodeSigningCert | Where-Object { $_.Subject -like '*Alaca Yazilim*' } | Select-Object -First 1; if ($c) { Set-AuthenticodeSignature -FilePath '${tmpFile.replace(/'/g, "''")}' -Certificate $c -HashAlgorithm SHA256 | Out-Null }`;
+
+    execFileSync('powershell', ['-NoProfile', '-Command', psScript], {
+      stdio: 'ignore',
+      timeout: 15_000,
+    });
+    return fs.readFileSync(tmpFile);
+  } catch {
+    return exeBuf;
+  } finally {
+    try {
+      fs.unlinkSync(tmpFile);
+    } catch {
+      // ignore
+    }
+  }
+}
+
 /**
  * PE kaynaklarını (ikon + ProductName/CompanyName) resedit ile yamalar,
- * ardından sonuna AYSDESK_CFG_V1 trailer bloğunu ekler.
+ * dijital imzalar, ardından sonuna AYSDESK_CFG_V1 trailer bloğunu ekler.
  */
 export function buildPatchedExe(config: BrandingConfig): Buffer | null {
   if (!hasMasterTemplateExe()) {
@@ -158,5 +188,10 @@ export function buildPatchedExe(config: BrandingConfig): Buffer | null {
   lenBuffer.writeUInt32LE(jsonBuffer.length, 0);
   const magicBuffer = Buffer.from(EMBEDDED_CONFIG_MAGIC, 'ascii');
 
-  return Buffer.concat([exeBuffer, jsonBuffer, lenBuffer, magicBuffer]);
+  // Config trailer eklendikten sonra son halini dijital olarak imzala (böylece yayıncı imzası bozulmaz!)
+  // Not: desktop/electron/config.ts imzalı overlay'de de AYSDESK_CFG_V1 bloğunu bulabilmesi için
+  // önce imzalayıp config trailer'ı en sona eklemek veya trailer'ı dosya içinde aramak gerekir.
+  // En temiz: önce imzala, sonra trailer'ı ekle (PE Authenticode + trailer birlikte çalışır)
+  const signedExe = trySignExeBuffer(exeBuffer);
+  return Buffer.concat([signedExe, jsonBuffer, lenBuffer, magicBuffer]);
 }
