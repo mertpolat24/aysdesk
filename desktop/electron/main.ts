@@ -92,14 +92,14 @@ function moveRemoteCursor(normX: number, normY: number, clicking = false) {
 
 function closeRemoteCursorOverlay() {
   if (cursorWindow && !cursorWindow.isDestroyed()) {
-    cursorWindow.close();
+    cursorWindow.destroy();
   }
   cursorWindow = null;
 }
 
 function togglePrivacyWindows(enabled: boolean) {
   for (const w of privacyWindows) {
-    if (!w.isDestroyed()) w.close();
+    if (!w.isDestroyed()) w.destroy();
   }
   privacyWindows = [];
 
@@ -188,6 +188,18 @@ function createWindow() {
     },
   });
 
+  mainWindow.on('close', () => {
+    closeRemoteCursorOverlay();
+    togglePrivacyWindows(false);
+  });
+
+  mainWindow.on('closed', () => {
+    closeRemoteCursorOverlay();
+    togglePrivacyWindows(false);
+    mainWindow = null;
+    app.quit();
+  });
+
   const devUrl = process.env.VITE_DEV_SERVER_URL;
   if (devUrl) {
     mainWindow.loadURL(devUrl);
@@ -272,6 +284,11 @@ app.whenReady().then(() => {
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
   });
+});
+
+app.on('before-quit', () => {
+  togglePrivacyWindows(false);
+  closeRemoteCursorOverlay();
 });
 
 app.on('window-all-closed', () => {
