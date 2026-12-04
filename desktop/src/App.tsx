@@ -1438,7 +1438,7 @@ export default function App() {
   return (
     <div className="h-screen overflow-hidden flex flex-col bg-[#F5F5F7] text-[#1D1D1F]">
       {/* Üst Çubuk */}
-      <header className="px-5 h-14 shrink-0 bg-white/80 backdrop-blur-xl border-b border-black/[0.06] flex items-center justify-between">
+      <header className="px-4 h-12 shrink-0 bg-white/80 backdrop-blur-xl border-b border-black/[0.06] flex items-center justify-between">
         <div className="flex items-center gap-3">
           {branding.logoDataUrl ? (
             <img src={branding.logoDataUrl} alt="logo" className="h-9 w-9 rounded-xl object-contain" />
@@ -1496,9 +1496,9 @@ export default function App() {
       </header>
 
       {/* Ana İçerik */}
-      <main className="flex-1 min-h-0 max-w-4xl w-full mx-auto px-5 py-4 flex flex-col gap-4 overflow-hidden">
+      <main className="flex-1 min-h-0 max-w-4xl w-full mx-auto px-4 py-3 flex flex-col gap-3 overflow-y-auto">
         {disconnectAlert && (
-          <div className="shrink-0 flex items-center justify-between gap-3 rounded-2xl bg-[#FF3B30]/12 border border-[#FF3B30]/30 px-4 py-2.5 text-xs font-medium text-[#D70015]">
+          <div className="shrink-0 flex items-center justify-between gap-3 rounded-2xl bg-[#FF3B30]/12 border border-[#FF3B30]/30 px-4 py-2 text-xs font-medium text-[#D70015]">
             <div className="flex items-center gap-2">
               <PhoneOff className="w-4 h-4 shrink-0" />
               <span>{disconnectAlert}</span>
@@ -1508,9 +1508,9 @@ export default function App() {
             </button>
           </div>
         )}
-        <div className="shrink-0 grid grid-cols-1 md:grid-cols-2 gap-4 items-stretch">
+        <div className="shrink-0 grid grid-cols-1 sm:grid-cols-2 gap-3 items-stretch">
           {/* Bu Cihazın Kodu */}
-          <div className="apple-card p-5 flex flex-col justify-between">
+          <div className="apple-card p-4 flex flex-col justify-between">
             <div>
               <div className="flex items-center justify-between">
                 <span className="text-xs font-semibold uppercase tracking-wider text-[#86868B]">
@@ -1551,8 +1551,8 @@ export default function App() {
                 </div>
               </div>
 
-              <div className="mt-4 flex items-center justify-between gap-3">
-                <span className="text-3xl font-semibold tracking-tight tabular-nums">
+              <div className="mt-3 flex items-center justify-between gap-2">
+                <span className="text-2xl sm:text-3xl font-semibold tracking-tight tabular-nums">
                   {myId ? formatAysId(myId) : '--- --- ---'}
                 </span>
                 <button
@@ -1612,8 +1612,8 @@ export default function App() {
           </div>
 
           {/* Uzak Masaüstüne Bağlan */}
-          <form onSubmit={(e) => handleConnect(e)} className="apple-card p-5 flex flex-col justify-between">
-            <div className="space-y-3">
+          <form onSubmit={(e) => handleConnect(e)} className="apple-card p-4 flex flex-col justify-between">
+            <div className="space-y-2.5">
               <span className="text-xs font-semibold uppercase tracking-wider text-[#86868B]">
                 Uzak Masaüstüne Bağlan
               </span>
@@ -1741,7 +1741,7 @@ export default function App() {
         )}
 
         {/* Favoriler & Son Bağlantılar (Şifreyle Tek Tık Bağlan) */}
-        <div className="apple-card p-5 flex-1 min-h-0 flex flex-col">
+        <div className="apple-card p-4 flex-1 min-h-[120px] flex flex-col">
           <div className="shrink-0 flex items-center justify-between mb-3">
             <span className="text-xs font-semibold uppercase tracking-wider text-[#86868B] inline-flex items-center gap-1.5">
               <Bookmark className="w-3.5 h-3.5" /> Favoriler & Son Bağlantılar
