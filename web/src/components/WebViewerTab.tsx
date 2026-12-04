@@ -2011,7 +2011,7 @@ export const WebViewerTab: React.FC<Props> = ({ initialTargetId = '', serverUrl 
               </div>
 
               <p className="text-xs text-[#6E6E73] dark:text-[#A1A1A6] leading-relaxed">
-                9 haneli kodu girip <b>Bağlan</b>&apos;a basın. Karşı cihazda şifre aktifse açılan pencerede şifreyi girebilir veya onay beklerken sohbet edebilirsiniz.
+                9 haneli kodu girip <b>Bağlan</b>&apos;a basın.
               </p>
             </div>
 

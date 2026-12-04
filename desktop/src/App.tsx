@@ -180,6 +180,7 @@ function isIpAllowedClient(ip: string, branding: BrandingConfig): boolean {
 export default function App() {
   const [branding, setBranding] = useState<BrandingConfig>(DEFAULT_BRANDING);
   const [hostname, setHostname] = useState('AysDesk PC');
+  const [appVersion, setAppVersion] = useState('');
   const [nickname, setNickname] = useState(() => localStorage.getItem('aysdesk_nickname') || '');
   const [avatarDataUrl, setAvatarDataUrl] = useState(() => localStorage.getItem('aysdesk_avatar') || '');
   const [wsConnected, setWsConnected] = useState(false);
@@ -580,6 +581,7 @@ export default function App() {
         setEditServerUrl(cfg.serverUrl);
         setEditPublicKey(cfg.serverPublicKey);
         setHostname(host);
+        window.aysDesktop.getAppVersion?.().then((v) => v && setAppVersion(v)).catch(() => {});
 
         // GitHub Releases otomatik güncelleme kontrolü (açılışta ve arka planda her 10 dk'da bir)
         const runUpdateCheck = async () => {
@@ -2160,8 +2162,7 @@ export default function App() {
               </div>
 
               <p className="text-xs text-[#6E6E73] leading-relaxed">
-                Bağlanmak istediğiniz cihazın 9 haneli kodunu girip <b>Bağlan</b>&apos;a basın.
-                Karşı cihazda gözetimsiz şifre aktifse açılan pencerede şifreyi girebilir veya onay beklerken sohbet edebilirsiniz.
+                9 haneli kodu girip <b>Bağlan</b>&apos;a basın.
               </p>
 
               {errorText && (
@@ -2881,21 +2882,26 @@ export default function App() {
               )}
             </div>
 
-            <div className="pt-1 flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setSettingsOpen(false)}
-                className="rounded-full bg-[#F5F5F7] px-4 py-2 text-xs font-medium"
-              >
-                Vazgeç
-              </button>
-              <button
-                type="submit"
-                style={{ backgroundColor: branding.accentColor }}
-                className="rounded-full text-white px-5 py-2 text-xs font-medium"
-              >
-                Kaydet
-              </button>
+            <div className="pt-1 flex items-center justify-between gap-2">
+              <span className="text-[11px] text-[#86868B] font-mono tabular-nums">
+                {appVersion ? `v${appVersion}` : ''}
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setSettingsOpen(false)}
+                  className="rounded-full bg-[#F5F5F7] px-4 py-2 text-xs font-medium"
+                >
+                  Vazgeç
+                </button>
+                <button
+                  type="submit"
+                  style={{ backgroundColor: branding.accentColor }}
+                  className="rounded-full text-white px-5 py-2 text-xs font-medium"
+                >
+                  Kaydet
+                </button>
+              </div>
             </div>
           </form>
         </div>

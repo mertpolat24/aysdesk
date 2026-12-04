@@ -45,6 +45,17 @@ jobs:
             git reset --hard origin/main
             docker compose -f /opt/aysdesk/docker-compose.yml up -d --build
             docker image prune -f
+            docker builder prune -f --keep-storage=500MB || true
             sleep 2
-            curl -fsS http://127.0.0.1:8787/api/status
+            curl -fsS http://127.0.0.1:8787/api/status >/dev/null && echo "API OK"
+            echo "=== DISK ==="
+            df -h /
+            echo "=== AYSDESK ==="
+            du -sh /opt/aysdesk /opt/aysdesk/* /var/www/aysdesk 2>/dev/null || true
+            echo "=== DOCKER ==="
+            docker system df
+            echo "=== LISTEN PORTS ==="
+            ss -tulpn | grep LISTEN || true
+            echo "=== UFW ==="
+            ufw status || true
           EOF
