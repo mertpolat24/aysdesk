@@ -97,6 +97,7 @@ export type SignalMessage =
       type: 'register';
       preferredId?: string;
       displayName: string;
+      avatarDataUrl?: string;
       platform: PeerInfo['platform'];
       hasUnattendedPassword?: boolean;
       unattendedPasswordHash?: string;
@@ -111,15 +112,46 @@ export type SignalMessage =
       type: 'connect-request';
       targetId: string;
       requesterName: string;
+      requesterAvatar?: string;
       password?: string;
+    }
+  | {
+      type: 'session-pending';
+      sessionId: string;
+      targetId: string;
+      targetName: string;
+      targetAvatar?: string;
+      targetHasPassword: boolean;
     }
   | {
       type: 'incoming-request';
       sessionId: string;
       fromId: string;
       requesterName: string;
+      requesterAvatar?: string;
       requesterIp: string;
       passwordValid: boolean;
+    }
+  | {
+      type: 'submit-password';
+      sessionId: string;
+      targetId: string;
+      password: string;
+    }
+  | {
+      type: 'password-result';
+      sessionId: string;
+      valid: boolean;
+      fromId?: string;
+      message?: string;
+    }
+  | {
+      type: 'pre-chat';
+      sessionId: string;
+      targetId: string;
+      sender: string;
+      text: string;
+      timestamp: string;
     }
   | {
       type: 'connect-response';

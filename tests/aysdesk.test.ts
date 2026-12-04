@@ -205,6 +205,51 @@ test('AysSignalingServer: ID kaydı, heartbeat, şifreli gizlilik yetkisi ve kap
   const cancelMsg = (await cancelP) as Extract<SignalMessage, { type: 'connect-cancel' }>;
   assert.equal(cancelMsg.sessionId, inc2.sessionId);
 
+  // 2. ve 3. istekler geçmeli, 4. istek 1 dakika içinde RATE_LIMITED dönmeli
+  const pend2P = waitMsg(viewer2Ws, 'session-pending');
+  viewer2Ws.send(JSON.stringify({ type: 'connect-request', targetId: hostReg.id, requesterName: 'Viewer2' }));
+  const pend2 = (await pend2P) as Extract<SignalMessage, { type: 'session-pending' }>;
+  assert.equal(pend2.targetHasPassword, true);
+
+  // Bekleme ekranında pre-chat mesajı Host'a ulaşmalı
+  const preChatP = waitMsg(hostWs, 'pre-chat');
+  viewer2Ws.send(
+    JSON.stringify({
+      type: 'pre-chat',
+      sessionId: pend2.sessionId,
+      targetId: hostReg.id,
+      sender: 'Viewer2',
+      text: 'Merhaba bağlanabilir miyim?',
+      timestamp: '16:45',
+    }),
+  );
+  const preChat = (await preChatP) as Extract<SignalMessage, { type: 'pre-chat' }>;
+  assert.equal(preChat.text, 'Merhaba bağlanabilir miyim?');
+
+  // Bekleme ekranında sonradan doğru şifre gönderilince Host'a valid: true gitmeli
+  const passResHostP = waitMsg(hostWs, 'password-result');
+  viewer2Ws.send(
+    JSON.stringify({
+      type: 'submit-password',
+      sessionId: pend2.sessionId,
+      targetId: hostReg.id,
+      password: 'gizli123',
+    }),
+  );
+  const passResHost = (await passResHostP) as Extract<SignalMessage, { type: 'password-result' }>;
+  assert.equal(passResHost.valid, true);
+
+  // 3. istek geçer
+  const pend3P = waitMsg(viewer2Ws, 'session-pending');
+  viewer2Ws.send(JSON.stringify({ type: 'connect-request', targetId: hostReg.id, requesterName: 'Viewer2' }));
+  await pend3P;
+
+  // 4. istek 1 dakika içinde RATE_LIMITED hatası dönmeli
+  const rateErrP = waitMsg(viewer2Ws, 'error');
+  viewer2Ws.send(JSON.stringify({ type: 'connect-request', targetId: hostReg.id, requesterName: 'Viewer2' }));
+  const rateErr = (await rateErrP) as Extract<SignalMessage, { type: 'error' }>;
+  assert.equal(rateErr.code, 'RATE_LIMITED');
+
   viewer2Ws.close();
   hostWs.close();
   await new Promise<void>((resolve) => srv.close(() => resolve()));

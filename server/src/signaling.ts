@@ -10,6 +10,7 @@ interface ConnectedPeer {
   info: PeerInfo;
   socket: WebSocket;
   unattendedPasswordHash?: string;
+  avatarDataUrl?: string;
 }
 
 export interface ActiveSession {
@@ -26,6 +27,7 @@ export class AysSignalingServer {
   private socketToId = new Map<WebSocket, string>();
   private sessions = new Map<string, ActiveSession>();
   private logs: AuditLogEntry[] = [];
+  private connectRateWindow = new Map<string, number[]>();
 
   constructor(
     httpServer: HttpServer,
@@ -194,9 +196,14 @@ export class AysSignalingServer {
         this.peers.delete(existingId);
       }
       const id = this.generateNineDigitId(msg.preferredId);
+      const safeAvatar =
+        typeof msg.avatarDataUrl === 'string' && msg.avatarDataUrl.startsWith('data:image/') && msg.avatarDataUrl.length <= 120_000
+          ? msg.avatarDataUrl
+          : undefined;
       const peer: ConnectedPeer = {
         socket: ws,
-        unattendedPasswordHash: msg.unattendedPasswordHash,
+        unattendedPasswordHash: msg.hasUnattendedPassword ? msg.unattendedPasswordHash : undefined,
+        avatarDataUrl: safeAvatar,
         info: {
           id,
           displayName: msg.displayName || `Cihaz-${id.slice(-4)}`,
@@ -244,6 +251,21 @@ export class AysSignalingServer {
     }
 
     if (msg.type === 'connect-request') {
+      // Rate limit: 1 dakika içinde en fazla 3 bağlantı isteği
+      const now = Date.now();
+      const recent = (this.connectRateWindow.get(senderId) || []).filter((ts) => now - ts < 60_000);
+      if (recent.length >= 3) {
+        this.connectRateWindow.set(senderId, recent);
+        this.send(ws, {
+          type: 'error',
+          code: 'RATE_LIMITED',
+          message: '1 dakika içinde en fazla 3 bağlantı isteği gönderebilirsiniz. Lütfen biraz bekleyin.',
+        });
+        return;
+      }
+      recent.push(now);
+      this.connectRateWindow.set(senderId, recent);
+
       const targetId = msg.targetId.replace(/\D/g, '');
       const target = this.peers.get(targetId);
       if (!target) {
@@ -268,7 +290,8 @@ export class AysSignalingServer {
         ? crypto.createHash('sha256').update(msg.password).digest('hex')
         : '';
       const passwordValid = Boolean(
-        target.unattendedPasswordHash &&
+        target.info.hasUnattendedPassword &&
+          target.unattendedPasswordHash &&
           passwordHash &&
           target.unattendedPasswordHash === passwordHash,
       );
@@ -289,14 +312,82 @@ export class AysSignalingServer {
         detail: `${msg.requesterName || senderId} → ${targetId} bağlantı isteği gönderdi.`,
       });
 
+      // İstek atan tarafa bekleme/oturum bilgisini (karşı tarafta şifre aktif mi?) hemen gönder
+      this.send(ws, {
+        type: 'session-pending',
+        sessionId,
+        targetId,
+        targetName: target.info.displayName,
+        targetAvatar: target.avatarDataUrl,
+        targetHasPassword: Boolean(target.info.hasUnattendedPassword),
+      });
+
+      const senderPeer = this.peers.get(senderId);
       this.send(target.socket, {
         type: 'incoming-request',
         sessionId,
         fromId: senderId,
-        requesterName: msg.requesterName || `Kullanıcı ${senderId.slice(-4)}`,
+        requesterName: msg.requesterName || senderPeer?.info.displayName || `Kullanıcı ${senderId.slice(-4)}`,
+        requesterAvatar: msg.requesterAvatar || senderPeer?.avatarDataUrl,
         requesterIp: ip,
         passwordValid,
       });
+      return;
+    }
+
+    if (msg.type === 'submit-password') {
+      const session = this.sessions.get(msg.sessionId);
+      if (!session || session.callerId !== senderId) return;
+      const target = this.peers.get(session.calleeId);
+      if (!target) {
+        this.send(ws, { type: 'password-result', sessionId: msg.sessionId, valid: false, message: 'Hedef cihaz çevrimdışı.' });
+        return;
+      }
+      if (!target.info.hasUnattendedPassword || !target.unattendedPasswordHash) {
+        this.send(ws, {
+          type: 'password-result',
+          sessionId: msg.sessionId,
+          valid: false,
+          message: 'Karşı cihazda şifre ile bağlantı kapalı.',
+        });
+        return;
+      }
+      const hash = crypto.createHash('sha256').update(msg.password || '').digest('hex');
+      if (hash !== target.unattendedPasswordHash) {
+        this.send(ws, {
+          type: 'password-result',
+          sessionId: msg.sessionId,
+          valid: false,
+          message: 'Şifre hatalı. Tekrar deneyebilir veya onay bekleyebilirsiniz.',
+        });
+        return;
+      }
+      this.send(ws, { type: 'password-result', sessionId: msg.sessionId, valid: true });
+      this.send(target.socket, {
+        type: 'password-result',
+        sessionId: msg.sessionId,
+        valid: true,
+        fromId: senderId,
+      });
+      return;
+    }
+
+    if (msg.type === 'pre-chat') {
+      const session = this.sessions.get(msg.sessionId);
+      if (!session) return;
+      if (session.callerId !== senderId && session.calleeId !== senderId) return;
+      const otherId = session.callerId === senderId ? session.calleeId : session.callerId;
+      const other = this.peers.get(otherId);
+      if (other) {
+        this.send(other.socket, {
+          type: 'pre-chat',
+          sessionId: msg.sessionId,
+          targetId: senderId,
+          sender: msg.sender,
+          text: msg.text.slice(0, 1000),
+          timestamp: msg.timestamp,
+        });
+      }
       return;
     }
 

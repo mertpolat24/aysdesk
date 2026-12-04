@@ -1,9 +1,13 @@
 [package]
 name = "aysdesk"
-version = "2.0.0"
+version = "2.0.1"
 description = "AysDesk Remote Desktop Client by Alaca Yazilim"
 authors = ["Alaca Yazilim"]
 edition = "2021"
+
+[features]
+default = ["custom-protocol"]
+custom-protocol = ["tauri/custom-protocol"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }

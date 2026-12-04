@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  Ban,
   Bookmark,
   Check,
   ChevronDown,
@@ -22,9 +23,11 @@ import {
   PhoneOff,
   Plus,
   Send,
+  Settings,
   ShieldCheck,
   Star,
   Trash2,
+  User,
   Wifi,
   X,
   ZoomIn,
@@ -48,8 +51,43 @@ interface IncomingReq {
   sessionId: string;
   fromId: string;
   requesterName: string;
+  requesterAvatar?: string;
   requesterIp: string;
   passwordValid: boolean;
+}
+
+interface PendingOutgoing {
+  targetId: string;
+  sessionId: string;
+  targetName: string;
+  targetAvatar?: string;
+  targetHasPassword: boolean;
+}
+
+function resizeAvatarFile(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const img = new Image();
+      img.onload = () => {
+        const size = 96;
+        const canvas = document.createElement('canvas');
+        canvas.width = size;
+        canvas.height = size;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) return reject(new Error('Canvas error'));
+        const minSide = Math.min(img.width, img.height);
+        const sx = (img.width - minSide) / 2;
+        const sy = (img.height - minSide) / 2;
+        ctx.drawImage(img, sx, sy, minSide, minSide, 0, 0, size, size);
+        resolve(canvas.toDataURL('image/jpeg', 0.8));
+      };
+      img.onerror = reject;
+      img.src = String(reader.result || '');
+    };
+    reader.onerror = reject;
+    reader.readAsDataURL(file);
+  });
 }
 
 interface ChatItem {
@@ -90,11 +128,23 @@ export const WebViewerTab: React.FC<Props> = ({ initialTargetId = '', serverUrl 
   const [activePeerId, setActivePeerId] = useState('');
   const [remoteStream, setRemoteStream] = useState<MediaStream | null>(null);
   const [incoming, setIncoming] = useState<IncomingReq | null>(null);
-  const [pendingOutgoing, setPendingOutgoing] = useState<{
-    targetId: string;
-    hasPassword: boolean;
-    secondsLeft: number;
-  } | null>(null);
+  const [pendingOutgoing, setPendingOutgoing] = useState<PendingOutgoing | null>(null);
+  const [modalPassword, setModalPassword] = useState('');
+  const [modalPasswordErr, setModalPasswordErr] = useState('');
+  const [preChatLogs, setPreChatLogs] = useState<ChatItem[]>([]);
+  const [preChatInput, setPreChatInput] = useState('');
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [nickname, setNickname] = useState(() => localStorage.getItem('aysdesk_web_nickname') || '');
+  const [avatarDataUrl, setAvatarDataUrl] = useState(() => localStorage.getItem('aysdesk_web_avatar') || '');
+  const [blockedIds, setBlockedIds] = useState<string[]>(() => {
+    try {
+      return JSON.parse(localStorage.getItem('aysdesk_web_blocked_ids') || '[]') as string[];
+    } catch {
+      return [];
+    }
+  });
+  const [newBlockId, setNewBlockId] = useState('');
+  const [confirmBlockReq, setConfirmBlockReq] = useState<IncomingReq | null>(null);
   const [perms, setPerms] = useState<SessionPermissions>({
     controlInput: true,
     clipboard: true,
@@ -140,6 +190,9 @@ export const WebViewerTab: React.FC<Props> = ({ initialTargetId = '', serverUrl 
   const pingSentAtRef = useRef<number | null>(null);
   const pingSamplesRef = useRef<number[]>([]);
   const lastMouseMoveSentRef = useRef<number>(0);
+  const blockedIdsRef = useRef<string[]>(blockedIds);
+  const nicknameRef = useRef<string>(nickname);
+  const avatarRef = useRef<string>(avatarDataUrl);
   const pcRef = useRef<RTCPeerConnection | null>(null);
   const dcRef = useRef<RTCDataChannel | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -254,26 +307,35 @@ export const WebViewerTab: React.FC<Props> = ({ initialTargetId = '', serverUrl 
   }, []);
 
   useEffect(() => {
+    blockedIdsRef.current = blockedIds;
+    localStorage.setItem('aysdesk_web_blocked_ids', JSON.stringify(blockedIds));
+  }, [blockedIds]);
+
+  useEffect(() => {
+    nicknameRef.current = nickname;
+    avatarRef.current = avatarDataUrl;
+  }, [nickname, avatarDataUrl]);
+
+  // 2 dakikalık (120 sn) sessiz zaman aşımı (ekranda geri sayım gösterilmez)
+  useEffect(() => {
     if (!pendingOutgoing) return;
-    const timer = window.setInterval(() => {
-      setPendingOutgoing((prev) => {
-        if (!prev) return null;
-        if (prev.secondsLeft <= 1) {
-          sendSignal({
-            type: 'connect-cancel',
-            targetId: prev.targetId,
-            reason: 'Bağlantı isteği zaman aşımına uğradı (30 sn).',
-          });
-          pendingTargetIdRef.current = '';
-          setErrorText('Karşı taraftan 30 saniye içinde yanıt alınamadı.');
-          setStatusText('Hazır');
-          return null;
-        }
-        return { ...prev, secondsLeft: prev.secondsLeft - 1 };
+    const target = pendingOutgoing.targetId;
+    const timer = window.setTimeout(() => {
+      sendSignal({
+        type: 'connect-cancel',
+        targetId: target,
+        reason: 'Bağlantı isteği zaman aşımına uğradı.',
       });
-    }, 1000);
-    return () => window.clearInterval(timer);
-  }, [Boolean(pendingOutgoing)]);
+      pendingTargetIdRef.current = '';
+      setPendingOutgoing(null);
+      setPreChatLogs([]);
+      setModalPassword('');
+      setModalPasswordErr('');
+      setErrorText('Karşı taraftan 2 dakika içinde yanıt alınamadı.');
+      setStatusText('Hazır');
+    }, 120_000);
+    return () => window.clearTimeout(timer);
+  }, [pendingOutgoing?.targetId, pendingOutgoing?.sessionId]);
 
   const persistDevices = (next: SavedDevice[]) => {
     setSavedDevices(next);
@@ -559,7 +621,8 @@ export const WebViewerTab: React.FC<Props> = ({ initialTargetId = '', serverUrl 
         sendSignal({
           type: 'register',
           preferredId: savedId,
-          displayName: 'Web Tarayıcı',
+          displayName: nicknameRef.current.trim() || 'Web Tarayıcı',
+          avatarDataUrl: avatarRef.current || undefined,
           platform: 'web',
         });
         if (heartbeatTimer) window.clearInterval(heartbeatTimer);
@@ -614,26 +677,73 @@ export const WebViewerTab: React.FC<Props> = ({ initialTargetId = '', serverUrl 
           if (msg.iceServers?.length) iceServersRef.current = msg.iceServers;
         } else if (msg.type === 'error') {
           setPendingOutgoing(null);
+          setPreChatLogs([]);
+          setModalPassword('');
+          setModalPasswordErr('');
           setErrorText(msg.message);
           setStatusText('Hazır');
+        } else if (msg.type === 'session-pending') {
+          setPendingOutgoing({
+            targetId: msg.targetId,
+            sessionId: msg.sessionId,
+            targetName: msg.targetName,
+            targetAvatar: msg.targetAvatar,
+            targetHasPassword: msg.targetHasPassword,
+          });
+        } else if (msg.type === 'password-result') {
+          if (!msg.valid) {
+            setModalPasswordErr(msg.message || 'Şifre hatalı.');
+          }
+        } else if (msg.type === 'pre-chat') {
+          setPreChatLogs((prev) => [
+            ...prev,
+            {
+              id: `${Date.now()}-${Math.random()}`,
+              sender: msg.sender,
+              isMe: false,
+              text: msg.text,
+              timestamp: msg.timestamp,
+            },
+          ]);
         } else if (msg.type === 'connect-cancel') {
           setIncoming((curr) => (curr && (!msg.sessionId || curr.sessionId === msg.sessionId) ? null : curr));
+          setConfirmBlockReq(null);
+          setPreChatLogs([]);
           showToast(msg.reason || 'Bağlantı isteği karşı tarafça iptal edildi.');
         } else if (msg.type === 'incoming-request') {
+          if (blockedIdsRef.current.includes(msg.fromId)) {
+            sendSignal({
+              type: 'connect-response',
+              sessionId: msg.sessionId,
+              targetId: msg.fromId,
+              accepted: false,
+              reason: 'Bu cihaz tarafından engellendiniz.',
+            });
+            return;
+          }
+          setPreChatLogs([]);
           setIncoming({
             sessionId: msg.sessionId,
             fromId: msg.fromId,
             requesterName: msg.requesterName,
+            requesterAvatar: msg.requesterAvatar,
             requesterIp: msg.requesterIp,
             passwordValid: msg.passwordValid,
           });
         } else if (msg.type === 'connect-response') {
           setPendingOutgoing(null);
+          setModalPassword('');
+          setModalPasswordErr('');
           if (!msg.accepted) {
+            setPreChatLogs([]);
             setErrorText(msg.reason || 'Bağlantı isteği reddedildi.');
             setStatusText('Hazır');
             return;
           }
+          setPreChatLogs((prevPre) => {
+            if (prevPre.length > 0) setChatLogs((c) => [...c, ...prevPre]);
+            return [];
+          });
           const remoteId = msg.targetId || pendingTargetIdRef.current;
           rememberDevice(remoteId, pendingPasswordRef.current);
           sessionIdRef.current = msg.sessionId;
@@ -727,18 +837,56 @@ export const WebViewerTab: React.FC<Props> = ({ initialTargetId = '', serverUrl 
     setTargetId(formatAysId(clean));
     pendingTargetIdRef.current = clean;
     pendingPasswordRef.current = passInput || '';
-    setPendingOutgoing({ targetId: clean, hasPassword: Boolean(passInput), secondsLeft: 30 });
-    setStatusText(
-      passInput
-        ? `${formatAysId(clean)} cihazına bağlanılıyor...`
-        : `${formatAysId(clean)} cihazının onayı bekleniyor...`,
-    );
+    setPreChatLogs([]);
+    setModalPassword('');
+    setModalPasswordErr('');
+    setPendingOutgoing({
+      targetId: clean,
+      sessionId: '',
+      targetName: formatAysId(clean),
+      targetHasPassword: false,
+    });
+    setStatusText(`${formatAysId(clean)} cihazının onayı bekleniyor...`);
     sendSignal({
       type: 'connect-request',
       targetId: clean,
-      requesterName: browserLabel,
+      requesterName: nickname.trim() || browserLabel,
+      requesterAvatar: avatarDataUrl || undefined,
       password: passInput || undefined,
     });
+  };
+
+  const handleSubmitModalPassword = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!pendingOutgoing?.sessionId || !modalPassword) return;
+    setModalPasswordErr('');
+    pendingPasswordRef.current = modalPassword;
+    sendSignal({
+      type: 'submit-password',
+      sessionId: pendingOutgoing.sessionId,
+      targetId: pendingOutgoing.targetId,
+      password: modalPassword,
+    });
+  };
+
+  const sendPreChat = (e: React.FormEvent, sessionId: string, toId: string) => {
+    e.preventDefault();
+    const text = preChatInput.trim();
+    if (!text || !sessionId) return;
+    const timestamp = new Date().toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' });
+    setPreChatLogs((prev) => [
+      ...prev,
+      { id: `${Date.now()}-${Math.random()}`, sender: 'Siz', isMe: true, text, timestamp },
+    ]);
+    sendSignal({
+      type: 'pre-chat',
+      sessionId,
+      targetId: toId,
+      sender: nickname.trim() || 'Web Tarayıcı',
+      text,
+      timestamp,
+    });
+    setPreChatInput('');
   };
 
   const handleCancelOutgoing = () => {
@@ -746,9 +894,13 @@ export const WebViewerTab: React.FC<Props> = ({ initialTargetId = '', serverUrl 
     sendSignal({
       type: 'connect-cancel',
       targetId: pendingOutgoing.targetId,
+      sessionId: pendingOutgoing.sessionId || undefined,
       reason: 'İstek gönderen kişi bağlantıyı iptal etti.',
     });
     setPendingOutgoing(null);
+    setPreChatLogs([]);
+    setModalPassword('');
+    setModalPasswordErr('');
     pendingTargetIdRef.current = '';
     setStatusText('Çevrimiçi · Bağlantıya hazır');
   };
@@ -1614,7 +1766,14 @@ export const WebViewerTab: React.FC<Props> = ({ initialTargetId = '', serverUrl 
               <ShieldCheck className="w-4 h-4 text-[#0A84FF]" />
               Uçtan uca şifreli WebRTC
             </span>
-            <span>Powered by AysDesk · Alaca Yazılım</span>
+            <button
+              type="button"
+              onClick={() => setSettingsOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-full bg-black/[0.05] hover:bg-black/[0.09] dark:bg-white/[0.08] dark:hover:bg-white/[0.14] px-3 py-1 text-xs font-medium text-[#1D1D1F] dark:text-[#F5F5F7] transition"
+            >
+              <Settings className="w-3.5 h-3.5" />
+              Ayarlar
+            </button>
           </div>
         </div>
 
@@ -1643,21 +1802,9 @@ export const WebViewerTab: React.FC<Props> = ({ initialTargetId = '', serverUrl 
                 </div>
               </div>
 
-              <div>
-                <label className="block text-xs font-medium text-[#6E6E73] dark:text-[#A1A1A6] mb-1.5">
-                  Gözetimsiz Erişim Şifresi <span className="text-[#8E8E93]">(Opsiyonel)</span>
-                </label>
-                <div className="relative">
-                  <Lock className="w-4 h-4 text-[#8E8E93] absolute left-4 top-1/2 -translate-y-1/2" />
-                  <input
-                    type="password"
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    placeholder="Şifre yoksa karşı taraftan onay istenir"
-                    className="w-full apple-input pl-11 pr-4 py-3 text-sm"
-                  />
-                </div>
-              </div>
+              <p className="text-xs text-[#6E6E73] dark:text-[#A1A1A6] leading-relaxed">
+                9 haneli kodu girip <b>Bağlan</b>&apos;a basın. Karşı cihazda şifre aktifse açılan pencerede şifreyi girebilir veya onay beklerken sohbet edebilirsiniz.
+              </p>
             </div>
 
             {errorText && (
@@ -1867,28 +2014,221 @@ export const WebViewerTab: React.FC<Props> = ({ initialTargetId = '', serverUrl 
         </div>
       )}
 
-      {/* Giden Bağlantı İsteği — Onay Bekleniyor Modalı */}
-      {pendingOutgoing && (
+      {/* Web Ayarlar Modalı (Profil + Engellenen Cihazlar) */}
+      {settingsOpen && (
         <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-md flex items-center justify-center p-4">
-          <div className="w-full max-w-sm rounded-[26px] bg-white dark:bg-[#1C1C1E] border border-black/[0.08] dark:border-white/10 p-6 shadow-2xl text-center space-y-4">
-            <div className="mx-auto h-12 w-12 rounded-full bg-[#0A84FF]/15 flex items-center justify-center">
-              <div className="h-6 w-6 rounded-full border-2 border-[#0A84FF] border-t-transparent animate-spin" />
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              localStorage.setItem('aysdesk_web_nickname', nickname.trim());
+              localStorage.setItem('aysdesk_web_avatar', avatarDataUrl);
+              sendSignal({
+                type: 'register',
+                preferredId: myId || localStorage.getItem('aysdesk_web_id') || undefined,
+                displayName: nickname.trim() || 'Web Tarayıcı',
+                avatarDataUrl: avatarDataUrl || undefined,
+                platform: 'web',
+              });
+              setSettingsOpen(false);
+              showToast('Ayarlar kaydedildi.');
+            }}
+            className="w-full max-w-md max-h-[88vh] overflow-y-auto rounded-[24px] bg-white dark:bg-[#1C1C1E] border border-black/[0.08] dark:border-white/10 p-6 shadow-2xl space-y-4 text-[#1D1D1F] dark:text-[#F5F5F7]"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-semibold">Profil & Engellenen Cihazlar</h3>
+              <button type="button" onClick={() => setSettingsOpen(false)}>
+                <X className="w-4 h-4 text-[#8E8E93]" />
+              </button>
             </div>
-            <div>
-              <h3 className="text-base font-semibold text-[#1D1D1F] dark:text-[#F5F5F7] tabular-nums">
-                {pendingOutgoing.hasPassword
-                  ? `Bağlanılıyor... (${pendingOutgoing.secondsLeft} sn)`
-                  : `Onay Bekleniyor... (${pendingOutgoing.secondsLeft} sn)`}
-              </h3>
-              <p className="text-xs text-[#6E6E73] dark:text-[#A1A1A6] mt-1.5 leading-relaxed">
-                <span className="font-mono font-semibold text-[#1D1D1F] dark:text-white tabular-nums">
-                  {formatAysId(pendingOutgoing.targetId)}
-                </span>{' '}
-                {pendingOutgoing.hasPassword
-                  ? 'adresli cihaza gözetimsiz şifre ile bağlanılıyor...'
-                  : 'adresli cihazın bağlantı isteğinizi onaylaması bekleniyor.'}
-              </p>
+
+            <div className="rounded-2xl bg-black/[0.04] dark:bg-white/[0.06] p-3.5 space-y-3">
+              <div className="flex items-center gap-3">
+                <label className="relative cursor-pointer shrink-0">
+                  {avatarDataUrl ? (
+                    <img src={avatarDataUrl} alt="Profil" className="h-12 w-12 rounded-full object-cover border border-white/15" />
+                  ) : (
+                    <div className="h-12 w-12 rounded-full bg-black/[0.06] dark:bg-white/10 flex items-center justify-center text-[#8E8E93]">
+                      <User className="w-5 h-5" />
+                    </div>
+                  )}
+                  <input
+                    type="file"
+                    accept="image/*"
+                    className="hidden"
+                    onChange={async (e) => {
+                      const f = e.target.files?.[0];
+                      if (f) {
+                        try {
+                          setAvatarDataUrl(await resizeAvatarFile(f));
+                        } catch {
+                          showToast('Profil resmi yüklenemedi.');
+                        }
+                      }
+                      e.target.value = '';
+                    }}
+                  />
+                </label>
+                <div className="flex-1 min-w-0">
+                  <label className="block text-[11px] font-medium text-[#8E8E93] mb-1">Takma Ad</label>
+                  <input
+                    value={nickname}
+                    onChange={(e) => setNickname(e.target.value)}
+                    placeholder="Web Tarayıcı"
+                    maxLength={32}
+                    className="w-full apple-input px-3 py-1.5 text-xs"
+                  />
+                </div>
+              </div>
+              {avatarDataUrl && (
+                <button type="button" onClick={() => setAvatarDataUrl('')} className="text-[11px] text-[#FF453A] hover:underline">
+                  Profil resmini kaldır
+                </button>
+              )}
             </div>
+
+            <div className="rounded-2xl bg-black/[0.04] dark:bg-white/[0.06] p-3.5 space-y-2.5">
+              <div className="text-xs font-semibold flex items-center gap-1.5">
+                <Ban className="w-3.5 h-3.5 text-[#FF453A]" /> Engellenen Cihazlar ({blockedIds.length})
+              </div>
+              <div className="flex items-center gap-1.5">
+                <input
+                  value={newBlockId}
+                  onChange={(e) => setNewBlockId(formatAysId(e.target.value))}
+                  placeholder="9 haneli kod ekle..."
+                  maxLength={11}
+                  className="flex-1 apple-input px-3 py-1.5 text-xs font-mono tabular-nums"
+                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    const clean = newBlockId.replace(/\D/g, '');
+                    if (clean.length !== 9) return;
+                    if (!blockedIds.includes(clean)) setBlockedIds((prev) => [clean, ...prev]);
+                    setNewBlockId('');
+                  }}
+                  className="rounded-full bg-[#FF453A] text-white px-3 py-1.5 text-[11px] font-medium"
+                >
+                  Engelle
+                </button>
+              </div>
+              {blockedIds.length > 0 && (
+                <div className="max-h-28 overflow-y-auto space-y-1">
+                  {blockedIds.map((bid) => (
+                    <div key={bid} className="flex items-center justify-between rounded-xl bg-white/80 dark:bg-white/[0.06] px-3 py-1.5 text-xs">
+                      <span className="font-mono tabular-nums">{formatAysId(bid)}</span>
+                      <button
+                        type="button"
+                        onClick={() => setBlockedIds((prev) => prev.filter((x) => x !== bid))}
+                        className="text-[11px] text-[#0A84FF] hover:underline"
+                      >
+                        Kaldır
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setSettingsOpen(false)}
+                className="rounded-full bg-black/[0.06] dark:bg-white/10 px-4 py-2 text-xs font-medium"
+              >
+                Vazgeç
+              </button>
+              <button type="submit" className="rounded-full bg-[#0A84FF] text-white px-5 py-2 text-xs font-medium">
+                Kaydet
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Giden Bağlantı İsteği — Onay Bekleniyor + Şifre + Ön Sohbet Modalı */}
+      {pendingOutgoing && (
+        <div className="fixed inset-0 z-50 bg-black/55 backdrop-blur-md flex items-center justify-center p-4">
+          <div className="w-full max-w-md rounded-[26px] bg-white dark:bg-[#1C1C1E] border border-black/[0.08] dark:border-white/10 p-6 shadow-2xl space-y-4 text-[#1D1D1F] dark:text-[#F5F5F7]">
+            <div className="flex items-center gap-3">
+              {pendingOutgoing.targetAvatar ? (
+                <img src={pendingOutgoing.targetAvatar} alt="" className="h-11 w-11 rounded-full object-cover border border-white/15" />
+              ) : (
+                <div className="h-11 w-11 rounded-full bg-[#0A84FF]/15 flex items-center justify-center">
+                  <div className="h-5 w-5 rounded-full border-2 border-[#0A84FF] border-t-transparent animate-spin" />
+                </div>
+              )}
+              <div className="min-w-0 flex-1">
+                <h3 className="text-base font-semibold">Onay Bekleniyor...</h3>
+                <p className="text-xs text-[#6E6E73] dark:text-[#A1A1A6] truncate">
+                  {pendingOutgoing.targetName} ({formatAysId(pendingOutgoing.targetId)})
+                </p>
+              </div>
+            </div>
+
+            {pendingOutgoing.targetHasPassword && (
+              <form onSubmit={handleSubmitModalPassword} className="rounded-2xl bg-black/[0.04] dark:bg-white/[0.06] p-3.5 space-y-2">
+                <label className="block text-[11px] font-medium text-[#6E6E73] dark:text-[#A1A1A6]">
+                  Karşı cihazda şifre ile giriş aktif — isterseniz şifreyi girin:
+                </label>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="password"
+                    value={modalPassword}
+                    onChange={(e) => setModalPassword(e.target.value)}
+                    placeholder="Gözetimsiz şifre..."
+                    className="flex-1 apple-input px-3 py-1.5 text-xs"
+                  />
+                  <button type="submit" className="rounded-full bg-[#0A84FF] text-white px-3.5 py-1.5 text-xs font-medium shrink-0">
+                    Şifreyle Gir
+                  </button>
+                </div>
+                {modalPasswordErr && <p className="text-[11px] text-[#FF453A]">{modalPasswordErr}</p>}
+              </form>
+            )}
+
+            <div className="rounded-2xl bg-black/[0.04] dark:bg-white/[0.06] p-3 space-y-2">
+              <div className="text-[11px] font-semibold text-[#8E8E93] flex items-center gap-1.5">
+                <MessageSquare className="w-3.5 h-3.5 text-[#0A84FF]" /> Sohbet
+              </div>
+              <div className="max-h-32 overflow-y-auto space-y-1.5 text-xs">
+                {preChatLogs.length === 0 ? (
+                  <p className="text-[11px] text-[#8E8E93] text-center py-2">
+                    Onay beklerken karşı tarafa mesaj yazabilirsiniz.
+                  </p>
+                ) : (
+                  preChatLogs.map((c) => (
+                    <div key={c.id} className={`flex flex-col ${c.isMe ? 'items-end' : 'items-start'}`}>
+                      <div
+                        className={`max-w-[85%] px-3 py-1.5 rounded-2xl text-xs ${
+                          c.isMe ? 'bg-[#0A84FF] text-white' : 'bg-white dark:bg-white/10 text-[#1D1D1F] dark:text-white'
+                        }`}
+                      >
+                        {c.text}
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
+              <form
+                onSubmit={(e) => sendPreChat(e, pendingOutgoing.sessionId, pendingOutgoing.targetId)}
+                className="flex items-center gap-1.5"
+              >
+                <input
+                  value={preChatInput}
+                  onChange={(e) => setPreChatInput(e.target.value)}
+                  placeholder="Mesaj yaz..."
+                  className="flex-1 apple-input px-3 py-1.5 text-xs"
+                />
+                <button
+                  type="submit"
+                  disabled={!pendingOutgoing.sessionId}
+                  className="rounded-full bg-[#0A84FF] text-white p-1.5 disabled:opacity-40"
+                >
+                  <Send className="w-3.5 h-3.5" />
+                </button>
+              </form>
+            </div>
+
             <button
               type="button"
               onClick={handleCancelOutgoing}
@@ -1900,26 +2240,27 @@ export const WebViewerTab: React.FC<Props> = ({ initialTargetId = '', serverUrl 
         </div>
       )}
 
-      {/* Gelen Bağlantı İsteği Modalı */}
+      {/* Gelen Bağlantı İsteği Modalı (+ Ön Sohbet + Engelle) */}
       {incoming && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-md p-4">
-          <div className="w-full max-w-md rounded-[26px] bg-[#1C1C22] p-7 shadow-2xl border border-white/10 text-white">
+          <div className="w-full max-w-md rounded-[26px] bg-[#1C1C22] p-6 shadow-2xl border border-white/10 text-white space-y-4">
             <div className="flex items-center gap-3">
-              <div className="h-11 w-11 rounded-2xl bg-[#0A84FF]/15 text-[#0A84FF] flex items-center justify-center">
-                <Monitor className="w-5 h-5" />
-              </div>
-              <div>
-                <h3 className="text-lg font-semibold">Bağlantı İsteği</h3>
-                <p className="text-xs text-white/60">
+              {incoming.requesterAvatar ? (
+                <img src={incoming.requesterAvatar} alt="" className="h-11 w-11 rounded-full object-cover border border-white/15" />
+              ) : (
+                <div className="h-11 w-11 rounded-full bg-[#0A84FF]/15 text-[#0A84FF] flex items-center justify-center">
+                  <User className="w-5 h-5" />
+                </div>
+              )}
+              <div className="min-w-0 flex-1">
+                <h3 className="text-base font-semibold">Bağlantı İsteği</h3>
+                <p className="text-xs text-white/60 truncate">
                   {incoming.requesterName} ({formatAysId(incoming.fromId)}) · {incoming.requesterIp}
                 </p>
               </div>
             </div>
 
-            <div className="mt-5 space-y-2.5 rounded-2xl bg-white/[0.06] p-4 text-sm">
-              <p className="text-xs font-semibold text-white/50 uppercase tracking-wider mb-2">
-                Oturum İzinleri
-              </p>
+            <div className="space-y-2 rounded-2xl bg-white/[0.06] p-3.5 text-xs">
               {(
                 [
                   ['controlInput', 'Klavye ve Fare Kontrolü'],
@@ -1928,7 +2269,7 @@ export const WebViewerTab: React.FC<Props> = ({ initialTargetId = '', serverUrl 
                 ] as const
               ).map(([key, label]) => (
                 <label key={key} className="flex items-center justify-between cursor-pointer">
-                  <span className="text-[13px]">{label}</span>
+                  <span>{label}</span>
                   <input
                     type="checkbox"
                     checked={perms[key]}
@@ -1939,18 +2280,108 @@ export const WebViewerTab: React.FC<Props> = ({ initialTargetId = '', serverUrl 
               ))}
             </div>
 
-            <div className="mt-6 grid grid-cols-2 gap-3">
+            <div className="rounded-2xl bg-white/[0.06] p-3 space-y-2">
+              <div className="text-[11px] font-semibold text-white/60 flex items-center gap-1.5">
+                <MessageSquare className="w-3.5 h-3.5 text-[#0A84FF]" /> Sohbet
+              </div>
+              <div className="max-h-28 overflow-y-auto space-y-1.5 text-xs">
+                {preChatLogs.length === 0 ? (
+                  <p className="text-[11px] text-white/40 text-center py-1.5">
+                    Onaylamadan önce karşı tarafla yazışabilirsiniz.
+                  </p>
+                ) : (
+                  preChatLogs.map((c) => (
+                    <div key={c.id} className={`flex flex-col ${c.isMe ? 'items-end' : 'items-start'}`}>
+                      <div className={`max-w-[85%] px-3 py-1.5 rounded-2xl text-xs ${c.isMe ? 'bg-[#0A84FF] text-white' : 'bg-white/15 text-white'}`}>
+                        {c.text}
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
+              <form
+                onSubmit={(e) => sendPreChat(e, incoming.sessionId, incoming.fromId)}
+                className="flex items-center gap-1.5"
+              >
+                <input
+                  value={preChatInput}
+                  onChange={(e) => setPreChatInput(e.target.value)}
+                  placeholder="Mesaj yaz..."
+                  className="flex-1 apple-input px-3 py-1.5 text-xs"
+                />
+                <button type="submit" className="rounded-full bg-[#0A84FF] text-white p-1.5">
+                  <Send className="w-3.5 h-3.5" />
+                </button>
+              </form>
+            </div>
+
+            <div className="grid grid-cols-3 gap-2">
               <button
-                onClick={rejectIncoming}
-                className="rounded-full bg-white/10 hover:bg-white/15 py-2.5 text-sm font-medium transition"
+                onClick={() => setConfirmBlockReq(incoming)}
+                className="rounded-full bg-[#FF453A]/20 hover:bg-[#FF453A]/30 text-[#FF6961] py-2.5 text-xs font-semibold transition"
+              >
+                Engelle
+              </button>
+              <button
+                onClick={() => {
+                  setPreChatLogs([]);
+                  rejectIncoming();
+                }}
+                className="rounded-full bg-white/10 hover:bg-white/15 py-2.5 text-xs font-medium transition"
               >
                 Reddet
               </button>
               <button
-                onClick={acceptIncoming}
-                className="rounded-full bg-[#30D158] hover:bg-[#28be4c] py-2.5 text-sm font-medium text-black transition"
+                onClick={() => {
+                  setPreChatLogs((prevPre) => {
+                    if (prevPre.length > 0) setChatLogs((c) => [...c, ...prevPre]);
+                    return [];
+                  });
+                  acceptIncoming();
+                }}
+                className="rounded-full bg-[#30D158] hover:bg-[#28be4c] py-2.5 text-xs font-semibold text-black transition"
               >
                 Kabul Et
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Engelleme Onay Diyaloğu */}
+      {confirmBlockReq && (
+        <div className="fixed inset-0 z-[60] bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="w-full max-w-xs rounded-[24px] bg-[#1C1C22] border border-white/10 p-5 shadow-2xl text-white text-center space-y-3">
+            <h4 className="text-sm font-semibold">Cihazı Engelle</h4>
+            <p className="text-xs text-white/70 leading-relaxed">
+              <b>{confirmBlockReq.requesterName}</b> ({formatAysId(confirmBlockReq.fromId)}) cihazını engellemek istediğinize emin misiniz?
+            </p>
+            <div className="grid grid-cols-2 gap-2 pt-1">
+              <button
+                onClick={() => setConfirmBlockReq(null)}
+                className="rounded-full bg-white/10 py-2 text-xs font-medium"
+              >
+                Vazgeç
+              </button>
+              <button
+                onClick={() => {
+                  const id = confirmBlockReq.fromId;
+                  if (!blockedIds.includes(id)) setBlockedIds((prev) => [id, ...prev]);
+                  sendSignal({
+                    type: 'connect-response',
+                    sessionId: confirmBlockReq.sessionId,
+                    targetId: id,
+                    accepted: false,
+                    reason: 'Bu cihaz tarafından engellendiniz.',
+                  });
+                  setConfirmBlockReq(null);
+                  setIncoming(null);
+                  setPreChatLogs([]);
+                  showToast(`${formatAysId(id)} engellendi.`);
+                }}
+                className="rounded-full bg-[#FF453A] text-white py-2 text-xs font-semibold"
+              >
+                Evet, Engelle
               </button>
             </div>
           </div>
