@@ -231,6 +231,7 @@ export type RemoteControlEvent =
   | { type: 'screens-list'; screens: ScreenInfo[]; activeIndex: number }
   | { type: 'switch-screen'; index: number }
   | { type: 'privacy-toggle'; enabled: boolean }
+  | { type: 'cursor-owner'; owner: 'remote' | 'host' }
   | { type: 'file-start'; transferId: string; name: string; size: number; mime: string; delivery?: 'chat' | 'direct' }
   | { type: 'file-chunk'; transferId: string; index: number; total: number; dataBase64: string }
   | { type: 'file-end'; transferId: string };

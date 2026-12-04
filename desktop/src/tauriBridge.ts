@@ -198,6 +198,22 @@ export function initTauriBridge(): void {
         unlisten?.();
       };
     },
+    onCursorOwner: (cb) => {
+      let unlisten: (() => void) | null = null;
+      let cancelled = false;
+      tauri.event
+        .listen<'remote' | 'host'>('ays:cursor-owner', (ev) => {
+          cb(ev.payload);
+        })
+        .then((fn) => {
+          if (cancelled) fn();
+          else unlisten = fn;
+        });
+      return () => {
+        cancelled = true;
+        unlisten?.();
+      };
+    },
     captureNativeStream: () => createNativeCaptureStream(tauri),
     captureFrameBytes: async (): Promise<Uint8Array | null> => {
       try {

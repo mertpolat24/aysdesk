@@ -79,6 +79,7 @@ declare global {
       onUpdateProgress: (cb: (p: { percent: number; downloadedMB: number; totalMB: number }) => void) => () => void;
       setViewerShortcutCapture: (enabled: boolean) => Promise<void>;
       onViewerShortcut: (cb: (name: 'alt-tab' | 'win' | 'win-d' | 'task-manager') => void) => () => void;
+      onCursorOwner?: (cb: (owner: 'remote' | 'host') => void) => () => void;
       captureNativeStream?: () => Promise<MediaStream>;
       captureFrameBytes?: () => Promise<Uint8Array | null>;
       injectInput: (evt: RemoteControlEvent) => void;
@@ -144,6 +145,8 @@ interface ChatItem {
 }
 
 const CHUNK_SIZE = 32 * 1024;
+// Birebir AnyDesk: kontrol host'tayken soluk imleç + üzerinde yuvarlak kullanılamaz ikonu
+const BLOCKED_CURSOR_CSS = `url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='32' height='32' viewBox='0 0 32 32'%3E%3Cpath d='M3 2L17 12.5L10.5 14L7.5 20.5L3 2Z' fill='%238E8E93' fill-opacity='0.48' stroke='%23FFFFFF' stroke-opacity='0.7' stroke-width='1.4' stroke-linejoin='round'/%3E%3Ccircle cx='21' cy='21' r='7.5' fill='%23FFFFFF' stroke='%23FF3B30' stroke-width='2.4'/%3E%3Cline x1='16' y1='16' x2='26' y2='26' stroke='%23FF3B30' stroke-width='2.4' stroke-linecap='round'/%3E%3C/svg%3E") 3 2, not-allowed`;
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -255,6 +258,7 @@ export default function App() {
   const [remoteStream, setRemoteStream] = useState<MediaStream | null>(null);
   const [remoteFrameUrl, setRemoteFrameUrl] = useState<string>('');
   const [remoteFrameDims, setRemoteFrameDims] = useState<{ w: number; h: number }>({ w: 1920, h: 1080 });
+  const [cursorOwner, setCursorOwner] = useState<'remote' | 'host'>('remote');
 
   const [remoteScreens, setRemoteScreens] = useState<ScreenInfo[]>([]);
   const [activeScreenIdx, setActiveScreenIdx] = useState(0);
@@ -272,6 +276,7 @@ export default function App() {
   const lastMouseMoveSentRef = useRef<number>(0);
   const pcRef = useRef<RTCPeerConnection | null>(null);
   const dcRef = useRef<RTCDataChannel | null>(null);
+  const framesDcRef = useRef<RTCDataChannel | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
   const localStreamRef = useRef<MediaStream | null>(null);
@@ -385,6 +390,13 @@ export default function App() {
   useEffect(() => {
     if (!window.aysDesktop?.onUpdateProgress) return;
     return window.aysDesktop.onUpdateProgress((p) => setUpdateProgress(p));
+  }, []);
+
+  useEffect(() => {
+    if (!window.aysDesktop?.onCursorOwner) return;
+    return window.aysDesktop.onCursorOwner((owner) => {
+      sendControl({ type: 'cursor-owner', owner });
+    });
   }, []);
 
   useEffect(() => {
@@ -631,6 +643,11 @@ export default function App() {
     window.aysDesktop?.setFullscreen?.(false).catch(() => {});
     setIsFullscreen(false);
     clipboardFileBatchesRef.current.clear();
+    if (framesDcRef.current) {
+      framesDcRef.current.onclose = null;
+      framesDcRef.current.close();
+      framesDcRef.current = null;
+    }
     if (dcRef.current) {
       dcRef.current.onclose = null;
       dcRef.current.close();
@@ -650,6 +667,7 @@ export default function App() {
       lastFrameObjUrlRef.current = '';
     }
     setRemoteFrameUrl('');
+    setCursorOwner('remote');
     localStreamRef.current?.getTracks().forEach((t) => t.stop());
     localStreamRef.current = null;
     if (videoRef.current) videoRef.current.srcObject = null;
@@ -869,6 +887,10 @@ export default function App() {
       }
       return;
     }
+    if (evt.type === 'cursor-owner') {
+      setCursorOwner(evt.owner);
+      return;
+    }
     if (evt.type === 'privacy-toggle') {
       // Gizlilik modu yalnızca gözetimsiz şifreyle bağlanan oturumlarda aktif edilebilir
       if (!sessionAuthByPasswordRef.current) return;
@@ -1000,23 +1022,30 @@ export default function App() {
         let frameSeq = 1;
         const pump = async () => {
           while (active && sessionIdRef.current === req.sessionId) {
-            const dcOpen = dcRef.current?.readyState === 'open';
+            const t0 = performance.now();
+            const fdc =
+              framesDcRef.current?.readyState === 'open'
+                ? framesDcRef.current
+                : dcRef.current?.readyState === 'open'
+                  ? dcRef.current
+                  : null;
             const wsOpen = wsRef.current?.readyState === WebSocket.OPEN;
-            if (dcOpen && dcRef.current && dcRef.current.bufferedAmount < 512 * 1024) {
+            if (fdc && fdc.bufferedAmount < 512 * 1024) {
               const frame = await window.aysDesktop?.captureFrameBytes?.();
               if (!active || sessionIdRef.current !== req.sessionId) break;
-              if (frame && frame.byteLength > 0 && dcRef.current?.readyState === 'open') {
+              if (frame && frame.byteLength > 0 && fdc.readyState === 'open') {
                 const packets = packFrameChunks(frameSeq++, frame);
                 for (const pkt of packets) {
-                  if (!active || dcRef.current?.readyState !== 'open') break;
+                  if (!active || fdc.readyState !== 'open') break;
                   try {
-                    dcRef.current.send(pkt);
+                    fdc.send(pkt);
                   } catch {
                     break;
                   }
                 }
               }
-              await new Promise((r) => setTimeout(r, 38));
+              const elapsed = performance.now() - t0;
+              await new Promise((r) => setTimeout(r, Math.max(4, 28 - elapsed)));
             } else if (relayModeRef.current && wsOpen && wsRef.current && wsRef.current.bufferedAmount < 1_000_000) {
               const frame = await window.aysDesktop?.captureFrameBytes?.();
               if (!active || sessionIdRef.current !== req.sessionId) break;
@@ -1028,9 +1057,10 @@ export default function App() {
                   dataBase64: uint8ToBase64(frame),
                 });
               }
-              await new Promise((r) => setTimeout(r, 65));
+              const elapsed = performance.now() - t0;
+              await new Promise((r) => setTimeout(r, Math.max(10, 45 - elapsed)));
             } else {
-              await new Promise((r) => setTimeout(r, 80));
+              await new Promise((r) => setTimeout(r, 50));
             }
           }
         };
@@ -1038,8 +1068,12 @@ export default function App() {
       }
 
       pc.ondatachannel = (ev) => {
-        dcRef.current = ev.channel;
         ev.channel.binaryType = 'arraybuffer';
+        if (ev.channel.label === 'aysdesk-frames') {
+          framesDcRef.current = ev.channel;
+          return;
+        }
+        dcRef.current = ev.channel;
         const onDcOpen = () => {
           relayModeRef.current = false;
           if (relayFallbackTimerRef.current) {
@@ -1258,16 +1292,19 @@ export default function App() {
           const dc = pc.createDataChannel('aysdesk-control');
           dc.binaryType = 'arraybuffer';
           dcRef.current = dc;
+          const handleFramePacket = async (data: ArrayBuffer | Blob) => {
+            const buf = data instanceof ArrayBuffer ? data : await data.arrayBuffer();
+            const assembled = frameAssemblerRef.current.push(buf);
+            if (assembled) {
+              const nextUrl = URL.createObjectURL(assembled);
+              if (lastFrameObjUrlRef.current) URL.revokeObjectURL(lastFrameObjUrlRef.current);
+              lastFrameObjUrlRef.current = nextUrl;
+              setRemoteFrameUrl(nextUrl);
+            }
+          };
           dc.onmessage = async (m) => {
             if (m.data instanceof ArrayBuffer || m.data instanceof Blob) {
-              const buf = m.data instanceof ArrayBuffer ? m.data : await m.data.arrayBuffer();
-              const assembled = frameAssemblerRef.current.push(buf);
-              if (assembled) {
-                const nextUrl = URL.createObjectURL(assembled);
-                if (lastFrameObjUrlRef.current) URL.revokeObjectURL(lastFrameObjUrlRef.current);
-                lastFrameObjUrlRef.current = nextUrl;
-                setRemoteFrameUrl(nextUrl);
-              }
+              await handleFramePacket(m.data);
               return;
             }
             if (typeof m.data !== 'string') return;
@@ -1275,6 +1312,15 @@ export default function App() {
               handleIncomingDataEvent(JSON.parse(m.data) as RemoteControlEvent);
             } catch {
               // ignore
+            }
+          };
+          // İkinci UDP-benzeri (sırasız, 0 yeniden iletim) görüntü kanalı — paket kaybında donma olmaz!
+          const fdc = pc.createDataChannel('aysdesk-frames', { ordered: false, maxRetransmits: 0 });
+          fdc.binaryType = 'arraybuffer';
+          framesDcRef.current = fdc;
+          fdc.onmessage = async (m) => {
+            if (m.data instanceof ArrayBuffer || m.data instanceof Blob) {
+              await handleFramePacket(m.data);
             }
           };
 
@@ -1667,8 +1713,9 @@ export default function App() {
               }}
               onContextMenu={(e) => e.preventDefault()}
               onMouseMove={(e) => {
+                if (cursorOwner === 'host') return;
                 const now = performance.now();
-                if (now - lastMouseMoveSentRef.current < 16) return;
+                if (now - lastMouseMoveSentRef.current < 8) return;
                 lastMouseMoveSentRef.current = now;
                 const r = e.currentTarget.getBoundingClientRect();
                 const pt = normalizeVideoPointer(e.clientX, e.clientY, r, remoteFrameDims.w, remoteFrameDims.h);
@@ -1676,6 +1723,7 @@ export default function App() {
               }}
               onMouseDown={(e) => {
                 e.currentTarget.focus();
+                if (cursorOwner === 'host') setCursorOwner('remote');
                 const r = e.currentTarget.getBoundingClientRect();
                 const pt = normalizeVideoPointer(e.clientX, e.clientY, r, remoteFrameDims.w, remoteFrameDims.h);
                 sendControl({
@@ -1718,7 +1766,8 @@ export default function App() {
                 e.preventDefault();
                 sendControl({ type: 'key-up', key: e.key, code: e.code });
               }}
-              className="w-full h-full object-contain cursor-default select-none focus:outline-none"
+              style={{ cursor: cursorOwner === 'host' ? BLOCKED_CURSOR_CSS : 'default' }}
+              className="w-full h-full object-contain select-none focus:outline-none"
             />
           ) : (
             <video

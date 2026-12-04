@@ -96,7 +96,7 @@ mod win {
     };
     use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
     use std::sync::OnceLock;
-    use tauri::{AppHandle, Emitter};
+    use tauri::{AppHandle, Emitter, Manager};
 
     const CF_UNICODETEXT: u32 = 13;
     const CF_HDROP: u32 = 15;
@@ -105,6 +105,68 @@ mod win {
     static LAST_CLIPBOARD_SEQ: AtomicU32 = AtomicU32::new(0);
     static MAIN_APP_HWND: AtomicIsize = AtomicIsize::new(0);
     static HOST_TOOLBAR_HWND: AtomicIsize = AtomicIsize::new(0);
+    static HOST_OWNS_CURSOR: AtomicBool = AtomicBool::new(false);
+    static MONITOR_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+    pub fn is_host_owning_cursor() -> bool {
+        HOST_OWNS_CURSOR.load(Ordering::Relaxed)
+    }
+
+    pub fn claim_remote_cursor(app: &AppHandle) {
+        if HOST_OWNS_CURSOR.swap(false, Ordering::Relaxed) {
+            if let Some(cur) = app.get_webview_window("remote-cursor") {
+                let _ = cur.eval("window.__setVisible && window.__setVisible(true);");
+            }
+            let _ = app.emit("ays:cursor-owner", "remote");
+        }
+    }
+
+    pub fn start_host_cursor_monitor(app: AppHandle) {
+        HOST_OWNS_CURSOR.store(false, Ordering::Relaxed);
+        if let Ok(mut st) = CURSOR_STATE.lock() {
+            let mut pt = POINT { x: 0, y: 0 };
+            if unsafe { GetCursorPos(&mut pt) } != 0 {
+                st.last_injected = Some((pt.x, pt.y));
+            }
+        }
+        if MONITOR_ACTIVE.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        std::thread::spawn(move || {
+            let mut prev = POINT { x: 0, y: 0 };
+            unsafe {
+                GetCursorPos(&mut prev);
+            }
+            while MONITOR_ACTIVE.load(Ordering::Relaxed) {
+                std::thread::sleep(Duration::from_millis(40));
+                let mut curr = POINT { x: 0, y: 0 };
+                if unsafe { GetCursorPos(&mut curr) } == 0 {
+                    continue;
+                }
+                let moved_from_prev = (curr.x - prev.x).abs() > 6 || (curr.y - prev.y).abs() > 6;
+                prev = curr;
+                if !moved_from_prev {
+                    continue;
+                }
+                let last_inj = CURSOR_STATE.lock().ok().and_then(|s| s.last_injected);
+                let is_local_move = match last_inj {
+                    Some((ix, iy)) => (curr.x - ix).abs() > 14 || (curr.y - iy).abs() > 14,
+                    None => true,
+                };
+                if is_local_move && !HOST_OWNS_CURSOR.swap(true, Ordering::Relaxed) {
+                    if let Some(cur) = app.get_webview_window("remote-cursor") {
+                        let _ = cur.eval("window.__setVisible && window.__setVisible(false);");
+                    }
+                    let _ = app.emit("ays:cursor-owner", "host");
+                }
+            }
+        });
+    }
+
+    pub fn stop_host_cursor_monitor() {
+        MONITOR_ACTIVE.store(false, Ordering::SeqCst);
+        HOST_OWNS_CURSOR.store(false, Ordering::Relaxed);
+    }
 
     pub fn set_main_app_hwnd(hwnd: isize) {
         MAIN_APP_HWND.store(hwnd, Ordering::Relaxed);
@@ -719,13 +781,24 @@ mod win {
             RemoteControlEvent::Shortcut { name } => send_shortcut(name),
             RemoteControlEvent::ClipboardSync { text } => write_clipboard_text(text),
             RemoteControlEvent::MouseMove { x, y } => {
-                let (dragging, menu_open) = CURSOR_STATE
+                // Kontrol host kullanıcısındayken bağlanan imleci hareket ettiremez (birebir AnyDesk)
+                if HOST_OWNS_CURSOR.load(Ordering::Relaxed) {
+                    return;
+                }
+                let (px, py) = to_physical(*x, *y, bounds);
+                let dragging = CURSOR_STATE
                     .lock()
-                    .map(|s| (s.dragging, s.context_menu_open))
-                    .unwrap_or((false, false));
-                if dragging || menu_open || is_popup_menu_open() {
-                    let (px, py) = to_physical(*x, *y, bounds);
+                    .map(|mut s| {
+                        s.last_injected = Some((px, py));
+                        s.dragging
+                    })
+                    .unwrap_or(false);
+                if dragging {
                     move_absolute_physical(px, py);
+                } else {
+                    unsafe {
+                        SetCursorPos(px, py);
+                    }
                 }
             }
             RemoteControlEvent::MouseDown { button, x, y } => {
@@ -733,9 +806,9 @@ mod win {
                 if is_blocked_aysdesk_point(px, py) {
                     return;
                 }
-                capture_local_cursor_if_idle();
                 if let Ok(mut st) = CURSOR_STATE.lock() {
                     st.dragging = true;
+                    st.last_injected = Some((px, py));
                 }
                 move_absolute_physical(px, py);
                 let flag = match button.as_str() {
@@ -751,10 +824,9 @@ mod win {
                 if is_blocked_aysdesk_point(px, py) && !was_dragging {
                     return;
                 }
-                let is_right = button == "right";
                 if let Ok(mut st) = CURSOR_STATE.lock() {
                     st.dragging = false;
-                    st.context_menu_open = is_right;
+                    st.last_injected = Some((px, py));
                 }
                 move_absolute_physical(px, py);
                 let flag = match button.as_str() {
@@ -763,23 +835,24 @@ mod win {
                     _ => MOUSEEVENTF_LEFTUP,
                 };
                 send_mouse_input(flag, 0, 0, 0);
-                // Sağ tık menüsü açıldıysa imleci menü üzerinde bırak ki öğeler ve alt menüler seçilebilsin;
-                // sol/orta tık bitince yerel imleci hemen eski yerine geri koy.
-                if !is_right {
-                    restore_cursor_immediately();
-                }
             }
             RemoteControlEvent::MouseWheel { delta_y, x, y, .. } => {
+                if HOST_OWNS_CURSOR.load(Ordering::Relaxed) {
+                    return;
+                }
                 let delta: u32 = (if *delta_y > 0.0 { -120i32 } else { 120i32 }) as u32;
                 if let (Some(nx), Some(ny)) = (x, y) {
                     let (px, py) = to_physical(*nx, *ny, bounds);
                     if is_blocked_aysdesk_point(px, py) {
                         return;
                     }
-                    capture_local_cursor_if_idle();
-                    move_absolute_physical(px, py);
+                    if let Ok(mut st) = CURSOR_STATE.lock() {
+                        st.last_injected = Some((px, py));
+                    }
+                    unsafe {
+                        SetCursorPos(px, py);
+                    }
                     send_mouse_input(MOUSEEVENTF_WHEEL, 0, 0, delta);
-                    restore_cursor_immediately();
                 } else {
                     send_mouse_input(MOUSEEVENTF_WHEEL, 0, 0, delta);
                 }
@@ -787,19 +860,6 @@ mod win {
             RemoteControlEvent::KeyDown { key, ctrl, alt, meta } => {
                 if is_main_app_foreground() {
                     return;
-                }
-                if key == "Escape" {
-                    let was_menu = CURSOR_STATE
-                        .lock()
-                        .map(|mut s| {
-                            let prev = s.context_menu_open;
-                            s.context_menu_open = false;
-                            prev
-                        })
-                        .unwrap_or(false);
-                    if was_menu {
-                        restore_cursor_immediately();
-                    }
                 }
                 if let Some(vk) = special_vk(key) {
                     let ext = if is_extended(vk) { KEYEVENTF_EXTENDEDKEY } else { 0 };

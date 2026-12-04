@@ -320,11 +320,15 @@ async fn start_remote_cursor(app: AppHandle, label: String) {
             std::thread::sleep(std::time::Duration::from_millis(250));
             let _ = win_clone.eval(&format!("window.__setLabel && window.__setLabel({});", label_json));
         });
+        #[cfg(windows)]
+        win_input::start_host_cursor_monitor(app.clone());
     }
 }
 
 #[tauri::command]
 fn stop_remote_cursor(app: AppHandle) {
+    #[cfg(windows)]
+    win_input::stop_host_cursor_monitor();
     win_input::reset_input_state();
     if let Some(old) = app.get_webview_window("remote-cursor") {
         let _ = old.destroy();
@@ -484,7 +488,7 @@ async fn install_update(
 #[tauri::command]
 async fn capture_frame() -> Response {
     let bounds = get_active_bounds();
-    let jpeg = tokio::task::spawn_blocking(move || capture::capture_monitor_jpeg(&bounds, 75))
+    let jpeg = tokio::task::spawn_blocking(move || capture::capture_monitor_jpeg(&bounds, 68))
         .await
         .ok()
         .flatten()
@@ -496,27 +500,27 @@ async fn capture_frame() -> Response {
 fn inject_input(app: AppHandle, evt: RemoteControlEvent) {
     let bounds = get_active_bounds();
 
-    if let Some(cur) = app.get_webview_window("remote-cursor") {
-        let sf = cur.scale_factor().unwrap_or(1.0);
-        let logical_w = (bounds.width as f64 / sf).max(1.0);
-        let logical_h = (bounds.height as f64 / sf).max(1.0);
-        match &evt {
-            RemoteControlEvent::MouseMove { x, y } => {
-                let px = (x.clamp(0.0, 1.0) * (logical_w - 1.0)).round() as i32 - 4;
-                let py = (y.clamp(0.0, 1.0) * (logical_h - 1.0)).round() as i32 - 2;
-                let _ = cur.eval(&format!("window.__moveCursor&&window.__moveCursor({},{},false)", px, py));
+    // Bağlanan kişi tıkladığında kontrol tekrar ona geçer (birebir AnyDesk)
+    if matches!(evt, RemoteControlEvent::MouseDown { .. }) {
+        #[cfg(windows)]
+        win_input::claim_remote_cursor(&app);
+    }
+
+    if !win_input::is_host_owning_cursor() {
+        if let Some(cur) = app.get_webview_window("remote-cursor") {
+            let sf = cur.scale_factor().unwrap_or(1.0);
+            let logical_w = (bounds.width as f64 / sf).max(1.0);
+            let logical_h = (bounds.height as f64 / sf).max(1.0);
+            match &evt {
+                RemoteControlEvent::MouseMove { x, y }
+                | RemoteControlEvent::MouseDown { x, y, .. }
+                | RemoteControlEvent::MouseUp { x, y, .. } => {
+                    let px = (x.clamp(0.0, 1.0) * (logical_w - 1.0)).round() as i32;
+                    let py = (y.clamp(0.0, 1.0) * (logical_h - 1.0)).round() as i32;
+                    let _ = cur.eval(&format!("window.__moveCursor&&window.__moveCursor({},{})", px, py));
+                }
+                _ => {}
             }
-            RemoteControlEvent::MouseDown { x, y, .. } => {
-                let px = (x.clamp(0.0, 1.0) * (logical_w - 1.0)).round() as i32 - 4;
-                let py = (y.clamp(0.0, 1.0) * (logical_h - 1.0)).round() as i32 - 2;
-                let _ = cur.eval(&format!("window.__moveCursor&&window.__moveCursor({},{},true)", px, py));
-            }
-            RemoteControlEvent::MouseUp { x, y, .. } => {
-                let px = (x.clamp(0.0, 1.0) * (logical_w - 1.0)).round() as i32 - 4;
-                let py = (y.clamp(0.0, 1.0) * (logical_h - 1.0)).round() as i32 - 2;
-                let _ = cur.eval(&format!("window.__moveCursor&&window.__moveCursor({},{},false)", px, py));
-            }
-            _ => {}
         }
     }
 

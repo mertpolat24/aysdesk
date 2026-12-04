@@ -77,10 +77,10 @@ export default function App() {
 
       {/* Apple Cam Efektli Sabit Üst Çubuk (Mobil + Masaüstü) */}
       <header className="sticky top-0 z-40 apple-glass border-b border-black/[0.06] dark:border-white/[0.08]">
-        <div className="max-w-6xl mx-auto px-3.5 sm:px-5 py-2.5 sm:py-0 sm:h-16 flex flex-wrap items-center justify-between gap-2.5 sm:gap-4">
+        <div className="max-w-6xl mx-auto px-3.5 sm:px-5 py-2.5 sm:py-0 sm:h-16 flex flex-wrap sm:grid sm:grid-cols-[1fr_auto_1fr] items-center justify-between gap-2.5 sm:gap-4">
           <button
             onClick={() => setTab('connect')}
-            className="flex items-center gap-2.5 text-left group"
+            className="flex items-center gap-2.5 text-left group sm:justify-self-start"
           >
             <div className="h-8 w-8 sm:h-9 sm:w-9 rounded-xl bg-white dark:bg-white/[0.08] border border-black/10 dark:border-white/15 flex items-center justify-center p-1.5 shadow-sm group-hover:scale-105 transition">
               <img
@@ -100,7 +100,7 @@ export default function App() {
           </button>
 
           {/* Sağ Üst: AysDesk İndir (Mavi) + Tema Değiştirici */}
-          <div className="sm:order-3 flex items-center gap-2">
+          <div className="sm:order-3 sm:justify-self-end flex items-center gap-2">
             <a
               href="/api/download/standard"
               className="inline-flex items-center gap-1.5 rounded-full bg-[#0A84FF] hover:bg-[#1E8FFF] text-white px-3.5 py-1.5 text-xs font-medium shadow-sm transition active:scale-95"
@@ -127,8 +127,8 @@ export default function App() {
             </button>
           </div>
 
-          {/* Segmented Pill Navigasyon (Mobilde tam genişlikte rahat dokunulabilir) */}
-          <nav className="sm:order-2 w-full sm:w-auto grid grid-cols-3 sm:flex items-center gap-1 rounded-full bg-black/[0.05] dark:bg-white/[0.06] border border-black/[0.04] dark:border-white/[0.07] p-1">
+          {/* Segmented Pill Navigasyon (Mobilde tam genişlikte, masaüstünde tam ortada) */}
+          <nav className="sm:order-2 sm:justify-self-center w-full sm:w-auto grid grid-cols-3 sm:flex items-center gap-1 rounded-full bg-black/[0.05] dark:bg-white/[0.06] border border-black/[0.04] dark:border-white/[0.07] p-1">
             {navItems.map((item) => {
               const active = tab === item.key;
               return (

@@ -108,6 +108,7 @@ interface ChatItem {
 
 const DEVICES_KEY = 'aysdesk_web_saved_devices';
 const FOLDERS_KEY = 'aysdesk_web_folders';
+const BLOCKED_CURSOR_CSS = `url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='32' height='32' viewBox='0 0 32 32'%3E%3Cpath d='M3 2L17 12.5L10.5 14L7.5 20.5L3 2Z' fill='%238E8E93' fill-opacity='0.48' stroke='%23FFFFFF' stroke-opacity='0.7' stroke-width='1.4' stroke-linejoin='round'/%3E%3Ccircle cx='21' cy='21' r='7.5' fill='%23FFFFFF' stroke='%23FF3B30' stroke-width='2.4'/%3E%3Cline x1='16' y1='16' x2='26' y2='26' stroke='%23FF3B30' stroke-width='2.4' stroke-linecap='round'/%3E%3C/svg%3E") 3 2, not-allowed`;
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -131,6 +132,7 @@ export const WebViewerTab: React.FC<Props> = ({ initialTargetId = '', serverUrl 
   const [activePeerId, setActivePeerId] = useState('');
   const [remoteStream, setRemoteStream] = useState<MediaStream | null>(null);
   const [remoteFrameUrl, setRemoteFrameUrl] = useState<string>('');
+  const [cursorOwner, setCursorOwner] = useState<'remote' | 'host'>('remote');
   const lastFrameObjUrlRef = useRef<string>('');
   const frameAssemblerRef = useRef<BinaryFrameAssembler>(new BinaryFrameAssembler());
   const [incoming, setIncoming] = useState<IncomingReq | null>(null);
@@ -214,6 +216,7 @@ export const WebViewerTab: React.FC<Props> = ({ initialTargetId = '', serverUrl 
   const avatarRef = useRef<string>(avatarDataUrl);
   const pcRef = useRef<RTCPeerConnection | null>(null);
   const dcRef = useRef<RTCDataChannel | null>(null);
+  const framesDcRef = useRef<RTCDataChannel | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
   const mobileKeyInputRef = useRef<HTMLInputElement | null>(null);
@@ -454,6 +457,11 @@ export const WebViewerTab: React.FC<Props> = ({ initialTargetId = '', serverUrl 
     if (document.fullscreenElement) {
       document.exitFullscreen().catch(() => {});
     }
+    if (framesDcRef.current) {
+      framesDcRef.current.onclose = null;
+      framesDcRef.current.close();
+      framesDcRef.current = null;
+    }
     if (dcRef.current) {
       dcRef.current.onclose = null;
       dcRef.current.close();
@@ -480,6 +488,7 @@ export const WebViewerTab: React.FC<Props> = ({ initialTargetId = '', serverUrl 
       lastFrameObjUrlRef.current = '';
     }
     setRemoteFrameUrl('');
+    setCursorOwner('remote');
     setRemoteStream(null);
     setRemoteScreens([]);
     setActiveScreenIdx(0);
@@ -581,6 +590,10 @@ export const WebViewerTab: React.FC<Props> = ({ initialTargetId = '', serverUrl 
       if (typeof ev.data !== 'string') return;
       try {
         const evt = JSON.parse(ev.data) as RemoteControlEvent;
+        if (evt.type === 'cursor-owner') {
+          setCursorOwner(evt.owner);
+          return;
+        }
         if (evt.type === 'chat') {
           setChatLogs((prev) => [
             ...prev,
@@ -851,6 +864,21 @@ export const WebViewerTab: React.FC<Props> = ({ initialTargetId = '', serverUrl 
           pc.addTransceiver('audio', { direction: 'recvonly' });
           const dc = pc.createDataChannel('aysdesk-control', { ordered: true });
           wireDataChannel(dc);
+          const fdc = pc.createDataChannel('aysdesk-frames', { ordered: false, maxRetransmits: 0 });
+          fdc.binaryType = 'arraybuffer';
+          framesDcRef.current = fdc;
+          fdc.onmessage = async (ev) => {
+            if (ev.data instanceof ArrayBuffer || ev.data instanceof Blob) {
+              const buf = ev.data instanceof ArrayBuffer ? ev.data : await ev.data.arrayBuffer();
+              const assembled = frameAssemblerRef.current.push(buf);
+              if (assembled) {
+                const nextUrl = URL.createObjectURL(assembled);
+                if (lastFrameObjUrlRef.current) URL.revokeObjectURL(lastFrameObjUrlRef.current);
+                lastFrameObjUrlRef.current = nextUrl;
+                setRemoteFrameUrl(nextUrl);
+              }
+            }
+          };
 
           const offer = await pc.createOffer();
           await pc.setLocalDescription(offer);
@@ -907,7 +935,9 @@ export const WebViewerTab: React.FC<Props> = ({ initialTargetId = '', serverUrl 
         } else if (msg.type === 'relay-control') {
           if (msg.sessionId === sessionIdRef.current && msg.event) {
             const evt = msg.event;
-            if (evt.type === 'screens-list') {
+            if (evt.type === 'cursor-owner') {
+              setCursorOwner(evt.owner);
+            } else if (evt.type === 'screens-list') {
               setRemoteScreens(evt.screens);
               setActiveScreenIdx(evt.activeIndex);
             } else if (evt.type === 'chat') {
@@ -1668,20 +1698,23 @@ export const WebViewerTab: React.FC<Props> = ({ initialTargetId = '', serverUrl 
               touchAction: 'none',
               transform: `translate3d(${pan.x}px, ${pan.y}px, 0) scale(${zoom})`,
               transformOrigin: 'center center',
+              cursor: cursorOwner === 'host' ? BLOCKED_CURSOR_CSS : 'default',
             }}
             onContextMenu={(e) => e.preventDefault()}
             onTouchStart={handleTouchStart}
             onTouchMove={handleTouchMove}
             onTouchEnd={handleTouchEnd}
             onMouseMove={(e) => {
+              if (cursorOwner === 'host') return;
               const now = performance.now();
-              if (now - lastMouseMoveSentRef.current < 16) return;
+              if (now - lastMouseMoveSentRef.current < 8) return;
               lastMouseMoveSentRef.current = now;
               const { x, y } = getNormalizedCoords(e);
               sendControl({ type: 'mouse-move', x, y });
             }}
             onMouseDown={(e) => {
               e.currentTarget.focus();
+              if (cursorOwner === 'host') setCursorOwner('remote');
               const { x, y } = getNormalizedCoords(e);
               sendControl({ type: 'mouse-down', button: buttonName(e.button), x, y });
             }}
@@ -1711,7 +1744,7 @@ export const WebViewerTab: React.FC<Props> = ({ initialTargetId = '', serverUrl 
               e.preventDefault();
               sendControl({ type: 'key-up', key: e.key, code: e.code });
             }}
-            className={`w-full object-contain cursor-none focus:outline-none transition-transform duration-75 ${
+            className={`w-full object-contain focus:outline-none transition-transform duration-75 ${
               isFullscreen ? 'h-full max-h-full' : 'max-h-[75vh]'
             }`}
           />
