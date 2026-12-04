@@ -76,6 +76,7 @@ function formatBytes(bytes: number): string {
 
 export const WebViewerTab: React.FC<Props> = ({ initialTargetId = '', serverUrl }) => {
   const [wsConnected, setWsConnected] = useState(false);
+  const [pingMs, setPingMs] = useState<number | null>(null);
   const [myId, setMyId] = useState('');
   const [copied, setCopied] = useState(false);
 
@@ -131,6 +132,7 @@ export const WebViewerTab: React.FC<Props> = ({ initialTargetId = '', serverUrl 
   const [disconnectAlert, setDisconnectAlert] = useState('');
 
   const wsRef = useRef<WebSocket | null>(null);
+  const pingSentAtRef = useRef<number | null>(null);
   const pcRef = useRef<RTCPeerConnection | null>(null);
   const dcRef = useRef<RTCDataChannel | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -525,13 +527,20 @@ export const WebViewerTab: React.FC<Props> = ({ initialTargetId = '', serverUrl 
           platform: 'web',
         });
         if (heartbeatTimer) window.clearInterval(heartbeatTimer);
+        pingSentAtRef.current = performance.now();
+        sendSignal({ type: 'ping' });
         heartbeatTimer = window.setInterval(() => {
-          sendSignal({ type: 'ping' });
-        }, 20_000);
+          if (wsRef.current?.readyState === WebSocket.OPEN && pingSentAtRef.current === null) {
+            pingSentAtRef.current = performance.now();
+            sendSignal({ type: 'ping' });
+          }
+        }, 5_000);
       };
 
       ws.onclose = () => {
         setWsConnected(false);
+        setPingMs(null);
+        pingSentAtRef.current = null;
         if (heartbeatTimer) {
           window.clearInterval(heartbeatTimer);
           heartbeatTimer = null;
@@ -544,7 +553,18 @@ export const WebViewerTab: React.FC<Props> = ({ initialTargetId = '', serverUrl 
 
       ws.onmessage = async (event) => {
         const msg = JSON.parse(event.data) as SignalMessage;
-        if (msg.type === 'pong' || msg.type === 'ping') return;
+        if (msg.type === 'ping') {
+          sendSignal({ type: 'pong' });
+          return;
+        }
+        if (msg.type === 'pong') {
+          if (pingSentAtRef.current !== null) {
+            const rtt = Math.max(1, Math.round(performance.now() - pingSentAtRef.current));
+            setPingMs(rtt);
+            pingSentAtRef.current = null;
+          }
+          return;
+        }
 
         if (msg.type === 'registered') {
           setMyId(msg.id);
@@ -1461,10 +1481,50 @@ export const WebViewerTab: React.FC<Props> = ({ initialTargetId = '', serverUrl 
               <span className="text-xs font-semibold uppercase tracking-wider text-[#8E8E93]">
                 Bu Oturumun Adresi
               </span>
-              <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[#30D158]">
-                <Wifi className="w-3.5 h-3.5" />
-                {wsConnected ? 'Hazır' : 'Bağlanıyor'}
-              </span>
+              <div
+                className="relative group inline-flex items-center cursor-default"
+                onMouseEnter={() => {
+                  if (wsConnected) {
+                    pingSentAtRef.current = performance.now();
+                    sendSignal({ type: 'ping' });
+                  }
+                }}
+              >
+                <span
+                  className={`inline-flex items-center gap-1.5 text-xs font-medium ${
+                    !wsConnected
+                      ? 'text-[#8E8E93]'
+                      : pingMs !== null && pingMs > 150
+                        ? 'text-[#FF453A]'
+                        : pingMs !== null && pingMs > 60
+                          ? 'text-[#FF9F0A]'
+                          : 'text-[#30D158]'
+                  }`}
+                >
+                  <Wifi className="w-3.5 h-3.5" />
+                  {wsConnected ? 'Hazır' : 'Bağlanıyor'}
+                </span>
+                <div className="pointer-events-none opacity-0 group-hover:opacity-100 transition-opacity duration-150 absolute right-0 top-full mt-2 z-30 whitespace-nowrap rounded-xl bg-[#1D1D1F] dark:bg-[#2C2C2E] text-white px-2.5 py-1.5 text-[11px] font-medium shadow-lg flex items-center gap-1.5 border border-white/10">
+                  <span
+                    className={`h-1.5 w-1.5 rounded-full ${
+                      !wsConnected
+                        ? 'bg-[#8E8E93]'
+                        : pingMs !== null && pingMs > 150
+                          ? 'bg-[#FF453A]'
+                          : pingMs !== null && pingMs > 60
+                            ? 'bg-[#FF9F0A]'
+                            : 'bg-[#30D158]'
+                    }`}
+                  />
+                  <span className="tabular-nums">
+                    {!wsConnected
+                      ? 'Bağlantı yok'
+                      : pingMs !== null
+                        ? `Ping: ${pingMs} ms`
+                        : 'Ping ölçülüyor...'}
+                  </span>
+                </div>
+              </div>
             </div>
 
             <div className="mt-4 sm:mt-5 flex items-center justify-between gap-3">

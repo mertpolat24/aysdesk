@@ -112,6 +112,7 @@ export default function App() {
   const [branding, setBranding] = useState<BrandingConfig>(DEFAULT_BRANDING);
   const [hostname, setHostname] = useState('AysDesk PC');
   const [wsConnected, setWsConnected] = useState(false);
+  const [pingMs, setPingMs] = useState<number | null>(null);
   const [myId, setMyId] = useState('');
   const [copied, setCopied] = useState(false);
 
@@ -161,6 +162,7 @@ export default function App() {
   const [chatLogs, setChatLogs] = useState<ChatItem[]>([]);
 
   const wsRef = useRef<WebSocket | null>(null);
+  const pingSentAtRef = useRef<number | null>(null);
   const pcRef = useRef<RTCPeerConnection | null>(null);
   const dcRef = useRef<RTCDataChannel | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -294,6 +296,13 @@ export default function App() {
   const sendSignal = (msg: SignalMessage) => {
     if (wsRef.current?.readyState === WebSocket.OPEN) {
       wsRef.current.send(JSON.stringify(msg));
+    }
+  };
+
+  const measurePing = () => {
+    if (wsRef.current?.readyState === WebSocket.OPEN && pingSentAtRef.current === null) {
+      pingSentAtRef.current = performance.now();
+      sendSignal({ type: 'ping' });
     }
   };
 
@@ -615,13 +624,16 @@ export default function App() {
           unattendedPasswordHash: passHash,
         });
         if (heartbeatTimer) window.clearInterval(heartbeatTimer);
+        measurePing();
         heartbeatTimer = window.setInterval(() => {
-          sendSignal({ type: 'ping' });
-        }, 20_000);
+          measurePing();
+        }, 5_000);
       };
 
       ws.onclose = () => {
         setWsConnected(false);
+        setPingMs(null);
+        pingSentAtRef.current = null;
         if (heartbeatTimer) {
           window.clearInterval(heartbeatTimer);
           heartbeatTimer = null;
@@ -634,7 +646,18 @@ export default function App() {
 
       ws.onmessage = async (event) => {
         const msg = JSON.parse(event.data) as SignalMessage;
-        if (msg.type === 'ping' || msg.type === 'pong') return;
+        if (msg.type === 'ping') {
+          sendSignal({ type: 'pong' });
+          return;
+        }
+        if (msg.type === 'pong') {
+          if (pingSentAtRef.current !== null) {
+            const rtt = Math.max(1, Math.round(performance.now() - pingSentAtRef.current));
+            setPingMs(rtt);
+            pingSentAtRef.current = null;
+          }
+          return;
+        }
         if (msg.type === 'registered') {
           setMyId(msg.id);
           localStorage.setItem('aysdesk_desktop_id', msg.id);
@@ -1165,7 +1188,47 @@ export default function App() {
                 <span className="text-xs font-semibold uppercase tracking-wider text-[#86868B]">
                   Bu Cihazın Adresi
                 </span>
-                <Wifi className={`w-4 h-4 ${wsConnected ? 'text-[#34C759]' : 'text-[#86868B]'}`} />
+                <div
+                  className="relative group inline-flex items-center cursor-default"
+                  onMouseEnter={() => {
+                    if (wsConnected) {
+                      pingSentAtRef.current = performance.now();
+                      sendSignal({ type: 'ping' });
+                    }
+                  }}
+                >
+                  <Wifi
+                    className={`w-4 h-4 transition-colors ${
+                      !wsConnected
+                        ? 'text-[#86868B]'
+                        : pingMs !== null && pingMs > 150
+                          ? 'text-[#FF3B30]'
+                          : pingMs !== null && pingMs > 60
+                            ? 'text-[#FF9500]'
+                            : 'text-[#34C759]'
+                    }`}
+                  />
+                  <div className="pointer-events-none opacity-0 group-hover:opacity-100 transition-opacity duration-150 absolute right-0 top-full mt-2 z-30 whitespace-nowrap rounded-xl bg-[#1D1D1F] text-white px-2.5 py-1.5 text-[11px] font-medium shadow-lg flex items-center gap-1.5">
+                    <span
+                      className={`h-1.5 w-1.5 rounded-full ${
+                        !wsConnected
+                          ? 'bg-[#86868B]'
+                          : pingMs !== null && pingMs > 150
+                            ? 'bg-[#FF3B30]'
+                            : pingMs !== null && pingMs > 60
+                              ? 'bg-[#FF9500]'
+                              : 'bg-[#34C759]'
+                      }`}
+                    />
+                    <span className="tabular-nums">
+                      {!wsConnected
+                        ? 'Bağlantı yok'
+                        : pingMs !== null
+                          ? `Ping: ${pingMs} ms`
+                          : 'Ping ölçülüyor...'}
+                    </span>
+                  </div>
+                </div>
               </div>
 
               <div className="mt-5 flex items-center justify-between gap-3">
@@ -1219,9 +1282,9 @@ export default function App() {
               </div>
             ) : (
               <div className="mt-6 pt-4 border-t border-black/5 flex items-center justify-between text-[11px] text-[#86868B]">
-                <span className="inline-flex items-center gap-1.5 font-mono truncate">
+                <span className="inline-flex items-center gap-1.5 truncate">
                   <ShieldCheck className="w-3.5 h-3.5 text-[#0071E3] shrink-0" />
-                  {branding.serverUrl}
+                  Uçtan uca şifreli bağlantı
                 </span>
                 {branding.lockServerConfig && <Lock className="w-3.5 h-3.5 shrink-0" />}
               </div>

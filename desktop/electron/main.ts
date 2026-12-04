@@ -13,6 +13,7 @@ import {
   screen,
 } from 'electron';
 import type { RemoteControlEvent, ScreenInfo } from '@aysdesk/shared';
+import { EMBEDDED_CONFIG_MAGIC } from '@aysdesk/shared';
 import { loadEffectiveBranding, saveUserServerSettings } from './config';
 import {
   excludeWindowFromCapture,
@@ -272,7 +273,9 @@ app.whenReady().then(() => {
       };
       const latest = (rel.tag_name || '').replace(/^v/i, '');
       const current = app.getVersion();
-      const exeAsset = rel.assets?.find((a) => a.name.toLowerCase() === 'aysdesk.exe');
+      const exeAsset =
+        rel.assets?.find((a) => a.name.toLowerCase() === 'aysdesk.exe') ||
+        rel.assets?.find((a) => a.name.toLowerCase() === 'aysdesk-template.exe');
       if (latest && latest !== current && exeAsset) {
         return { hasUpdate: true, latestVersion: latest, downloadUrl: exeAsset.browser_download_url };
       }
@@ -289,14 +292,82 @@ app.whenReady().then(() => {
     try {
       const res = await fetch(downloadUrl, { headers: { 'User-Agent': 'AysDesk-Updater' } });
       if (!res.ok) return { ok: false, reason: 'Güncelleme dosyası indirilemedi.' };
-      const buf = Buffer.from(await res.arrayBuffer());
+      let buf = Buffer.from(await res.arrayBuffer());
+
+      // Mevcut .exe içindeki gömülü yapılandırmayı (trailer) yeni .exe'de yoksa koru
+      const hasNewTrailer =
+        buf.length >= 20 && buf.subarray(buf.length - 16).toString('ascii') === EMBEDDED_CONFIG_MAGIC;
+      if (!hasNewTrailer) {
+        try {
+          const stat = fs.statSync(targetExe);
+          if (stat.size >= 32) {
+            const fd = fs.openSync(targetExe, 'r');
+            try {
+              const tail = Buffer.alloc(20);
+              fs.readSync(fd, tail, 0, 20, stat.size - 20);
+              if (tail.subarray(4, 20).toString('ascii') === EMBEDDED_CONFIG_MAGIC) {
+                const jsonLen = tail.readUInt32LE(0);
+                if (jsonLen > 0 && jsonLen <= 5 * 1024 * 1024 && jsonLen + 20 <= stat.size) {
+                  const trailer = Buffer.alloc(jsonLen + 20);
+                  fs.readSync(fd, trailer, 0, trailer.length, stat.size - trailer.length);
+                  buf = Buffer.concat([buf, trailer]);
+                }
+              }
+            } finally {
+              fs.closeSync(fd);
+            }
+          }
+        } catch {
+          // ignore trailer preservation error
+        }
+      }
+
       const newExe = `${targetExe}.new`;
       fs.writeFileSync(newExe, buf);
 
-      const batPath = path.join(os.tmpdir(), `aysdesk-update-${Date.now()}.bat`);
-      const bat = `@echo off\r\nping 127.0.0.1 -n 3 > nul\r\nmove /Y "${newExe}" "${targetExe}" > nul\r\nstart "" "${targetExe}"\r\ndel "%~f0"\r\n`;
-      fs.writeFileSync(batPath, bat, 'utf-8');
-      spawn('cmd.exe', ['/c', batPath], { detached: true, stdio: 'ignore' }).unref();
+      const escapeVbs = (s: string) => s.replace(/"/g, '""');
+      const vbsPath = path.join(os.tmpdir(), `aysdesk-update-${Date.now()}.vbs`);
+      const vbs = [
+        'Option Explicit',
+        'Dim fso, shell, targetExe, newExe, i, replaced',
+        'Set fso = CreateObject("Scripting.FileSystemObject")',
+        'Set shell = CreateObject("WScript.Shell")',
+        `targetExe = "${escapeVbs(targetExe)}"`,
+        `newExe = "${escapeVbs(newExe)}"`,
+        'replaced = False',
+        'For i = 1 To 30',
+        '  WScript.Sleep 400',
+        '  On Error Resume Next',
+        '  Err.Clear',
+        '  If fso.FileExists(targetExe) Then fso.DeleteFile targetExe, True',
+        '  If Err.Number = 0 Then',
+        '    fso.MoveFile newExe, targetExe',
+        '    If Err.Number = 0 Then',
+        '      replaced = True',
+        '      Exit For',
+        '    End If',
+        '  End If',
+        '  On Error GoTo 0',
+        'Next',
+        'On Error Resume Next',
+        'If replaced Then',
+        '  shell.Run """" & targetExe & """", 1, False',
+        'ElseIf fso.FileExists(targetExe) Then',
+        '  If fso.FileExists(newExe) Then fso.DeleteFile newExe, True',
+        '  shell.Run """" & targetExe & """", 1, False',
+        'End If',
+        'fso.DeleteFile WScript.ScriptFullName, True',
+      ].join('\r\n');
+
+      // UTF-16 LE BOM: wscript.exe Türkçe karakterli yolları sorunsuz okur ve hiç konsol açmaz
+      const vbsBuf = Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(vbs, 'utf16le')]);
+      fs.writeFileSync(vbsPath, vbsBuf);
+
+      spawn('wscript.exe', ['//B', '//Nologo', vbsPath], {
+        detached: true,
+        stdio: 'ignore',
+        windowsHide: true,
+      }).unref();
       app.quit();
       return { ok: true };
     } catch (err) {
