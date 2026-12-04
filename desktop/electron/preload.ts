@@ -34,5 +34,25 @@ contextBridge.exposeInMainWorld('aysDesktop', {
     ipcRenderer.invoke('ays:check-update'),
   installUpdate: (downloadUrl: string): Promise<{ ok: boolean; reason?: string }> =>
     ipcRenderer.invoke('ays:install-update', downloadUrl),
+  onUpdateProgress: (
+    cb: (progress: { percent: number; downloadedMB: number; totalMB: number }) => void,
+  ): (() => void) => {
+    const handler = (
+      _e: Electron.IpcRendererEvent,
+      progress: { percent: number; downloadedMB: number; totalMB: number },
+    ) => cb(progress);
+    ipcRenderer.on('ays:update-progress', handler);
+    return () => ipcRenderer.removeListener('ays:update-progress', handler);
+  },
+  setViewerShortcutCapture: (enabled: boolean): Promise<void> =>
+    ipcRenderer.invoke('ays:viewer-shortcut-capture', enabled),
+  onViewerShortcut: (cb: (name: 'alt-tab' | 'win' | 'win-d' | 'task-manager') => void): (() => void) => {
+    const handler = (
+      _e: Electron.IpcRendererEvent,
+      name: 'alt-tab' | 'win' | 'win-d' | 'task-manager',
+    ) => cb(name);
+    ipcRenderer.on('ays:viewer-shortcut', handler);
+    return () => ipcRenderer.removeListener('ays:viewer-shortcut', handler);
+  },
   injectInput: (evt: RemoteControlEvent): void => ipcRenderer.send('ays:inject-input', evt),
 });

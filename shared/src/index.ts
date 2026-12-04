@@ -175,6 +175,8 @@ export type RemoteControlEvent =
   | { type: 'mouse-wheel'; deltaX: number; deltaY: number; x?: number; y?: number }
   | { type: 'key-down'; key: string; code: string; ctrl?: boolean; alt?: boolean; shift?: boolean; meta?: boolean }
   | { type: 'key-up'; key: string; code: string }
+  | { type: 'release-modifiers' }
+  | { type: 'shortcut'; name: 'alt-tab' | 'win' | 'win-d' | 'task-manager' }
   | { type: 'clipboard-sync'; text: string }
   | { type: 'chat'; sender: string; text: string; timestamp: string }
   | { type: 'screens-list'; screens: ScreenInfo[]; activeIndex: number }

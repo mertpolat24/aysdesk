@@ -10,6 +10,10 @@ import { DEFAULT_BRANDING, EMBEDDED_CONFIG_MAGIC } from '@aysdesk/shared';
 const TEMPLATES_DIR = path.resolve(process.cwd(), 'templates');
 const TEMPLATE_EXE_PATH = path.join(TEMPLATES_DIR, 'AysDesk-template.exe');
 
+export function getMasterTemplateExePath(): string {
+  return TEMPLATE_EXE_PATH;
+}
+
 export function hasMasterTemplateExe(): boolean {
   return fs.existsSync(TEMPLATE_EXE_PATH);
 }

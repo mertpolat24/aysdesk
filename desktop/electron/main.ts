@@ -30,6 +30,7 @@ let hostToolbarWindow: BrowserWindow | null = null;
 let activeScreenIndex = 0;
 let currentCursorLabel = 'Uzak Kullanıcı';
 let powerBlockerId: number | null = null;
+let viewerShortcutCaptureEnabled = false;
 
 function getDisplayBounds(index: number): DisplayBounds {
   const displays = screen.getAllDisplays();
@@ -97,26 +98,38 @@ function openRemoteCursorOverlay(label: string, displayIndex = activeScreenIndex
     focusable: false,
     hasShadow: false,
     resizable: false,
-    webPreferences: { contextIsolation: true },
+    webPreferences: { nodeIntegration: true, contextIsolation: false },
   });
   cursorWindow.setAlwaysOnTop(true, 'screen-saver');
+  cursorWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
   cursorWindow.setIgnoreMouseEvents(true);
 
   const html = `<!doctype html><html><body style="margin:0;overflow:hidden;background:transparent;pointer-events:none;user-select:none">
-    <div id="cur" style="position:fixed;left:-200px;top:-200px;display:flex;align-items:flex-start;gap:4px;will-change:transform;transition:transform 22ms linear">
+    <div id="cur" style="position:fixed;left:0;top:0;transform:translate3d(-200px,-200px,0);display:flex;align-items:flex-start;gap:4px;will-change:transform">
       <svg width="24" height="24" viewBox="0 0 24 24" fill="none" style="filter:drop-shadow(0 2px 5px rgba(0,0,0,.45))">
         <path d="M4 2.5L20.5 11.5L13 13.8L9.8 21L4 2.5Z" fill="#0A84FF" stroke="#FFFFFF" stroke-width="1.8" stroke-linejoin="round"/>
       </svg>
       <div style="margin-top:14px;margin-left:-4px;background:rgba(10,132,255,0.92);color:#fff;font-family:-apple-system,Segoe UI,sans-serif;font-size:10.5px;font-weight:500;letter-spacing:.01em;padding:2px 8px;border-radius:999px;white-space:nowrap;box-shadow:0 2px 8px rgba(0,0,0,.3);border:1px solid rgba(255,255,255,.35)">${safeLabel}</div>
     </div>
     <script>
-      window.__moveCursor = (x, y, clicking) => {
-        const el = document.getElementById('cur');
-        if (!el) return;
-        el.style.left = '0px';
-        el.style.top = '0px';
+      const { ipcRenderer } = require('electron');
+      const el = document.getElementById('cur');
+      let pending = null;
+      let rafScheduled = false;
+      function flush() {
+        rafScheduled = false;
+        if (!pending || !el) return;
+        const [x, y, clicking] = pending;
+        pending = null;
         el.style.transform = 'translate3d(' + x + 'px,' + y + 'px,0) scale(' + (clicking ? 0.88 : 1) + ')';
-      };
+      }
+      ipcRenderer.on('cursor-pos', (_e, x, y, clicking) => {
+        pending = [x, y, clicking];
+        if (!rafScheduled) {
+          rafScheduled = true;
+          requestAnimationFrame(flush);
+        }
+      });
     </script>
   </body></html>`;
 
@@ -129,7 +142,7 @@ function moveRemoteCursor(normX: number, normY: number, clicking = false) {
   // SVG ok ucu (4, 2.5) piksel içeride olduğu için hotspot'u tam uca hizala
   const px = Math.round(Math.max(0, Math.min(1, normX)) * Math.max(1, bounds.width - 1)) - 4;
   const py = Math.round(Math.max(0, Math.min(1, normY)) * Math.max(1, bounds.height - 1)) - 2;
-  cursorWindow.webContents.executeJavaScript(`window.__moveCursor(${px},${py},${clicking})`).catch(() => {});
+  cursorWindow.webContents.send('cursor-pos', px, py, clicking);
 }
 
 function closeRemoteCursorOverlay() {
@@ -433,6 +446,20 @@ function createWindow() {
     },
   });
 
+  mainWindow.webContents.on('before-input-event', (event, input) => {
+    if (!viewerShortcutCaptureEnabled || input.type !== 'keyDown') return;
+    if (input.alt && input.key === 'Tab') {
+      event.preventDefault();
+      mainWindow?.webContents.send('ays:viewer-shortcut', 'alt-tab');
+    } else if (input.meta && (input.key === 'd' || input.key === 'D')) {
+      event.preventDefault();
+      mainWindow?.webContents.send('ays:viewer-shortcut', 'win-d');
+    } else if (input.control && input.shift && input.key === 'Escape') {
+      event.preventDefault();
+      mainWindow?.webContents.send('ays:viewer-shortcut', 'task-manager');
+    }
+  });
+
   mainWindow.on('close', () => {
     closeRemoteCursorOverlay();
     closeHostToolbar();
@@ -564,19 +591,93 @@ app.whenReady().then(() => {
       return { hasUpdate: false };
     }
   });
+  ipcMain.handle('ays:viewer-shortcut-capture', (_e, enabled: boolean) => {
+    viewerShortcutCaptureEnabled = Boolean(enabled);
+  });
   ipcMain.handle('ays:install-update', async (_e, downloadUrl: string) => {
     const targetExe = process.env.PORTABLE_EXECUTABLE_FILE;
     if (!targetExe || !fs.existsSync(targetExe)) {
       return { ok: false, reason: 'Otomatik güncelleme yalnızca kurulumsuz AysDesk.exe üzerinde çalışır.' };
     }
     try {
-      const res = await fetch(downloadUrl, { headers: { 'User-Agent': 'AysDesk-Updater' } });
-      if (!res.ok) return { ok: false, reason: 'Güncelleme dosyası indirilemedi.' };
-      let buf = Buffer.from(await res.arrayBuffer());
+      // Önce kendi hızlı sunucumuzdan (/api/download/update) stream dene; olmazsa GitHub fallback
+      const branding = loadEffectiveBranding();
+      const candidateUrls: string[] = [];
+      if (branding.bootstrapUrl) {
+        try {
+          const u = new URL(branding.bootstrapUrl);
+          candidateUrls.push(`${u.origin}/api/download/update`);
+        } catch {
+          // ignore
+        }
+      }
+      if (downloadUrl) candidateUrls.push(downloadUrl);
+
+      let res: Response | null = null;
+      for (const url of candidateUrls) {
+        try {
+          const attempt = await fetch(url, { headers: { 'User-Agent': 'AysDesk-Updater' } });
+          if (attempt.ok && attempt.body) {
+            res = attempt;
+            break;
+          }
+        } catch {
+          // try next candidate
+        }
+      }
+      if (!res || !res.body) {
+        return { ok: false, reason: 'Güncelleme dosyası indirilemedi.' };
+      }
+
+      const totalBytes = Number(res.headers.get('content-length') || 0);
+      const newExe = `${targetExe}.new`;
+      const ws = fs.createWriteStream(newExe);
+      const reader = res.body.getReader();
+      let downloaded = 0;
+      let lastPct = -1;
+      const tailChunks: Buffer[] = [];
+      let tailLen = 0;
+
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (!value) continue;
+          const chunk = Buffer.from(value);
+          downloaded += chunk.length;
+          if (!ws.write(chunk)) {
+            await new Promise<void>((resolve) => ws.once('drain', resolve));
+          }
+          // Son 20 byte'ı trailer kontrolü için sakla
+          tailChunks.push(chunk);
+          tailLen += chunk.length;
+          while (tailLen > 64 && tailChunks.length > 1) {
+            const removed = tailChunks.shift()!;
+            tailLen -= removed.length;
+          }
+          const pct = totalBytes > 0 ? Math.min(100, Math.round((downloaded * 100) / totalBytes)) : 0;
+          if (pct !== lastPct) {
+            lastPct = pct;
+            mainWindow?.webContents.send('ays:update-progress', {
+              percent: pct,
+              downloadedMB: Math.round((downloaded / (1024 * 1024)) * 10) / 10,
+              totalMB: totalBytes > 0 ? Math.round((totalBytes / (1024 * 1024)) * 10) / 10 : 0,
+            });
+          }
+        }
+      } finally {
+        await new Promise<void>((resolve, reject) => {
+          ws.on('finish', resolve);
+          ws.on('error', reject);
+          ws.end();
+        });
+      }
 
       // Mevcut .exe içindeki gömülü yapılandırmayı (trailer) yeni .exe'de yoksa koru
+      const tailBuf = Buffer.concat(tailChunks);
       const hasNewTrailer =
-        buf.length >= 20 && buf.subarray(buf.length - 16).toString('ascii') === EMBEDDED_CONFIG_MAGIC;
+        tailBuf.length >= 20 &&
+        tailBuf.subarray(tailBuf.length - 16).toString('ascii') === EMBEDDED_CONFIG_MAGIC;
       if (!hasNewTrailer) {
         try {
           const stat = fs.statSync(targetExe);
@@ -590,7 +691,7 @@ app.whenReady().then(() => {
                 if (jsonLen > 0 && jsonLen <= 5 * 1024 * 1024 && jsonLen + 20 <= stat.size) {
                   const trailer = Buffer.alloc(jsonLen + 20);
                   fs.readSync(fd, trailer, 0, trailer.length, stat.size - trailer.length);
-                  buf = Buffer.concat([buf, trailer]);
+                  fs.appendFileSync(newExe, trailer);
                 }
               }
             } finally {
@@ -601,9 +702,6 @@ app.whenReady().then(() => {
           // ignore trailer preservation error
         }
       }
-
-      const newExe = `${targetExe}.new`;
-      fs.writeFileSync(newExe, buf);
 
       const escapeVbs = (s: string) => s.replace(/"/g, '""');
       const vbsPath = path.join(os.tmpdir(), `aysdesk-update-${Date.now()}.vbs`);

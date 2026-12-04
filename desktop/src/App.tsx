@@ -55,6 +55,9 @@ declare global {
       saveReceivedFile: (fileName: string, dataBase64: string) => Promise<string>;
       checkUpdate: () => Promise<{ hasUpdate: boolean; latestVersion?: string; downloadUrl?: string }>;
       installUpdate: (downloadUrl: string) => Promise<{ ok: boolean; reason?: string }>;
+      onUpdateProgress: (cb: (p: { percent: number; downloadedMB: number; totalMB: number }) => void) => () => void;
+      setViewerShortcutCapture: (enabled: boolean) => Promise<void>;
+      onViewerShortcut: (cb: (name: 'alt-tab' | 'win' | 'win-d' | 'task-manager') => void) => () => void;
       injectInput: (evt: RemoteControlEvent) => void;
     };
   }
@@ -129,6 +132,11 @@ export default function App() {
   const [disconnectAlert, setDisconnectAlert] = useState('');
   const [updateInfo, setUpdateInfo] = useState<{ version: string; url: string } | null>(null);
   const [updating, setUpdating] = useState(false);
+  const [updateProgress, setUpdateProgress] = useState<{
+    percent: number;
+    downloadedMB: number;
+    totalMB: number;
+  } | null>(null);
 
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [editServerUrl, setEditServerUrl] = useState('');
@@ -150,7 +158,11 @@ export default function App() {
   } | null>(null);
 
   const [incoming, setIncoming] = useState<IncomingReq | null>(null);
-  const [pendingOutgoing, setPendingOutgoing] = useState<{ targetId: string } | null>(null);
+  const [pendingOutgoing, setPendingOutgoing] = useState<{
+    targetId: string;
+    hasPassword: boolean;
+    secondsLeft: number;
+  } | null>(null);
   const [perms, setPerms] = useState<SessionPermissions>(DEFAULT_BRANDING.defaultPermissions);
   const [sessionRole, setSessionRole] = useState<'host' | 'viewer' | null>(null);
   const [activePeerId, setActivePeerId] = useState('');
@@ -169,6 +181,7 @@ export default function App() {
   const wsRef = useRef<WebSocket | null>(null);
   const pingSentAtRef = useRef<number | null>(null);
   const pingSamplesRef = useRef<number[]>([]);
+  const lastMouseMoveSentRef = useRef<number>(0);
   const pcRef = useRef<RTCPeerConnection | null>(null);
   const dcRef = useRef<RTCDataChannel | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -228,15 +241,57 @@ export default function App() {
         wsRef.current.close();
       }
     };
+    const onBlur = () => {
+      if (dcRef.current?.readyState === 'open') {
+        dcRef.current.send(JSON.stringify({ type: 'release-modifiers' }));
+      }
+    };
     document.addEventListener('fullscreenchange', onFs);
+    window.addEventListener('blur', onBlur);
     window.addEventListener('beforeunload', onUnload);
     window.addEventListener('pagehide', onUnload);
     return () => {
       document.removeEventListener('fullscreenchange', onFs);
+      window.removeEventListener('blur', onBlur);
       window.removeEventListener('beforeunload', onUnload);
       window.removeEventListener('pagehide', onUnload);
     };
   }, []);
+
+  useEffect(() => {
+    if (!window.aysDesktop?.onUpdateProgress) return;
+    return window.aysDesktop.onUpdateProgress((p) => setUpdateProgress(p));
+  }, []);
+
+  useEffect(() => {
+    window.aysDesktop?.setViewerShortcutCapture(sessionRole === 'viewer');
+    if (sessionRole !== 'viewer' || !window.aysDesktop?.onViewerShortcut) return;
+    return window.aysDesktop.onViewerShortcut((name) => {
+      sendControl({ type: 'shortcut', name });
+    });
+  }, [sessionRole]);
+
+  // 30 saniyelik bağlantı isteği zaman aşımı sayacı
+  useEffect(() => {
+    if (!pendingOutgoing) return;
+    const timer = window.setInterval(() => {
+      setPendingOutgoing((prev) => {
+        if (!prev) return null;
+        if (prev.secondsLeft <= 1) {
+          sendSignal({
+            type: 'connect-cancel',
+            targetId: prev.targetId,
+            reason: 'Bağlantı isteği zaman aşımına uğradı (30 sn).',
+          });
+          pendingTargetIdRef.current = '';
+          setErrorText('Karşı taraftan 30 saniye içinde yanıt alınamadı.');
+          return null;
+        }
+        return { ...prev, secondsLeft: prev.secondsLeft - 1 };
+      });
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [Boolean(pendingOutgoing)]);
 
   const showToast = (msg: string) => {
     setToastText(msg);
@@ -375,18 +430,23 @@ export default function App() {
 
   const captureScreenStream = async (sourceId?: string): Promise<MediaStream> => {
     if (sourceId) {
-      return navigator.mediaDevices.getUserMedia({
+      const stream = await navigator.mediaDevices.getUserMedia({
         audio: false,
         video: {
           mandatory: {
             chromeMediaSource: 'desktop',
             chromeMediaSourceId: sourceId,
-            maxFrameRate: 30,
+            maxFrameRate: 60,
           },
         } as unknown as MediaTrackConstraints,
       });
+      const track = stream.getVideoTracks()[0];
+      if (track && 'contentHint' in track) {
+        (track as MediaStreamTrack & { contentHint?: string }).contentHint = 'motion';
+      }
+      return stream;
     }
-    return navigator.mediaDevices.getDisplayMedia({ video: true, audio: false });
+    return navigator.mediaDevices.getDisplayMedia({ video: { frameRate: 60 }, audio: false });
   };
 
   const downloadChatFile = async (file: NonNullable<ChatItem['file']>) => {
@@ -568,7 +628,17 @@ export default function App() {
       window.aysDesktop?.openHostToolbar(peerLabel, permsRef.current.controlInput);
 
       const pc = createPc(req.fromId, req.sessionId);
-      stream.getTracks().forEach((t) => pc.addTrack(t, stream));
+      stream.getTracks().forEach((t) => {
+        const sender = pc.addTrack(t, stream);
+        if (t.kind === 'video') {
+          const p = sender.getParameters();
+          if (!p.encodings || p.encodings.length === 0) p.encodings = [{}];
+          p.encodings[0].maxBitrate = 4_500_000;
+          p.encodings[0].maxFramerate = 60;
+          p.degradationPreference = 'maintain-framerate';
+          sender.setParameters(p).catch(() => {});
+        }
+      });
       pc.ondatachannel = (ev) => {
         dcRef.current = ev.channel;
         ev.channel.onopen = () => {
@@ -785,7 +855,7 @@ export default function App() {
     pendingTargetIdRef.current = clean;
     pendingPasswordRef.current = usePass || '';
     if (overrideId) setTargetId(formatAysId(clean));
-    setPendingOutgoing({ targetId: clean });
+    setPendingOutgoing({ targetId: clean, hasPassword: Boolean(usePass), secondsLeft: 30 });
     sendSignal({
       type: 'connect-request',
       targetId: clean,
@@ -962,6 +1032,20 @@ export default function App() {
           </div>
 
           <div className="flex items-center gap-2">
+            <button
+              onClick={() => sendControl({ type: 'shortcut', name: 'alt-tab' })}
+              title="Karşı bilgisayarda Alt+Tab gönder"
+              className="inline-flex items-center gap-1 rounded-full bg-white/10 hover:bg-white/20 px-2.5 py-1.5 text-[11px] font-medium"
+            >
+              Alt+Tab
+            </button>
+            <button
+              onClick={() => sendControl({ type: 'shortcut', name: 'win' })}
+              title="Karşı bilgisayarda Windows (Başlat) tuşunu aç"
+              className="inline-flex items-center gap-1 rounded-full bg-white/10 hover:bg-white/20 px-2.5 py-1.5 text-[11px] font-medium"
+            >
+              Win
+            </button>
             <label className="cursor-pointer inline-flex items-center gap-1.5 rounded-full bg-white/10 hover:bg-white/20 px-3 py-1.5 text-xs">
               <FileUp className="w-3.5 h-3.5" /> Sohbete Dosya Yükle
               <input
@@ -1039,6 +1123,9 @@ export default function App() {
             tabIndex={0}
             onContextMenu={(e) => e.preventDefault()}
             onMouseMove={(e) => {
+              const now = performance.now();
+              if (now - lastMouseMoveSentRef.current < 16) return;
+              lastMouseMoveSentRef.current = now;
               const r = e.currentTarget.getBoundingClientRect();
               const pt = normalizeVideoPointer(e.clientX, e.clientY, r, e.currentTarget.videoWidth, e.currentTarget.videoHeight);
               sendControl({ type: 'mouse-move', x: pt.x, y: pt.y });
@@ -1072,7 +1159,15 @@ export default function App() {
             onKeyDown={(e) => {
               if (e.key === 'Escape' && document.fullscreenElement) return;
               e.preventDefault();
-              sendControl({ type: 'key-down', key: e.key, code: e.code });
+              sendControl({
+                type: 'key-down',
+                key: e.key,
+                code: e.code,
+                ctrl: e.ctrlKey,
+                alt: e.altKey,
+                shift: e.shiftKey,
+                meta: e.metaKey,
+              });
             }}
             onKeyUp={(e) => {
               if (e.key === 'Escape' && document.fullscreenElement) return;
@@ -1194,16 +1289,22 @@ export default function App() {
               disabled={updating}
               onClick={async () => {
                 setUpdating(true);
+                setUpdateProgress({ percent: 0, downloadedMB: 0, totalMB: 0 });
                 const r = await window.aysDesktop?.installUpdate(updateInfo.url);
                 if (r && !r.ok) {
                   setUpdating(false);
+                  setUpdateProgress(null);
                   showToast(r.reason || 'Güncelleme başarısız');
                 }
               }}
-              className="inline-flex items-center gap-1.5 rounded-full bg-[#34C759] hover:bg-[#2db84e] text-white px-3 py-1 text-xs font-medium shadow-sm transition"
+              className="inline-flex items-center gap-1.5 rounded-full bg-[#34C759] hover:bg-[#2db84e] text-white px-3 py-1 text-xs font-medium shadow-sm transition tabular-nums"
             >
               <Download className="w-3.5 h-3.5" />
-              {updating ? 'Güncelleniyor...' : `Güncelle (v${updateInfo.version})`}
+              {updating
+                ? updateProgress && updateProgress.totalMB > 0
+                  ? `Güncelleniyor %${updateProgress.percent} (${updateProgress.downloadedMB}/${updateProgress.totalMB} MB)`
+                  : 'Güncelleniyor...'
+                : `Güncelle (v${updateInfo.version})`}
             </button>
           )}
           <span className="inline-flex items-center gap-1.5 rounded-full bg-[#F5F5F7] px-3 py-1 text-xs font-medium text-[#6E6E73]">
@@ -1770,12 +1871,18 @@ export default function App() {
               <div className="h-6 w-6 rounded-full border-2 border-[#0071E3] border-t-transparent animate-spin" />
             </div>
             <div>
-              <h3 className="text-base font-semibold">Onay Bekleniyor...</h3>
+              <h3 className="text-base font-semibold tabular-nums">
+                {pendingOutgoing.hasPassword
+                  ? `Bağlanılıyor... (${pendingOutgoing.secondsLeft} sn)`
+                  : `Onay Bekleniyor... (${pendingOutgoing.secondsLeft} sn)`}
+              </h3>
               <p className="text-xs text-[#6E6E73] mt-1.5 leading-relaxed">
                 <span className="font-mono font-semibold text-[#1D1D1F] tabular-nums">
                   {formatAysId(pendingOutgoing.targetId)}
                 </span>{' '}
-                adresli cihazın bağlantı isteğinizi onaylaması bekleniyor.
+                {pendingOutgoing.hasPassword
+                  ? 'adresli cihaza gözetimsiz şifre ile bağlanılıyor...'
+                  : 'adresli cihazın bağlantı isteğinizi onaylaması bekleniyor.'}
               </p>
             </div>
             <button

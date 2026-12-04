@@ -90,7 +90,11 @@ export const WebViewerTab: React.FC<Props> = ({ initialTargetId = '', serverUrl 
   const [activePeerId, setActivePeerId] = useState('');
   const [remoteStream, setRemoteStream] = useState<MediaStream | null>(null);
   const [incoming, setIncoming] = useState<IncomingReq | null>(null);
-  const [pendingOutgoing, setPendingOutgoing] = useState<{ targetId: string } | null>(null);
+  const [pendingOutgoing, setPendingOutgoing] = useState<{
+    targetId: string;
+    hasPassword: boolean;
+    secondsLeft: number;
+  } | null>(null);
   const [perms, setPerms] = useState<SessionPermissions>({
     controlInput: true,
     clipboard: true,
@@ -135,6 +139,7 @@ export const WebViewerTab: React.FC<Props> = ({ initialTargetId = '', serverUrl 
   const wsRef = useRef<WebSocket | null>(null);
   const pingSentAtRef = useRef<number | null>(null);
   const pingSamplesRef = useRef<number[]>([]);
+  const lastMouseMoveSentRef = useRef<number>(0);
   const pcRef = useRef<RTCPeerConnection | null>(null);
   const dcRef = useRef<RTCDataChannel | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -231,15 +236,44 @@ export const WebViewerTab: React.FC<Props> = ({ initialTargetId = '', serverUrl 
         wsRef.current.close();
       }
     };
+    const onBlur = () => {
+      if (dcRef.current?.readyState === 'open') {
+        dcRef.current.send(JSON.stringify({ type: 'release-modifiers' }));
+      }
+    };
     document.addEventListener('fullscreenchange', onFsChange);
+    window.addEventListener('blur', onBlur);
     window.addEventListener('beforeunload', onUnload);
     window.addEventListener('pagehide', onUnload);
     return () => {
       document.removeEventListener('fullscreenchange', onFsChange);
+      window.removeEventListener('blur', onBlur);
       window.removeEventListener('beforeunload', onUnload);
       window.removeEventListener('pagehide', onUnload);
     };
   }, []);
+
+  useEffect(() => {
+    if (!pendingOutgoing) return;
+    const timer = window.setInterval(() => {
+      setPendingOutgoing((prev) => {
+        if (!prev) return null;
+        if (prev.secondsLeft <= 1) {
+          sendSignal({
+            type: 'connect-cancel',
+            targetId: prev.targetId,
+            reason: 'Bağlantı isteği zaman aşımına uğradı (30 sn).',
+          });
+          pendingTargetIdRef.current = '';
+          setErrorText('Karşı taraftan 30 saniye içinde yanıt alınamadı.');
+          setStatusText('Hazır');
+          return null;
+        }
+        return { ...prev, secondsLeft: prev.secondsLeft - 1 };
+      });
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [Boolean(pendingOutgoing)]);
 
   const persistDevices = (next: SavedDevice[]) => {
     setSavedDevices(next);
@@ -693,8 +727,12 @@ export const WebViewerTab: React.FC<Props> = ({ initialTargetId = '', serverUrl 
     setTargetId(formatAysId(clean));
     pendingTargetIdRef.current = clean;
     pendingPasswordRef.current = passInput || '';
-    setPendingOutgoing({ targetId: clean });
-    setStatusText(`${formatAysId(clean)} cihazının onayı bekleniyor...`);
+    setPendingOutgoing({ targetId: clean, hasPassword: Boolean(passInput), secondsLeft: 30 });
+    setStatusText(
+      passInput
+        ? `${formatAysId(clean)} cihazına bağlanılıyor...`
+        : `${formatAysId(clean)} cihazının onayı bekleniyor...`,
+    );
     sendSignal({
       type: 'connect-request',
       targetId: clean,
@@ -1331,6 +1369,9 @@ export const WebViewerTab: React.FC<Props> = ({ initialTargetId = '', serverUrl 
             onTouchMove={handleTouchMove}
             onTouchEnd={handleTouchEnd}
             onMouseMove={(e) => {
+              const now = performance.now();
+              if (now - lastMouseMoveSentRef.current < 16) return;
+              lastMouseMoveSentRef.current = now;
               const { x, y } = getNormalizedCoords(e);
               sendControl({ type: 'mouse-move', x, y });
             }}
@@ -1834,14 +1875,18 @@ export const WebViewerTab: React.FC<Props> = ({ initialTargetId = '', serverUrl 
               <div className="h-6 w-6 rounded-full border-2 border-[#0A84FF] border-t-transparent animate-spin" />
             </div>
             <div>
-              <h3 className="text-base font-semibold text-[#1D1D1F] dark:text-[#F5F5F7]">
-                Onay Bekleniyor...
+              <h3 className="text-base font-semibold text-[#1D1D1F] dark:text-[#F5F5F7] tabular-nums">
+                {pendingOutgoing.hasPassword
+                  ? `Bağlanılıyor... (${pendingOutgoing.secondsLeft} sn)`
+                  : `Onay Bekleniyor... (${pendingOutgoing.secondsLeft} sn)`}
               </h3>
               <p className="text-xs text-[#6E6E73] dark:text-[#A1A1A6] mt-1.5 leading-relaxed">
                 <span className="font-mono font-semibold text-[#1D1D1F] dark:text-white tabular-nums">
                   {formatAysId(pendingOutgoing.targetId)}
                 </span>{' '}
-                adresli cihazın bağlantı isteğinizi onaylaması bekleniyor.
+                {pendingOutgoing.hasPassword
+                  ? 'adresli cihaza gözetimsiz şifre ile bağlanılıyor...'
+                  : 'adresli cihazın bağlantı isteğinizi onaylaması bekleniyor.'}
               </p>
             </div>
             <button

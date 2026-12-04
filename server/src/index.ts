@@ -14,6 +14,7 @@ import {
 import { AysSignalingServer } from './signaling.js';
 import {
   buildPatchedExe,
+  getMasterTemplateExePath,
   hasMasterTemplateExe,
   sanitizeBranding,
   slugifyExeName,
@@ -86,6 +87,22 @@ function startMainSignalingAndPortal(cfg: ServerRuntimeConfig) {
       githubRepoUrl: securitySettings.githubRepoUrl,
       version: '1.0.6',
     });
+  });
+
+  // Hızlı otomatik güncelleme akışı: AysDesk-template.exe'yi doğrudan stream eder (resedit beklemesi yok)
+  app.get('/api/download/update', (_req, res) => {
+    const templatePath = getMasterTemplateExePath();
+    if (!fs.existsSync(templatePath)) {
+      res.status(404).json({ error: 'Güncelleme şablonu sunucuda hazır değil.' });
+      return;
+    }
+    const stat = fs.statSync(templatePath);
+    res.setHeader('Content-Type', 'application/octet-stream');
+    res.setHeader('Content-Length', String(stat.size));
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Content-Disposition', 'attachment; filename="AysDesk.exe"');
+    res.setHeader('Cache-Control', 'no-cache');
+    fs.createReadStream(templatePath).pipe(res);
   });
 
   app.get('/api/download/standard', (req, res) => {
