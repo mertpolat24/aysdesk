@@ -40,7 +40,7 @@ import type {
   SessionPermissions,
   SignalMessage,
 } from '@aysdesk/shared';
-import { formatAysId, normalizeVideoPointer } from '@aysdesk/shared';
+import { BinaryFrameAssembler, formatAysId, normalizeVideoPointer } from '@aysdesk/shared';
 
 interface Props {
   initialTargetId?: string;
@@ -129,6 +129,7 @@ export const WebViewerTab: React.FC<Props> = ({ initialTargetId = '', serverUrl 
   const [remoteStream, setRemoteStream] = useState<MediaStream | null>(null);
   const [remoteFrameUrl, setRemoteFrameUrl] = useState<string>('');
   const lastFrameObjUrlRef = useRef<string>('');
+  const frameAssemblerRef = useRef<BinaryFrameAssembler>(new BinaryFrameAssembler());
   const [incoming, setIncoming] = useState<IncomingReq | null>(null);
   const [pendingOutgoing, setPendingOutgoing] = useState<PendingOutgoing | null>(null);
   const [modalPassword, setModalPassword] = useState('');
@@ -413,6 +414,7 @@ export const WebViewerTab: React.FC<Props> = ({ initialTargetId = '', serverUrl 
     }
     pendingIceRef.current = [];
     fileBuffersRef.current.clear();
+    frameAssemblerRef.current.reset();
     if (lastFrameObjUrlRef.current) {
       URL.revokeObjectURL(lastFrameObjUrlRef.current);
       lastFrameObjUrlRef.current = '';
@@ -497,13 +499,16 @@ export const WebViewerTab: React.FC<Props> = ({ initialTargetId = '', serverUrl 
   const wireDataChannel = (dc: RTCDataChannel) => {
     dc.binaryType = 'arraybuffer';
     dcRef.current = dc;
-    dc.onmessage = (ev) => {
+    dc.onmessage = async (ev) => {
       if (ev.data instanceof ArrayBuffer || ev.data instanceof Blob) {
-        const blob = ev.data instanceof Blob ? ev.data : new Blob([ev.data], { type: 'image/jpeg' });
-        const nextUrl = URL.createObjectURL(blob);
-        if (lastFrameObjUrlRef.current) URL.revokeObjectURL(lastFrameObjUrlRef.current);
-        lastFrameObjUrlRef.current = nextUrl;
-        setRemoteFrameUrl(nextUrl);
+        const buf = ev.data instanceof ArrayBuffer ? ev.data : await ev.data.arrayBuffer();
+        const assembled = frameAssemblerRef.current.push(buf);
+        if (assembled) {
+          const nextUrl = URL.createObjectURL(assembled);
+          if (lastFrameObjUrlRef.current) URL.revokeObjectURL(lastFrameObjUrlRef.current);
+          lastFrameObjUrlRef.current = nextUrl;
+          setRemoteFrameUrl(nextUrl);
+        }
         return;
       }
       if (typeof ev.data !== 'string') return;

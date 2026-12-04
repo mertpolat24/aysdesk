@@ -4,9 +4,11 @@ import http from 'node:http';
 import crypto from 'node:crypto';
 import WebSocket from 'ws';
 import {
+  BinaryFrameAssembler,
   DEFAULT_BRANDING,
   formatAysId,
   normalizeVideoPointer,
+  packFrameChunks,
   type SignalMessage,
 } from '../shared/src/index.ts';
 import { isIpAllowed, isPrivateLanIp, normalizeIp, type SecuritySettings } from '../server/src/security.ts';
@@ -18,6 +20,25 @@ test('formatAysId: 9 haneli ID formatlama ve temizleme', () => {
   assert.equal(formatAysId('482-910 334999'), '482 910 334');
   assert.equal(formatAysId('abc12345'), '123 45');
   assert.equal(formatAysId(''), '');
+});
+
+test('packFrameChunks & BinaryFrameAssembler: 80KB JPEG karesini 15KB parçalara bölüp eksiksiz birleştirir', async () => {
+  const sample = new Uint8Array(80 * 1024);
+  for (let i = 0; i < sample.length; i++) sample[i] = i & 0xff;
+  const packets = packFrameChunks(42, sample);
+  assert.ok(packets.length >= 6);
+  for (const p of packets) assert.ok(p.byteLength <= 16 * 1024);
+
+  const assembler = new BinaryFrameAssembler();
+  let assembled: Blob | null = null;
+  for (const p of packets) {
+    assembled = assembler.push(p);
+  }
+  assert.ok(assembled);
+  const out = new Uint8Array(await assembled!.arrayBuffer());
+  assert.equal(out.byteLength, sample.byteLength);
+  assert.equal(out[0], sample[0]);
+  assert.equal(out[out.length - 1], sample[sample.length - 1]);
 });
 
 test('normalizeVideoPointer: dikey mobil ekranda letterbox boşluğunu doğru çıkarır', () => {

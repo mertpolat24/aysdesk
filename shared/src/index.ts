@@ -271,3 +271,64 @@ export function normalizeVideoPointer(
     y: Math.max(0, Math.min(1, y)),
   };
 }
+
+export const FRAME_CHUNK_PAYLOAD = 15 * 1024; // 15 KB -> SCTP 16KB güvenli sınırı içinde
+
+export function packFrameChunks(frameId: number, jpeg: Uint8Array): ArrayBuffer[] {
+  const total = Math.max(1, Math.ceil(jpeg.byteLength / FRAME_CHUNK_PAYLOAD));
+  const packets: ArrayBuffer[] = [];
+  for (let i = 0; i < total; i++) {
+    const slice = jpeg.subarray(i * FRAME_CHUNK_PAYLOAD, (i + 1) * FRAME_CHUNK_PAYLOAD);
+    const buf = new ArrayBuffer(8 + slice.byteLength);
+    const view = new DataView(buf);
+    view.setUint32(0, frameId >>> 0, true);
+    view.setUint16(4, i, true);
+    view.setUint16(6, total, true);
+    new Uint8Array(buf, 8).set(slice);
+    packets.push(buf);
+  }
+  return packets;
+}
+
+export class BinaryFrameAssembler {
+  private currentId = -1;
+  private total = 0;
+  private received = 0;
+  private chunks: Uint8Array[] = [];
+
+  public reset(): void {
+    this.currentId = -1;
+    this.total = 0;
+    this.received = 0;
+    this.chunks = [];
+  }
+
+  public push(packet: ArrayBuffer): Blob | null {
+    if (packet.byteLength <= 8) return null;
+    const view = new DataView(packet);
+    const frameId = view.getUint32(0, true);
+    const index = view.getUint16(4, true);
+    const total = view.getUint16(6, true);
+    if (total === 0 || index >= total) return null;
+
+    if (frameId !== this.currentId) {
+      if (this.currentId !== -1 && frameId < this.currentId) return null;
+      this.currentId = frameId;
+      this.total = total;
+      this.received = 0;
+      this.chunks = new Array(total);
+    }
+
+    if (!this.chunks[index]) {
+      this.chunks[index] = new Uint8Array(packet, 8);
+      this.received++;
+    }
+
+    if (this.received >= this.total) {
+      const parts = this.chunks.map((c) => c.slice().buffer as ArrayBuffer);
+      this.reset();
+      return new Blob(parts, { type: 'image/jpeg' });
+    }
+    return null;
+  }
+}

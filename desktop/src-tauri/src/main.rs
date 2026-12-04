@@ -100,7 +100,7 @@ fn wake_display() {
 }
 
 #[tauri::command]
-fn set_privacy_screen(app: AppHandle, enabled: bool) -> bool {
+async fn set_privacy_screen(app: AppHandle, enabled: bool) -> bool {
     // Mevcut gizlilik pencerelerini kapat
     for (label, win) in app.webview_windows() {
         if label.starts_with("privacy-") {
@@ -139,7 +139,7 @@ fn set_privacy_screen(app: AppHandle, enabled: bool) -> bool {
 }
 
 #[tauri::command]
-fn start_remote_cursor(app: AppHandle, label: String) {
+async fn start_remote_cursor(app: AppHandle, label: String) {
     if let Some(old) = app.get_webview_window("remote-cursor") {
         let _ = old.destroy();
     }
@@ -185,7 +185,7 @@ fn stop_remote_cursor(app: AppHandle) {
 }
 
 #[tauri::command]
-fn open_host_toolbar(app: AppHandle, peer_label: String, control_enabled: bool) {
+async fn open_host_toolbar(app: AppHandle, peer_label: String, control_enabled: bool) {
     if let Some(old) = app.get_webview_window("host-toolbar") {
         let _ = old.destroy();
     }

@@ -35,7 +35,13 @@ import type {
   SessionPermissions,
   SignalMessage,
 } from '@aysdesk/shared';
-import { DEFAULT_BRANDING, formatAysId, normalizeVideoPointer } from '@aysdesk/shared';
+import {
+  BinaryFrameAssembler,
+  DEFAULT_BRANDING,
+  formatAysId,
+  normalizeVideoPointer,
+  packFrameChunks,
+} from '@aysdesk/shared';
 
 declare global {
   interface Window {
@@ -246,6 +252,7 @@ export default function App() {
   const localStreamRef = useRef<MediaStream | null>(null);
   const hostFrameLoopStopRef = useRef<(() => void) | null>(null);
   const lastFrameObjUrlRef = useRef<string>('');
+  const frameAssemblerRef = useRef<BinaryFrameAssembler>(new BinaryFrameAssembler());
   const hostScreensRef = useRef<ScreenInfo[]>([]);
   const sessionIdRef = useRef('');
   const peerIdRef = useRef('');
@@ -468,6 +475,7 @@ export default function App() {
     }
     hostFrameLoopStopRef.current?.();
     hostFrameLoopStopRef.current = null;
+    frameAssemblerRef.current.reset();
     if (lastFrameObjUrlRef.current) {
       URL.revokeObjectURL(lastFrameObjUrlRef.current);
       lastFrameObjUrlRef.current = '';
@@ -574,6 +582,7 @@ export default function App() {
           await sender.replaceTrack(newTrack);
           hostFrameLoopStopRef.current?.();
     hostFrameLoopStopRef.current = null;
+    frameAssemblerRef.current.reset();
     if (lastFrameObjUrlRef.current) {
       URL.revokeObjectURL(lastFrameObjUrlRef.current);
       lastFrameObjUrlRef.current = '';
@@ -747,16 +756,21 @@ export default function App() {
             hostFrameLoopStopRef.current = () => {
               active = false;
             };
+            let frameSeq = 1;
             const pump = async () => {
               while (active && ev.channel.readyState === 'open') {
-                if (ev.channel.bufferedAmount < 256 * 1024) {
+                if (ev.channel.bufferedAmount < 512 * 1024) {
                   const frame = await window.aysDesktop?.captureFrameBytes?.();
                   if (!active || ev.channel.readyState !== 'open') break;
-                  if (frame && frame.byteLength > 0 && frame.byteLength < 250 * 1024) {
-                    try {
-                      ev.channel.send(frame.slice().buffer);
-                    } catch {
-                      // ignore
+                  if (frame && frame.byteLength > 0) {
+                    const packets = packFrameChunks(frameSeq++, frame);
+                    for (const pkt of packets) {
+                      if (!active || ev.channel.readyState !== 'open') break;
+                      try {
+                        ev.channel.send(pkt);
+                      } catch {
+                        break;
+                      }
                     }
                   }
                 }
@@ -974,13 +988,16 @@ export default function App() {
           const dc = pc.createDataChannel('aysdesk-control');
           dc.binaryType = 'arraybuffer';
           dcRef.current = dc;
-          dc.onmessage = (m) => {
+          dc.onmessage = async (m) => {
             if (m.data instanceof ArrayBuffer || m.data instanceof Blob) {
-              const blob = m.data instanceof Blob ? m.data : new Blob([m.data], { type: 'image/jpeg' });
-              const nextUrl = URL.createObjectURL(blob);
-              if (lastFrameObjUrlRef.current) URL.revokeObjectURL(lastFrameObjUrlRef.current);
-              lastFrameObjUrlRef.current = nextUrl;
-              setRemoteFrameUrl(nextUrl);
+              const buf = m.data instanceof ArrayBuffer ? m.data : await m.data.arrayBuffer();
+              const assembled = frameAssemblerRef.current.push(buf);
+              if (assembled) {
+                const nextUrl = URL.createObjectURL(assembled);
+                if (lastFrameObjUrlRef.current) URL.revokeObjectURL(lastFrameObjUrlRef.current);
+                lastFrameObjUrlRef.current = nextUrl;
+                setRemoteFrameUrl(nextUrl);
+              }
               return;
             }
             if (typeof m.data !== 'string') return;
