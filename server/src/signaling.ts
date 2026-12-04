@@ -341,6 +341,34 @@ export class AysSignalingServer {
       return;
     }
 
+    if (msg.type === 'connect-cancel') {
+      const targetId = msg.targetId.replace(/\D/g, '');
+      let cancelledSessionId = msg.sessionId || '';
+      for (const [sid, session] of this.sessions.entries()) {
+        if (!session.accepted && session.callerId === senderId && session.calleeId === targetId) {
+          this.sessions.delete(sid);
+          cancelledSessionId = sid;
+        }
+      }
+      const target = this.peers.get(targetId);
+      if (target) {
+        this.send(target.socket, {
+          type: 'connect-cancel',
+          sessionId: cancelledSessionId,
+          targetId: senderId,
+          reason: msg.reason || 'Karşı taraf bağlantı isteğini iptal etti.',
+        });
+      }
+      this.addAuditLog({
+        event: 'SESSION_REJECTED',
+        sourceId: senderId,
+        targetId,
+        ip,
+        detail: `Bağlantı isteği iptal edildi (${cancelledSessionId || targetId}).`,
+      });
+      return;
+    }
+
     if (msg.type === 'session-end') {
       const session = this.sessions.get(msg.sessionId);
       const resolvedTargetId =

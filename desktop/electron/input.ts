@@ -161,28 +161,81 @@ export function wakeDisplay(): void {
 
 let isRemoteDragging = false;
 let savedLocalCursor: PointStruct | null = null;
+let restoreCursorTimer: ReturnType<typeof setTimeout> | null = null;
+
+export function resetRemoteInputState(): void {
+  isRemoteDragging = false;
+  if (restoreCursorTimer) {
+    clearTimeout(restoreCursorTimer);
+    restoreCursorTimer = null;
+  }
+  if (savedLocalCursor && user32) {
+    const restore = savedLocalCursor;
+    savedLocalCursor = null;
+    user32.SetCursorPos(restore.x, restore.y);
+  } else {
+    savedLocalCursor = null;
+  }
+}
+
+function captureLocalCursorIfIdle(): void {
+  if (!user32) return;
+  if (restoreCursorTimer) {
+    clearTimeout(restoreCursorTimer);
+    restoreCursorTimer = null;
+  }
+  // Çift tıklama / ardışık tıklamada daha önce kaydettiğimiz gerçek yerel konumu koru!
+  if (!savedLocalCursor) {
+    const pt: PointStruct = { x: 0, y: 0 };
+    if (user32.GetCursorPos(pt)) {
+      savedLocalCursor = { x: pt.x, y: pt.y };
+    }
+  }
+}
+
+function scheduleRestoreLocalCursor(delayMs = 12): void {
+  if (restoreCursorTimer) {
+    clearTimeout(restoreCursorTimer);
+    restoreCursorTimer = null;
+  }
+  if (!savedLocalCursor) return;
+  restoreCursorTimer = setTimeout(() => {
+    restoreCursorTimer = null;
+    if (!isRemoteDragging && savedLocalCursor && user32) {
+      const restore = savedLocalCursor;
+      savedLocalCursor = null;
+      user32.SetCursorPos(restore.x, restore.y);
+    }
+  }, delayMs);
+}
+
+function toPhysicalPoint(normX: number, normY: number, bounds?: DisplayBounds): PointStruct {
+  const bx = bounds ? bounds.x : 0;
+  const by = bounds ? bounds.y : 0;
+  const bw = bounds ? bounds.width : user32?.GetSystemMetrics(0) || 1920;
+  const bh = bounds ? bounds.height : user32?.GetSystemMetrics(1) || 1080;
+  const clampedX = Math.max(0, Math.min(1, normX));
+  const clampedY = Math.max(0, Math.min(1, normY));
+  return {
+    x: Math.round(bx + clampedX * Math.max(1, bw - 1)),
+    y: Math.round(by + clampedY * Math.max(1, bh - 1)),
+  };
+}
 
 export function injectRemoteInput(evt: RemoteControlEvent, bounds?: DisplayBounds): void {
   ensureWinApis();
   if (!user32) return;
 
-  const bx = bounds ? bounds.x : 0;
-  const by = bounds ? bounds.y : 0;
-  const bw = bounds ? bounds.width : user32.GetSystemMetrics(0) || 1920;
-  const bh = bounds ? bounds.height : user32.GetSystemMetrics(1) || 1080;
-
   if (evt.type === 'mouse-move') {
     if (isRemoteDragging) {
-      user32.SetCursorPos(Math.round(bx + evt.x * bw), Math.round(by + evt.y * bh));
+      const p = toPhysicalPoint(evt.x, evt.y, bounds);
+      user32.SetCursorPos(p.x, p.y);
     }
   } else if (evt.type === 'mouse-down') {
-    // Yerel kullanıcının imleç konumunu kaydet ki tıklama bitince ışınlanıp kalmasın
-    const pt: PointStruct = { x: 0, y: 0 };
-    if (user32.GetCursorPos(pt)) {
-      savedLocalCursor = { x: pt.x, y: pt.y };
-    }
+    captureLocalCursorIfIdle();
     isRemoteDragging = true;
-    user32.SetCursorPos(Math.round(bx + evt.x * bw), Math.round(by + evt.y * bh));
+    const p = toPhysicalPoint(evt.x, evt.y, bounds);
+    user32.SetCursorPos(p.x, p.y);
     const flag =
       evt.button === 'right'
         ? MOUSEEVENTF_RIGHTDOWN
@@ -192,7 +245,8 @@ export function injectRemoteInput(evt: RemoteControlEvent, bounds?: DisplayBound
     user32.mouse_event(flag, 0, 0, 0, 0);
   } else if (evt.type === 'mouse-up') {
     isRemoteDragging = false;
-    user32.SetCursorPos(Math.round(bx + evt.x * bw), Math.round(by + evt.y * bh));
+    const p = toPhysicalPoint(evt.x, evt.y, bounds);
+    user32.SetCursorPos(p.x, p.y);
     const flag =
       evt.button === 'right'
         ? MOUSEEVENTF_RIGHTUP
@@ -200,18 +254,18 @@ export function injectRemoteInput(evt: RemoteControlEvent, bounds?: DisplayBound
           ? MOUSEEVENTF_MIDDLEUP
           : MOUSEEVENTF_LEFTUP;
     user32.mouse_event(flag, 0, 0, 0, 0);
-
-    // Tıklama tamamlandıktan hemen sonra yerel kullanıcının imlecini eski yerine geri koy
-    if (savedLocalCursor) {
-      const restore = savedLocalCursor;
-      savedLocalCursor = null;
-      setTimeout(() => {
-        user32?.SetCursorPos(restore.x, restore.y);
-      }, 15);
-    }
+    scheduleRestoreLocalCursor(12);
   } else if (evt.type === 'mouse-wheel') {
     const delta = evt.deltaY > 0 ? -120 : 120;
-    user32.mouse_event(MOUSEEVENTF_WHEEL, 0, 0, delta, 0);
+    if (typeof evt.x === 'number' && typeof evt.y === 'number') {
+      captureLocalCursorIfIdle();
+      const p = toPhysicalPoint(evt.x, evt.y, bounds);
+      user32.SetCursorPos(p.x, p.y);
+      user32.mouse_event(MOUSEEVENTF_WHEEL, 0, 0, delta, 0);
+      scheduleRestoreLocalCursor(12);
+    } else {
+      user32.mouse_event(MOUSEEVENTF_WHEEL, 0, 0, delta, 0);
+    }
   } else if (evt.type === 'key-down') {
     const special = keyToSpecialVk(evt.key);
     if (special !== null) {

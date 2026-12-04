@@ -16,6 +16,18 @@ contextBridge.exposeInMainWorld('aysDesktop', {
   startRemoteCursor: (label: string): Promise<void> =>
     ipcRenderer.invoke('ays:cursor-start', label),
   stopRemoteCursor: (): Promise<void> => ipcRenderer.invoke('ays:cursor-stop'),
+  openHostToolbar: (peerLabel: string, controlEnabled: boolean): Promise<void> =>
+    ipcRenderer.invoke('ays:toolbar-open', peerLabel, controlEnabled),
+  updateHostToolbar: (controlEnabled: boolean): Promise<void> =>
+    ipcRenderer.invoke('ays:toolbar-update', controlEnabled),
+  closeHostToolbar: (): Promise<void> => ipcRenderer.invoke('ays:toolbar-close'),
+  onHostToolbarAction: (cb: (action: 'disconnect' | 'toggle-chat' | 'toggle-control') => void): (() => void) => {
+    const handler = (_e: Electron.IpcRendererEvent, action: 'disconnect' | 'toggle-chat' | 'toggle-control') => {
+      cb(action);
+    };
+    ipcRenderer.on('ays:host-toolbar-action', handler);
+    return () => ipcRenderer.removeListener('ays:host-toolbar-action', handler);
+  },
   saveReceivedFile: (fileName: string, dataBase64: string): Promise<string> =>
     ipcRenderer.invoke('ays:save-file', fileName, dataBase64),
   checkUpdate: (): Promise<{ hasUpdate: boolean; latestVersion?: string; downloadUrl?: string }> =>

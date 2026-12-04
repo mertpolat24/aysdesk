@@ -189,6 +189,23 @@ test('AysSignalingServer: ID kaydı, heartbeat, şifreli gizlilik yetkisi ve kap
   const endMsg = (await endP) as Extract<SignalMessage, { type: 'session-end' }>;
   assert.equal(endMsg.sessionId, incoming.sessionId);
 
+  // Yeni bağlantı isteği gönderilip onaylanmadan iptal edilirse Host'a connect-cancel gitmeli
+  const viewer2Ws = new WebSocket(wsUrl);
+  await new Promise<void>((r) => viewer2Ws.once('open', () => r()));
+  const v2RegP = waitMsg(viewer2Ws, 'registered');
+  viewer2Ws.send(JSON.stringify({ type: 'register', displayName: 'Viewer2', platform: 'web' }));
+  await v2RegP;
+
+  const inc2P = waitMsg(hostWs, 'incoming-request');
+  viewer2Ws.send(JSON.stringify({ type: 'connect-request', targetId: hostReg.id, requesterName: 'Viewer2' }));
+  const inc2 = (await inc2P) as Extract<SignalMessage, { type: 'incoming-request' }>;
+
+  const cancelP = waitMsg(hostWs, 'connect-cancel');
+  viewer2Ws.send(JSON.stringify({ type: 'connect-cancel', targetId: hostReg.id }));
+  const cancelMsg = (await cancelP) as Extract<SignalMessage, { type: 'connect-cancel' }>;
+  assert.equal(cancelMsg.sessionId, inc2.sessionId);
+
+  viewer2Ws.close();
   hostWs.close();
   await new Promise<void>((resolve) => srv.close(() => resolve()));
 });

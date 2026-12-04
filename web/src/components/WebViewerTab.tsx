@@ -90,6 +90,7 @@ export const WebViewerTab: React.FC<Props> = ({ initialTargetId = '', serverUrl 
   const [activePeerId, setActivePeerId] = useState('');
   const [remoteStream, setRemoteStream] = useState<MediaStream | null>(null);
   const [incoming, setIncoming] = useState<IncomingReq | null>(null);
+  const [pendingOutgoing, setPendingOutgoing] = useState<{ targetId: string } | null>(null);
   const [perms, setPerms] = useState<SessionPermissions>({
     controlInput: true,
     clipboard: true,
@@ -133,6 +134,7 @@ export const WebViewerTab: React.FC<Props> = ({ initialTargetId = '', serverUrl 
 
   const wsRef = useRef<WebSocket | null>(null);
   const pingSentAtRef = useRef<number | null>(null);
+  const pingSamplesRef = useRef<number[]>([]);
   const pcRef = useRef<RTCPeerConnection | null>(null);
   const dcRef = useRef<RTCDataChannel | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -541,6 +543,8 @@ export const WebViewerTab: React.FC<Props> = ({ initialTargetId = '', serverUrl 
         setWsConnected(false);
         setPingMs(null);
         pingSentAtRef.current = null;
+        pingSamplesRef.current = [];
+        setPendingOutgoing(null);
         if (heartbeatTimer) {
           window.clearInterval(heartbeatTimer);
           heartbeatTimer = null;
@@ -560,7 +564,11 @@ export const WebViewerTab: React.FC<Props> = ({ initialTargetId = '', serverUrl 
         if (msg.type === 'pong') {
           if (pingSentAtRef.current !== null) {
             const rtt = Math.max(1, Math.round(performance.now() - pingSentAtRef.current));
-            setPingMs(rtt);
+            pingSamplesRef.current = [...pingSamplesRef.current.slice(-4), rtt];
+            const avg = Math.round(
+              pingSamplesRef.current.reduce((a, b) => a + b, 0) / pingSamplesRef.current.length,
+            );
+            setPingMs(avg);
             pingSentAtRef.current = null;
           }
           return;
@@ -571,8 +579,12 @@ export const WebViewerTab: React.FC<Props> = ({ initialTargetId = '', serverUrl 
           localStorage.setItem('aysdesk_web_id', msg.id);
           if (msg.iceServers?.length) iceServersRef.current = msg.iceServers;
         } else if (msg.type === 'error') {
+          setPendingOutgoing(null);
           setErrorText(msg.message);
           setStatusText('Hazır');
+        } else if (msg.type === 'connect-cancel') {
+          setIncoming((curr) => (curr && (!msg.sessionId || curr.sessionId === msg.sessionId) ? null : curr));
+          showToast(msg.reason || 'Bağlantı isteği karşı tarafça iptal edildi.');
         } else if (msg.type === 'incoming-request') {
           setIncoming({
             sessionId: msg.sessionId,
@@ -582,6 +594,7 @@ export const WebViewerTab: React.FC<Props> = ({ initialTargetId = '', serverUrl 
             passwordValid: msg.passwordValid,
           });
         } else if (msg.type === 'connect-response') {
+          setPendingOutgoing(null);
           if (!msg.accepted) {
             setErrorText(msg.reason || 'Bağlantı isteği reddedildi.');
             setStatusText('Hazır');
@@ -680,13 +693,26 @@ export const WebViewerTab: React.FC<Props> = ({ initialTargetId = '', serverUrl 
     setTargetId(formatAysId(clean));
     pendingTargetIdRef.current = clean;
     pendingPasswordRef.current = passInput || '';
-    setStatusText(`${formatAysId(clean)} cihazına bağlanılıyor...`);
+    setPendingOutgoing({ targetId: clean });
+    setStatusText(`${formatAysId(clean)} cihazının onayı bekleniyor...`);
     sendSignal({
       type: 'connect-request',
       targetId: clean,
       requesterName: browserLabel,
       password: passInput || undefined,
     });
+  };
+
+  const handleCancelOutgoing = () => {
+    if (!pendingOutgoing) return;
+    sendSignal({
+      type: 'connect-cancel',
+      targetId: pendingOutgoing.targetId,
+      reason: 'İstek gönderen kişi bağlantıyı iptal etti.',
+    });
+    setPendingOutgoing(null);
+    pendingTargetIdRef.current = '';
+    setStatusText('Çevrimiçi · Bağlantıya hazır');
   };
 
   const handleConnect = (e: React.FormEvent) => {
@@ -1317,7 +1343,10 @@ export const WebViewerTab: React.FC<Props> = ({ initialTargetId = '', serverUrl 
               const { x, y } = getNormalizedCoords(e);
               sendControl({ type: 'mouse-up', button: buttonName(e.button), x, y });
             }}
-            onWheel={(e) => sendControl({ type: 'mouse-wheel', deltaX: e.deltaX, deltaY: e.deltaY })}
+            onWheel={(e) => {
+              const { x, y } = getNormalizedCoords(e);
+              sendControl({ type: 'mouse-wheel', deltaX: e.deltaX, deltaY: e.deltaY, x, y });
+            }}
             onKeyDown={(e) => {
               if (e.key === 'Escape' && document.fullscreenElement) return;
               e.preventDefault();
@@ -1336,7 +1365,7 @@ export const WebViewerTab: React.FC<Props> = ({ initialTargetId = '', serverUrl 
               e.preventDefault();
               sendControl({ type: 'key-up', key: e.key, code: e.code });
             }}
-            className={`w-full object-contain cursor-default focus:outline-none transition-transform duration-75 ${
+            className={`w-full object-contain cursor-none focus:outline-none transition-transform duration-75 ${
               isFullscreen ? 'h-full max-h-full' : 'max-h-[75vh]'
             }`}
           />
@@ -1481,15 +1510,7 @@ export const WebViewerTab: React.FC<Props> = ({ initialTargetId = '', serverUrl 
               <span className="text-xs font-semibold uppercase tracking-wider text-[#8E8E93]">
                 Bu Oturumun Adresi
               </span>
-              <div
-                className="relative group inline-flex items-center cursor-default"
-                onMouseEnter={() => {
-                  if (wsConnected) {
-                    pingSentAtRef.current = performance.now();
-                    sendSignal({ type: 'ping' });
-                  }
-                }}
-              >
+              <div className="relative group inline-flex items-center cursor-default">
                 <span
                   className={`inline-flex items-center gap-1.5 text-xs font-medium ${
                     !wsConnected
@@ -1520,7 +1541,7 @@ export const WebViewerTab: React.FC<Props> = ({ initialTargetId = '', serverUrl 
                     {!wsConnected
                       ? 'Bağlantı yok'
                       : pingMs !== null
-                        ? `Ping: ${pingMs} ms`
+                        ? `Ort. Ping: ${pingMs} ms`
                         : 'Ping ölçülüyor...'}
                   </span>
                 </div>
@@ -1802,6 +1823,35 @@ export const WebViewerTab: React.FC<Props> = ({ initialTargetId = '', serverUrl 
               </button>
             </div>
           </form>
+        </div>
+      )}
+
+      {/* Giden Bağlantı İsteği — Onay Bekleniyor Modalı */}
+      {pendingOutgoing && (
+        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-md flex items-center justify-center p-4">
+          <div className="w-full max-w-sm rounded-[26px] bg-white dark:bg-[#1C1C1E] border border-black/[0.08] dark:border-white/10 p-6 shadow-2xl text-center space-y-4">
+            <div className="mx-auto h-12 w-12 rounded-full bg-[#0A84FF]/15 flex items-center justify-center">
+              <div className="h-6 w-6 rounded-full border-2 border-[#0A84FF] border-t-transparent animate-spin" />
+            </div>
+            <div>
+              <h3 className="text-base font-semibold text-[#1D1D1F] dark:text-[#F5F5F7]">
+                Onay Bekleniyor...
+              </h3>
+              <p className="text-xs text-[#6E6E73] dark:text-[#A1A1A6] mt-1.5 leading-relaxed">
+                <span className="font-mono font-semibold text-[#1D1D1F] dark:text-white tabular-nums">
+                  {formatAysId(pendingOutgoing.targetId)}
+                </span>{' '}
+                adresli cihazın bağlantı isteğinizi onaylaması bekleniyor.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={handleCancelOutgoing}
+              className="w-full rounded-full bg-[#FF453A]/15 hover:bg-[#FF453A]/25 text-[#FF3B30] dark:text-[#FF6961] py-2.5 text-xs font-semibold transition"
+            >
+              İsteği İptal Et
+            </button>
+          </div>
         </div>
       )}
 

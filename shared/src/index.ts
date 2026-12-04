@@ -149,6 +149,12 @@ export type SignalMessage =
       candidate: unknown;
     }
   | {
+      type: 'connect-cancel';
+      targetId: string;
+      sessionId?: string;
+      reason?: string;
+    }
+  | {
       type: 'session-end';
       sessionId: string;
       targetId: string;
@@ -166,7 +172,7 @@ export type RemoteControlEvent =
   | { type: 'mouse-move'; x: number; y: number }
   | { type: 'mouse-down'; button: 'left' | 'right' | 'middle'; x: number; y: number }
   | { type: 'mouse-up'; button: 'left' | 'right' | 'middle'; x: number; y: number }
-  | { type: 'mouse-wheel'; deltaX: number; deltaY: number }
+  | { type: 'mouse-wheel'; deltaX: number; deltaY: number; x?: number; y?: number }
   | { type: 'key-down'; key: string; code: string; ctrl?: boolean; alt?: boolean; shift?: boolean; meta?: boolean }
   | { type: 'key-up'; key: string; code: string }
   | { type: 'clipboard-sync'; text: string }

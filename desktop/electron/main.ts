@@ -18,6 +18,7 @@ import { loadEffectiveBranding, saveUserServerSettings } from './config';
 import {
   excludeWindowFromCapture,
   injectRemoteInput,
+  resetRemoteInputState,
   wakeDisplay,
   type DisplayBounds,
 } from './input';
@@ -25,6 +26,7 @@ import {
 let mainWindow: BrowserWindow | null = null;
 let privacyWindows: BrowserWindow[] = [];
 let cursorWindow: BrowserWindow | null = null;
+let hostToolbarWindow: BrowserWindow | null = null;
 let activeScreenIndex = 0;
 let currentCursorLabel = 'Uzak Kullanıcı';
 let powerBlockerId: number | null = null;
@@ -32,6 +34,43 @@ let powerBlockerId: number | null = null;
 function getDisplayBounds(index: number): DisplayBounds {
   const displays = screen.getAllDisplays();
   const d = displays[index] || screen.getPrimaryDisplay();
+  return {
+    x: d.bounds.x,
+    y: d.bounds.y,
+    width: d.bounds.width,
+    height: d.bounds.height,
+  };
+}
+
+/**
+ * Windows Win32 SetCursorPos fiziksel piksel bekler; Electron d.bounds ise DIP (mantıksal piksel) döner.
+ * %125 / %150 DPI ölçeklemede sol-üst kaymayı önlemek için dipToScreenRect ile fiziksel sınıra çeviriyoruz.
+ */
+function getPhysicalDisplayBounds(index: number): DisplayBounds {
+  const displays = screen.getAllDisplays();
+  const d = displays[index] || screen.getPrimaryDisplay();
+  if (process.platform === 'win32') {
+    try {
+      const phys = screen.dipToScreenRect(null, d.bounds);
+      if (phys.width > 0 && phys.height > 0) {
+        return {
+          x: phys.x,
+          y: phys.y,
+          width: phys.width,
+          height: phys.height,
+        };
+      }
+    } catch {
+      // fallback below
+    }
+    const sf = d.scaleFactor || 1;
+    return {
+      x: Math.round(d.bounds.x * sf),
+      y: Math.round(d.bounds.y * sf),
+      width: Math.round(d.bounds.width * sf),
+      height: Math.round(d.bounds.height * sf),
+    };
+  }
   return {
     x: d.bounds.x,
     y: d.bounds.y,
@@ -87,16 +126,219 @@ function openRemoteCursorOverlay(label: string, displayIndex = activeScreenIndex
 function moveRemoteCursor(normX: number, normY: number, clicking = false) {
   if (!cursorWindow || cursorWindow.isDestroyed()) return;
   const bounds = cursorWindow.getBounds();
-  const px = Math.round(normX * bounds.width);
-  const py = Math.round(normY * bounds.height);
+  // SVG ok ucu (4, 2.5) piksel içeride olduğu için hotspot'u tam uca hizala
+  const px = Math.round(Math.max(0, Math.min(1, normX)) * Math.max(1, bounds.width - 1)) - 4;
+  const py = Math.round(Math.max(0, Math.min(1, normY)) * Math.max(1, bounds.height - 1)) - 2;
   cursorWindow.webContents.executeJavaScript(`window.__moveCursor(${px},${py},${clicking})`).catch(() => {});
 }
 
 function closeRemoteCursorOverlay() {
+  resetRemoteInputState();
   if (cursorWindow && !cursorWindow.isDestroyed()) {
     cursorWindow.destroy();
   }
   cursorWindow = null;
+}
+
+function resolveToolbarLogoDataUrl(branding: ReturnType<typeof loadEffectiveBranding>): string {
+  if (branding.logoDataUrl && branding.logoDataUrl.startsWith('data:image/')) {
+    return branding.logoDataUrl;
+  }
+  const svgCandidates = [
+    path.join(__dirname, '../dist/alaca-logo.svg'),
+    path.join(__dirname, '../public/alaca-logo.svg'),
+  ];
+  for (const p of svgCandidates) {
+    if (fs.existsSync(p)) {
+      try {
+        const b64 = fs.readFileSync(p).toString('base64');
+        return `data:image/svg+xml;base64,${b64}`;
+      } catch {
+        // ignore
+      }
+    }
+  }
+  return '';
+}
+
+function closeHostToolbar() {
+  if (hostToolbarWindow && !hostToolbarWindow.isDestroyed()) {
+    hostToolbarWindow.destroy();
+  }
+  hostToolbarWindow = null;
+}
+
+function openHostToolbar(peerLabel: string, controlEnabled: boolean) {
+  closeHostToolbar();
+  const branding = loadEffectiveBranding();
+  const logoSrc = resolveToolbarLogoDataUrl(branding);
+  const primary = screen.getPrimaryDisplay();
+  const expandedW = 448;
+  const expandedH = 54;
+  const startX = Math.round(primary.workArea.x + (primary.workArea.width - expandedW) / 2);
+  const startY = primary.workArea.y + 10;
+  const safePeer = peerLabel.replace(/[<>&"']/g, '').slice(0, 26) || 'Uzak Kullanıcı';
+
+  hostToolbarWindow = new BrowserWindow({
+    x: startX,
+    y: startY,
+    width: expandedW,
+    height: expandedH,
+    frame: false,
+    transparent: true,
+    alwaysOnTop: true,
+    skipTaskbar: true,
+    resizable: false,
+    hasShadow: false,
+    focusable: true,
+    webPreferences: {
+      nodeIntegration: true,
+      contextIsolation: false,
+    },
+  });
+
+  hostToolbarWindow.setAlwaysOnTop(true, 'screen-saver');
+  hostToolbarWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+  excludeWindowFromCapture(hostToolbarWindow.getNativeWindowHandle());
+
+  const html = `<!doctype html>
+<html>
+<head>
+<meta charset="utf-8" />
+<style>
+  * { box-sizing: border-box; user-select: none; -webkit-user-select: none; font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", sans-serif; }
+  html, body { margin: 0; padding: 0; background: transparent; overflow: hidden; width: 100%; height: 100%; display: flex; align-items: center; justify-content: center; }
+  .pill {
+    display: flex; align-items: center; gap: 8px; height: 46px; padding: 0 10px 0 8px;
+    border-radius: 999px; background: rgba(24, 24, 28, 0.90); color: #F5F5F7;
+    border: 1px solid rgba(255, 255, 255, 0.16); box-shadow: 0 10px 28px rgba(0,0,0,0.42);
+    backdrop-filter: blur(22px); cursor: grab;
+  }
+  .pill:active { cursor: grabbing; }
+  .logo-btn {
+    width: 30px; height: 30px; border-radius: 999px; border: 1px solid rgba(255,255,255,0.16);
+    background: rgba(255,255,255,0.95); display: flex; align-items: center; justify-content: center;
+    padding: 4px; cursor: pointer; flex-shrink: 0; position: relative;
+  }
+  .logo-btn img { width: 100%; height: 100%; object-fit: contain; pointer-events: none; }
+  .dot { width: 7px; height: 7px; border-radius: 50%; background: #30D158; flex-shrink: 0; box-shadow: 0 0 8px rgba(48,209,88,0.8); }
+  .info { display: flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 500; white-space: nowrap; max-width: 155px; overflow: hidden; text-overflow: ellipsis; }
+  .timer { font-variant-numeric: tabular-nums; font-size: 11px; color: #A1A1A6; background: rgba(255,255,255,0.08); padding: 2px 7px; border-radius: 999px; flex-shrink: 0; }
+  .btn {
+    border: 0; border-radius: 999px; height: 28px; padding: 0 10px; font-size: 11px; font-weight: 600;
+    cursor: pointer; display: inline-flex; align-items: center; gap: 4px; transition: opacity .15s, background .15s;
+    color: #F5F5F7; background: rgba(255,255,255,0.12); flex-shrink: 0;
+  }
+  .btn:hover { background: rgba(255,255,255,0.22); }
+  .btn-warn { background: rgba(255,159,10,0.26); color: #FFD60A; }
+  .btn-red { background: #FF453A; color: #fff; padding: 0 12px; }
+  .btn-red:hover { background: #FF3B30; }
+  .btn-icon { width: 28px; padding: 0; justify-content: center; }
+  .mini {
+    width: 46px; height: 46px; border-radius: 999px; background: rgba(24,24,28,0.92);
+    border: 1.5px solid rgba(255,255,255,0.22); box-shadow: 0 8px 24px rgba(0,0,0,0.45);
+    display: none; align-items: center; justify-content: center; cursor: grab; position: relative;
+  }
+  .mini:active { cursor: grabbing; }
+  .mini-inner { width: 32px; height: 32px; border-radius: 999px; background: #fff; padding: 5px; display: flex; align-items: center; justify-content: center; }
+  .mini-inner img { width: 100%; height: 100%; object-fit: contain; pointer-events: none; }
+  .mini-dot { position: absolute; right: 2px; bottom: 2px; width: 10px; height: 10px; border-radius: 50%; background: #30D158; border: 2px solid #18181C; }
+</style>
+</head>
+<body>
+  <div id="pill" class="pill">
+    <div id="logoCollapse" class="logo-btn" title="İkona küçült">
+      ${logoSrc ? `<img src="${logoSrc}" alt="logo" />` : '<span style="color:#0A84FF;font-weight:700;font-size:12px">A</span>'}
+    </div>
+    <span class="dot"></span>
+    <span class="info" title="${safePeer}">${safePeer}</span>
+    <span id="timer" class="timer">00:00</span>
+    <button id="btnChat" class="btn" title="Sohbet & Dosya">Sohbet</button>
+    <button id="btnCtrl" class="btn ${controlEnabled ? '' : 'btn-warn'}" title="Uzaktan kontrol iznini aç/kapat">${controlEnabled ? 'Kontrol' : 'Duraklat'}</button>
+    <button id="btnMin" class="btn btn-icon" title="Küçült">—</button>
+    <button id="btnEnd" class="btn btn-red" title="Bağlantıyı kes">Kes</button>
+  </div>
+
+  <div id="mini" class="mini" title="Toolbar'ı genişlet (sürükleyerek taşıyabilirsin)">
+    <div class="mini-inner">
+      ${logoSrc ? `<img src="${logoSrc}" alt="logo" />` : '<span style="color:#0A84FF;font-weight:700;font-size:13px">A</span>'}
+    </div>
+    <span class="mini-dot"></span>
+  </div>
+
+  <script>
+    const { ipcRenderer } = require('electron');
+    const pill = document.getElementById('pill');
+    const mini = document.getElementById('mini');
+    const timerEl = document.getElementById('timer');
+    const btnCtrl = document.getElementById('btnCtrl');
+    let collapsed = false;
+    const startedAt = Date.now();
+
+    setInterval(() => {
+      const s = Math.floor((Date.now() - startedAt) / 1000);
+      const mm = String(Math.floor(s / 60)).padStart(2, '0');
+      const ss = String(s % 60).padStart(2, '0');
+      timerEl.textContent = mm + ':' + ss;
+    }, 1000);
+
+    function setCollapsed(next) {
+      collapsed = next;
+      pill.style.display = collapsed ? 'none' : 'flex';
+      mini.style.display = collapsed ? 'flex' : 'none';
+      ipcRenderer.send('ays:toolbar-resize', collapsed);
+    }
+
+    window.__setControlEnabled = (enabled) => {
+      btnCtrl.textContent = enabled ? 'Kontrol' : 'Duraklat';
+      btnCtrl.classList.toggle('btn-warn', !enabled);
+    };
+
+    document.getElementById('btnChat').addEventListener('click', (e) => { e.stopPropagation(); ipcRenderer.send('ays:toolbar-action', 'toggle-chat'); });
+    btnCtrl.addEventListener('click', (e) => { e.stopPropagation(); ipcRenderer.send('ays:toolbar-action', 'toggle-control'); });
+    document.getElementById('btnMin').addEventListener('click', (e) => { e.stopPropagation(); setCollapsed(true); });
+    document.getElementById('logoCollapse').addEventListener('click', (e) => { e.stopPropagation(); setCollapsed(true); });
+    document.getElementById('btnEnd').addEventListener('click', (e) => { e.stopPropagation(); ipcRenderer.send('ays:toolbar-action', 'disconnect'); });
+
+    // Hem büyük toolbar hem küçük ikon için sürükleme + tıklama ayrımı
+    let dragging = false;
+    let moved = false;
+    let lastX = 0, lastY = 0;
+
+    function onDown(e) {
+      if (e.target.closest('button')) return;
+      dragging = true;
+      moved = false;
+      lastX = e.screenX;
+      lastY = e.screenY;
+    }
+    function onMove(e) {
+      if (!dragging) return;
+      const dx = e.screenX - lastX;
+      const dy = e.screenY - lastY;
+      if (Math.abs(dx) > 2 || Math.abs(dy) > 2) moved = true;
+      if (dx !== 0 || dy !== 0) {
+        lastX = e.screenX;
+        lastY = e.screenY;
+        ipcRenderer.send('ays:toolbar-move', dx, dy);
+      }
+    }
+    function onUp() {
+      if (dragging && collapsed && !moved) {
+        setCollapsed(false);
+      }
+      dragging = false;
+    }
+
+    pill.addEventListener('mousedown', onDown);
+    mini.addEventListener('mousedown', onDown);
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  </script>
+</body>
+</html>`;
+
+  hostToolbarWindow.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`);
 }
 
 function togglePrivacyWindows(enabled: boolean) {
@@ -174,11 +416,12 @@ function createWindow() {
   app.setName(branding.appName || 'AysDesk');
   const winIcon = resolveWindowIcon(branding);
 
+  const workAreaH = screen.getPrimaryDisplay().workAreaSize.height;
   mainWindow = new BrowserWindow({
     width: 1020,
-    height: 700,
-    minWidth: 800,
-    minHeight: 580,
+    height: Math.min(736, Math.max(620, workAreaH - 36)),
+    minWidth: 820,
+    minHeight: 600,
     icon: winIcon,
     title: `${branding.appName} — ${branding.poweredByText}`,
     backgroundColor: '#F5F5F7',
@@ -192,11 +435,13 @@ function createWindow() {
 
   mainWindow.on('close', () => {
     closeRemoteCursorOverlay();
+    closeHostToolbar();
     togglePrivacyWindows(false);
   });
 
   mainWindow.on('closed', () => {
     closeRemoteCursorOverlay();
+    closeHostToolbar();
     togglePrivacyWindows(false);
     mainWindow = null;
     app.quit();
@@ -252,6 +497,41 @@ app.whenReady().then(() => {
       powerSaveBlocker.stop(powerBlockerId);
     }
     powerBlockerId = null;
+  });
+  ipcMain.handle('ays:toolbar-open', (_e, peerLabel: string, controlEnabled: boolean) => {
+    openHostToolbar(peerLabel, controlEnabled);
+  });
+  ipcMain.handle('ays:toolbar-update', (_e, controlEnabled: boolean) => {
+    if (hostToolbarWindow && !hostToolbarWindow.isDestroyed()) {
+      hostToolbarWindow.webContents
+        .executeJavaScript(`window.__setControlEnabled(${Boolean(controlEnabled)})`)
+        .catch(() => {});
+    }
+  });
+  ipcMain.handle('ays:toolbar-close', () => {
+    closeHostToolbar();
+  });
+  ipcMain.on('ays:toolbar-move', (_e, dx: number, dy: number) => {
+    if (!hostToolbarWindow || hostToolbarWindow.isDestroyed()) return;
+    const b = hostToolbarWindow.getBounds();
+    hostToolbarWindow.setBounds({ x: Math.round(b.x + dx), y: Math.round(b.y + dy), width: b.width, height: b.height });
+  });
+  ipcMain.on('ays:toolbar-resize', (_e, collapsed: boolean) => {
+    if (!hostToolbarWindow || hostToolbarWindow.isDestroyed()) return;
+    const b = hostToolbarWindow.getBounds();
+    const nextW = collapsed ? 54 : 448;
+    const nextH = 54;
+    // Ortayı koruyarak küçült/büyüt
+    const nextX = Math.round(b.x + (b.width - nextW) / 2);
+    hostToolbarWindow.setBounds({ x: nextX, y: b.y, width: nextW, height: nextH });
+  });
+  ipcMain.on('ays:toolbar-action', (_e, action: 'disconnect' | 'toggle-chat' | 'toggle-control') => {
+    if (action === 'toggle-chat') {
+      bringMainWindowToFront();
+    }
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('ays:host-toolbar-action', action);
+    }
   });
   ipcMain.handle('ays:save-file', (_e, fileName: string, dataBase64: string) => {
     const safeName = path.basename(fileName).replace(/[<>:"/\\|?*]/g, '_');
@@ -383,7 +663,7 @@ app.whenReady().then(() => {
       togglePrivacyWindows(evt.enabled);
       return;
     }
-    const bounds = getDisplayBounds(activeScreenIndex);
+    const physicalBounds = getPhysicalDisplayBounds(activeScreenIndex);
     if (evt.type === 'mouse-move') {
       moveRemoteCursor(evt.x, evt.y, false);
     } else if (evt.type === 'mouse-down') {
@@ -391,7 +671,7 @@ app.whenReady().then(() => {
     } else if (evt.type === 'mouse-up') {
       moveRemoteCursor(evt.x, evt.y, false);
     }
-    injectRemoteInput(evt, bounds);
+    injectRemoteInput(evt, physicalBounds);
   });
 
   createWindow();
@@ -404,10 +684,12 @@ app.whenReady().then(() => {
 app.on('before-quit', () => {
   togglePrivacyWindows(false);
   closeRemoteCursorOverlay();
+  closeHostToolbar();
 });
 
 app.on('window-all-closed', () => {
   togglePrivacyWindows(false);
   closeRemoteCursorOverlay();
+  closeHostToolbar();
   if (process.platform !== 'darwin') app.quit();
 });

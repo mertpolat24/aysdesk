@@ -19,6 +19,22 @@ jobs:
       - run: npm install
       - run: npm run build:all
       - run: npm run build:template-exe
+      - name: Authenticode Sign (when SIGN_PFX_BASE64 secret is configured)
+        shell: pwsh
+        env:
+          SIGN_PFX_BASE64: ${{ secrets.SIGN_PFX_BASE64 }}
+          SIGN_PFX_PASSWORD: ${{ secrets.SIGN_PFX_PASSWORD }}
+        run: |
+          if (-not $env:SIGN_PFX_BASE64) {
+            Write-Host "SIGN_PFX_BASE64 secret not set; skipping Authenticode code signing."
+            exit 0
+          }
+          $pfxPath = Join-Path $env:RUNNER_TEMP "codesign.pfx"
+          [IO.File]::WriteAllBytes($pfxPath, [Convert]::FromBase64String($env:SIGN_PFX_BASE64))
+          $securePass = ConvertTo-SecureString $env:SIGN_PFX_PASSWORD -AsPlainText -Force
+          $cert = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2($pfxPath, $securePass)
+          Set-AuthenticodeSignature -FilePath "server/templates/AysDesk-template.exe" -Certificate $cert -HashAlgorithm SHA256 -TimestampServer "http://timestamp.digicert.com" | Format-List Status, StatusMessage
+          Remove-Item -Force $pfxPath
       - name: Prepare AysDesk.exe alias for auto-updater
         shell: pwsh
         run: Copy-Item -Path server/templates/AysDesk-template.exe -Destination server/templates/AysDesk.exe -Force

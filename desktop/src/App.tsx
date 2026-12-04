@@ -48,6 +48,10 @@ declare global {
       setPrivacyScreen: (enabled: boolean) => Promise<boolean>;
       startRemoteCursor: (label: string) => Promise<void>;
       stopRemoteCursor: () => Promise<void>;
+      openHostToolbar: (peerLabel: string, controlEnabled: boolean) => Promise<void>;
+      updateHostToolbar: (controlEnabled: boolean) => Promise<void>;
+      closeHostToolbar: () => Promise<void>;
+      onHostToolbarAction: (cb: (action: 'disconnect' | 'toggle-chat' | 'toggle-control') => void) => () => void;
       saveReceivedFile: (fileName: string, dataBase64: string) => Promise<string>;
       checkUpdate: () => Promise<{ hasUpdate: boolean; latestVersion?: string; downloadUrl?: string }>;
       installUpdate: (downloadUrl: string) => Promise<{ ok: boolean; reason?: string }>;
@@ -146,6 +150,7 @@ export default function App() {
   } | null>(null);
 
   const [incoming, setIncoming] = useState<IncomingReq | null>(null);
+  const [pendingOutgoing, setPendingOutgoing] = useState<{ targetId: string } | null>(null);
   const [perms, setPerms] = useState<SessionPermissions>(DEFAULT_BRANDING.defaultPermissions);
   const [sessionRole, setSessionRole] = useState<'host' | 'viewer' | null>(null);
   const [activePeerId, setActivePeerId] = useState('');
@@ -163,6 +168,7 @@ export default function App() {
 
   const wsRef = useRef<WebSocket | null>(null);
   const pingSentAtRef = useRef<number | null>(null);
+  const pingSamplesRef = useRef<number[]>([]);
   const pcRef = useRef<RTCPeerConnection | null>(null);
   const dcRef = useRef<RTCDataChannel | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -336,6 +342,7 @@ export default function App() {
     fileBuffersRef.current.clear();
     window.aysDesktop?.setPrivacyScreen(false);
     window.aysDesktop?.stopRemoteCursor();
+    window.aysDesktop?.closeHostToolbar();
     setRemoteStream(null);
     setPrivacyEnabled(false);
     setCanUsePrivacy(false);
@@ -556,7 +563,9 @@ export default function App() {
       setSessionRole('host');
       setIncoming(null);
       setStatusText(`Aktif oturum · ${req.requesterName} (${formatAysId(req.fromId)}) bağlı`);
-      window.aysDesktop?.startRemoteCursor(req.requesterName || formatAysId(req.fromId));
+      const peerLabel = req.requesterName || formatAysId(req.fromId);
+      window.aysDesktop?.startRemoteCursor(peerLabel);
+      window.aysDesktop?.openHostToolbar(peerLabel, permsRef.current.controlInput);
 
       const pc = createPc(req.fromId, req.sessionId);
       stream.getTracks().forEach((t) => pc.addTrack(t, stream));
@@ -634,6 +643,8 @@ export default function App() {
         setWsConnected(false);
         setPingMs(null);
         pingSentAtRef.current = null;
+        pingSamplesRef.current = [];
+        setPendingOutgoing(null);
         if (heartbeatTimer) {
           window.clearInterval(heartbeatTimer);
           heartbeatTimer = null;
@@ -653,7 +664,11 @@ export default function App() {
         if (msg.type === 'pong') {
           if (pingSentAtRef.current !== null) {
             const rtt = Math.max(1, Math.round(performance.now() - pingSentAtRef.current));
-            setPingMs(rtt);
+            pingSamplesRef.current = [...pingSamplesRef.current.slice(-4), rtt];
+            const avg = Math.round(
+              pingSamplesRef.current.reduce((a, b) => a + b, 0) / pingSamplesRef.current.length,
+            );
+            setPingMs(avg);
             pingSentAtRef.current = null;
           }
           return;
@@ -663,7 +678,11 @@ export default function App() {
           localStorage.setItem('aysdesk_desktop_id', msg.id);
           if (msg.iceServers?.length) iceRef.current = msg.iceServers;
         } else if (msg.type === 'error') {
+          setPendingOutgoing(null);
           setErrorText(msg.message);
+        } else if (msg.type === 'connect-cancel') {
+          setIncoming((curr) => (curr && (!msg.sessionId || curr.sessionId === msg.sessionId) ? null : curr));
+          showToast(msg.reason || 'Bağlantı isteği karşı tarafça iptal edildi.');
         } else if (msg.type === 'incoming-request') {
           if (!isIpAllowedClient(msg.requesterIp, brandingRef.current)) {
             sendSignal({
@@ -682,6 +701,7 @@ export default function App() {
             setIncoming(msg);
           }
         } else if (msg.type === 'connect-response') {
+          setPendingOutgoing(null);
           if (!msg.accepted) {
             setErrorText(msg.reason || 'Bağlantı reddedildi.');
             return;
@@ -765,12 +785,25 @@ export default function App() {
     pendingTargetIdRef.current = clean;
     pendingPasswordRef.current = usePass || '';
     if (overrideId) setTargetId(formatAysId(clean));
+    setPendingOutgoing({ targetId: clean });
     sendSignal({
       type: 'connect-request',
       targetId: clean,
       requesterName: hostname,
       password: usePass || undefined,
     });
+  };
+
+  const handleCancelOutgoing = () => {
+    if (!pendingOutgoing) return;
+    sendSignal({
+      type: 'connect-cancel',
+      targetId: pendingOutgoing.targetId,
+      reason: 'İstek gönderen kişi bağlantıyı iptal etti.',
+    });
+    setPendingOutgoing(null);
+    pendingTargetIdRef.current = '';
+    setStatusText('Çevrimiçi · Bağlantıya hazır');
   };
 
   const sendFile = async (file: File, delivery: 'chat' | 'direct') => {
@@ -836,6 +869,24 @@ export default function App() {
     cleanupPeer();
     setStatusText('Çevrimiçi · Bağlantıya hazır');
   };
+
+  useEffect(() => {
+    if (!window.aysDesktop?.onHostToolbarAction) return;
+    return window.aysDesktop.onHostToolbarAction((action) => {
+      if (action === 'disconnect') {
+        handleDisconnect();
+      } else if (action === 'toggle-chat') {
+        setChatOpen(true);
+      } else if (action === 'toggle-control') {
+        setPerms((prev) => {
+          const next = { ...prev, controlInput: !prev.controlInput };
+          window.aysDesktop?.updateHostToolbar(next.controlInput);
+          showToast(next.controlInput ? 'Uzaktan kontrol tekrar açıldı.' : 'Uzaktan kontrol duraklatıldı.');
+          return next;
+        });
+      }
+    });
+  }, []);
 
   const saveSettings = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -1013,7 +1064,11 @@ export default function App() {
                 y: pt.y,
               });
             }}
-            onWheel={(e) => sendControl({ type: 'mouse-wheel', deltaX: e.deltaX, deltaY: e.deltaY })}
+            onWheel={(e) => {
+              const r = e.currentTarget.getBoundingClientRect();
+              const pt = normalizeVideoPointer(e.clientX, e.clientY, r, e.currentTarget.videoWidth, e.currentTarget.videoHeight);
+              sendControl({ type: 'mouse-wheel', deltaX: e.deltaX, deltaY: e.deltaY, x: pt.x, y: pt.y });
+            }}
             onKeyDown={(e) => {
               if (e.key === 'Escape' && document.fullscreenElement) return;
               e.preventDefault();
@@ -1024,7 +1079,7 @@ export default function App() {
               e.preventDefault();
               sendControl({ type: 'key-up', key: e.key, code: e.code });
             }}
-            className="max-w-full max-h-full object-contain cursor-default focus:outline-none"
+            className="max-w-full max-h-full object-contain cursor-none focus:outline-none"
           />
 
           {toastText && (
@@ -1114,9 +1169,9 @@ export default function App() {
   }
 
   return (
-    <div className="min-h-screen flex flex-col bg-[#F5F5F7] text-[#1D1D1F]">
+    <div className="h-screen overflow-hidden flex flex-col bg-[#F5F5F7] text-[#1D1D1F]">
       {/* Üst Çubuk */}
-      <header className="px-6 h-16 bg-white/80 backdrop-blur-xl border-b border-black/[0.06] flex items-center justify-between">
+      <header className="px-5 h-14 shrink-0 bg-white/80 backdrop-blur-xl border-b border-black/[0.06] flex items-center justify-between">
         <div className="flex items-center gap-3">
           {branding.logoDataUrl ? (
             <img src={branding.logoDataUrl} alt="logo" className="h-9 w-9 rounded-xl object-contain" />
@@ -1168,9 +1223,9 @@ export default function App() {
       </header>
 
       {/* Ana İçerik */}
-      <main className="flex-1 max-w-4xl w-full mx-auto px-6 py-7 space-y-6">
+      <main className="flex-1 min-h-0 max-w-4xl w-full mx-auto px-5 py-4 flex flex-col gap-4 overflow-hidden">
         {disconnectAlert && (
-          <div className="flex items-center justify-between gap-3 rounded-2xl bg-[#FF3B30]/12 border border-[#FF3B30]/30 px-4 py-3 text-xs font-medium text-[#D70015]">
+          <div className="shrink-0 flex items-center justify-between gap-3 rounded-2xl bg-[#FF3B30]/12 border border-[#FF3B30]/30 px-4 py-2.5 text-xs font-medium text-[#D70015]">
             <div className="flex items-center gap-2">
               <PhoneOff className="w-4 h-4 shrink-0" />
               <span>{disconnectAlert}</span>
@@ -1180,23 +1235,15 @@ export default function App() {
             </button>
           </div>
         )}
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-6 items-stretch">
+        <div className="shrink-0 grid grid-cols-1 md:grid-cols-2 gap-4 items-stretch">
           {/* Bu Cihazın Kodu */}
-          <div className="apple-card p-7 flex flex-col justify-between">
+          <div className="apple-card p-5 flex flex-col justify-between">
             <div>
               <div className="flex items-center justify-between">
                 <span className="text-xs font-semibold uppercase tracking-wider text-[#86868B]">
                   Bu Cihazın Adresi
                 </span>
-                <div
-                  className="relative group inline-flex items-center cursor-default"
-                  onMouseEnter={() => {
-                    if (wsConnected) {
-                      pingSentAtRef.current = performance.now();
-                      sendSignal({ type: 'ping' });
-                    }
-                  }}
-                >
+                <div className="relative group inline-flex items-center cursor-default">
                   <Wifi
                     className={`w-4 h-4 transition-colors ${
                       !wsConnected
@@ -1224,15 +1271,15 @@ export default function App() {
                       {!wsConnected
                         ? 'Bağlantı yok'
                         : pingMs !== null
-                          ? `Ping: ${pingMs} ms`
+                          ? `Ort. Ping: ${pingMs} ms`
                           : 'Ping ölçülüyor...'}
                     </span>
                   </div>
                 </div>
               </div>
 
-              <div className="mt-5 flex items-center justify-between gap-3">
-                <span className="text-4xl font-semibold tracking-tight tabular-nums">
+              <div className="mt-4 flex items-center justify-between gap-3">
+                <span className="text-3xl font-semibold tracking-tight tabular-nums">
                   {myId ? formatAysId(myId) : '--- --- ---'}
                 </span>
                 <button
@@ -1241,21 +1288,21 @@ export default function App() {
                     setCopied(true);
                     setTimeout(() => setCopied(false), 1600);
                   }}
-                  className="rounded-full bg-[#F5F5F7] hover:bg-[#E8E8ED] px-3.5 py-2 text-xs font-medium inline-flex items-center gap-1.5 transition"
+                  className="rounded-full bg-[#F5F5F7] hover:bg-[#E8E8ED] px-3.5 py-1.5 text-xs font-medium inline-flex items-center gap-1.5 transition"
                 >
                   {copied ? <Check className="w-3.5 h-3.5 text-[#34C759]" /> : <Copy className="w-3.5 h-3.5" />}
                   {copied ? 'Kopyalandı' : 'Kopyala'}
                 </button>
               </div>
 
-              <p className="mt-4 text-xs text-[#6E6E73] leading-relaxed">
+              <p className="mt-3 text-xs text-[#6E6E73] leading-relaxed">
                 Bu kodu paylaştığınız kişi onayınızla (veya belirlediğiniz gözetimsiz şifreyle)
                 bilgisayarınıza bağlanabilir.
               </p>
             </div>
 
             {sessionRole === 'host' ? (
-              <div className="mt-6 rounded-2xl bg-[#34C759]/12 p-4 flex items-center justify-between gap-2 flex-wrap">
+              <div className="mt-4 rounded-2xl bg-[#34C759]/12 p-3 flex items-center justify-between gap-2 flex-wrap">
                 <span className="text-xs font-medium text-[#1D1D1F]">
                   {formatAysId(activePeerId)} bağlı
                 </span>
@@ -1281,7 +1328,7 @@ export default function App() {
                 </div>
               </div>
             ) : (
-              <div className="mt-6 pt-4 border-t border-black/5 flex items-center justify-between text-[11px] text-[#86868B]">
+              <div className="mt-4 pt-3 border-t border-black/5 flex items-center justify-between text-[11px] text-[#86868B]">
                 <span className="inline-flex items-center gap-1.5 truncate">
                   <ShieldCheck className="w-3.5 h-3.5 text-[#0071E3] shrink-0" />
                   Uçtan uca şifreli bağlantı
@@ -1292,14 +1339,14 @@ export default function App() {
           </div>
 
           {/* Uzak Masaüstüne Bağlan */}
-          <form onSubmit={(e) => handleConnect(e)} className="apple-card p-7 flex flex-col justify-between">
-            <div className="space-y-4">
+          <form onSubmit={(e) => handleConnect(e)} className="apple-card p-5 flex flex-col justify-between">
+            <div className="space-y-3">
               <span className="text-xs font-semibold uppercase tracking-wider text-[#86868B]">
                 Uzak Masaüstüne Bağlan
               </span>
 
               <div>
-                <label className="block text-xs font-medium text-[#6E6E73] mb-1.5">
+                <label className="block text-xs font-medium text-[#6E6E73] mb-1">
                   Hedef Adres (9 Haneli Kod)
                 </label>
                 <div className="relative">
@@ -1309,13 +1356,13 @@ export default function App() {
                     onChange={(e) => setTargetId(formatAysId(e.target.value))}
                     placeholder="482 910 334"
                     maxLength={11}
-                    className="w-full apple-input pl-10 pr-4 py-3 text-base font-medium tabular-nums"
+                    className="w-full apple-input pl-10 pr-4 py-2.5 text-base font-medium tabular-nums"
                   />
                 </div>
               </div>
 
               <div>
-                <label className="block text-xs font-medium text-[#6E6E73] mb-1.5">
+                <label className="block text-xs font-medium text-[#6E6E73] mb-1">
                   Şifre <span className="text-[#86868B]">(Opsiyonel)</span>
                 </label>
                 <div className="relative">
@@ -1325,13 +1372,13 @@ export default function App() {
                     value={connectPass}
                     onChange={(e) => setConnectPass(e.target.value)}
                     placeholder="Gözetimsiz erişim şifresi"
-                    className="w-full apple-input pl-10 pr-4 py-2.5 text-sm"
+                    className="w-full apple-input pl-10 pr-4 py-2 text-sm"
                   />
                 </div>
               </div>
 
               {errorText && (
-                <div className="rounded-xl bg-[#FF3B30]/10 text-[#D70015] px-3.5 py-2 text-xs font-medium">
+                <div className="rounded-xl bg-[#FF3B30]/10 text-[#D70015] px-3 py-1.5 text-xs font-medium">
                   {errorText}
                 </div>
               )}
@@ -1339,11 +1386,11 @@ export default function App() {
 
             <button
               type="submit"
-              disabled={!wsConnected}
+              disabled={!wsConnected || Boolean(pendingOutgoing)}
               style={{ backgroundColor: branding.accentColor }}
-              className="mt-6 w-full rounded-full text-white py-3 text-sm font-medium shadow-sm hover:opacity-95 disabled:opacity-50 transition"
+              className="mt-4 w-full rounded-full text-white py-2.5 text-sm font-medium shadow-sm hover:opacity-95 disabled:opacity-50 transition"
             >
-              Bağlan
+              {pendingOutgoing ? 'Onay Bekleniyor...' : 'Bağlan'}
             </button>
           </form>
         </div>
@@ -1432,8 +1479,8 @@ export default function App() {
         )}
 
         {/* Favoriler & Son Bağlantılar (Şifreyle Tek Tık Bağlan) */}
-        <div className="apple-card p-6">
-          <div className="flex items-center justify-between mb-3.5">
+        <div className="apple-card p-5 flex-1 min-h-0 flex flex-col">
+          <div className="shrink-0 flex items-center justify-between mb-3">
             <span className="text-xs font-semibold uppercase tracking-wider text-[#86868B] inline-flex items-center gap-1.5">
               <Bookmark className="w-3.5 h-3.5" /> Favoriler & Son Bağlantılar
             </span>
@@ -1448,11 +1495,11 @@ export default function App() {
             </button>
           </div>
           {savedDevices.length === 0 ? (
-            <p className="text-xs text-[#86868B] text-center py-4">
+            <p className="text-xs text-[#86868B] text-center py-4 my-auto">
               Henüz kayıtlı cihaz yok. Bağlandığınız cihazlar otomatik buraya eklenir.
             </p>
           ) : (
-            <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">
+            <div className="flex-1 min-h-0 overflow-y-auto pr-1 grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2.5 content-start">
               {[...savedDevices]
                 .sort((a, b) =>
                   Boolean(a.favorite) !== Boolean(b.favorite)
@@ -1628,7 +1675,7 @@ export default function App() {
       )}
 
       {/* Sabit Zarif AysDesk / Alaca Yazılım İmzası */}
-      <footer className="px-6 py-3.5 border-t border-black/[0.06] bg-white/60 flex items-center justify-between text-[11px] text-[#86868B]">
+      <footer className="px-5 py-2.5 shrink-0 border-t border-black/[0.06] bg-white/60 flex items-center justify-between text-[11px] text-[#86868B]">
         <span>{hostname}</span>
         <span className="inline-flex items-center gap-1.5 font-medium text-[#6E6E73]">
           <img src="./alaca-logo.svg" alt="Alaca" className="h-3.5 w-3.5 object-contain" />
@@ -1712,6 +1759,33 @@ export default function App() {
               </button>
             </div>
           </form>
+        </div>
+      )}
+
+      {/* Giden Bağlantı İsteği — Onay Bekleniyor Modalı */}
+      {pendingOutgoing && (
+        <div className="fixed inset-0 z-50 bg-black/30 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="w-full max-w-sm rounded-[26px] bg-white p-6 shadow-2xl text-center space-y-4">
+            <div className="mx-auto h-12 w-12 rounded-full bg-[#0071E3]/12 flex items-center justify-center">
+              <div className="h-6 w-6 rounded-full border-2 border-[#0071E3] border-t-transparent animate-spin" />
+            </div>
+            <div>
+              <h3 className="text-base font-semibold">Onay Bekleniyor...</h3>
+              <p className="text-xs text-[#6E6E73] mt-1.5 leading-relaxed">
+                <span className="font-mono font-semibold text-[#1D1D1F] tabular-nums">
+                  {formatAysId(pendingOutgoing.targetId)}
+                </span>{' '}
+                adresli cihazın bağlantı isteğinizi onaylaması bekleniyor.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={handleCancelOutgoing}
+              className="w-full rounded-full bg-[#FF3B30]/12 hover:bg-[#FF3B30]/20 text-[#D70015] py-2.5 text-xs font-semibold transition"
+            >
+              İsteği İptal Et
+            </button>
+          </div>
         </div>
       )}
 
