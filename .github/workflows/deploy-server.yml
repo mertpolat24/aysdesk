@@ -1,0 +1,50 @@
+name: Deploy AysDesk Server
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'server/**'
+      - 'shared/**'
+      - 'deploy/**'
+      - 'package.json'
+      - 'package-lock.json'
+      - '.github/workflows/deploy-server.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: aysdesk-server-deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Deploy AysDesk Server via SSH
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_PORT: ${{ secrets.DEPLOY_PORT }}
+        run: |
+          if [ -z "$DEPLOY_HOST" ] || [ -z "$DEPLOY_SSH_KEY" ]; then
+            echo "DEPLOY_HOST or DEPLOY_SSH_KEY secret is missing."
+            exit 1
+          fi
+          SSH_PORT="${DEPLOY_PORT:-22}"
+          SSH_USER="${DEPLOY_USER:-root}"
+          mkdir -p ~/.ssh
+          printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          ssh-keyscan -p "$SSH_PORT" -H "$DEPLOY_HOST" >> ~/.ssh/known_hosts
+          ssh -i ~/.ssh/deploy_key -p "$SSH_PORT" "${SSH_USER}@${DEPLOY_HOST}" << 'EOF'
+            set -euo pipefail
+            cd /opt/aysdesk/repo
+            git fetch origin main
+            git reset --hard origin/main
+            docker compose -f /opt/aysdesk/docker-compose.yml up -d --build
+            docker image prune -f
+            sleep 2
+            curl -fsS http://127.0.0.1:8787/api/status
+          EOF

@@ -5,6 +5,9 @@ on:
     tags:
       - 'v*'
 
+permissions:
+  contents: write
+
 jobs:
   build-windows:
     runs-on: windows-latest
@@ -16,10 +19,49 @@ jobs:
       - run: npm install
       - run: npm run build:all
       - run: npm run build:template-exe
+      - name: Prepare AysDesk.exe alias for auto-updater
+        shell: pwsh
+        run: Copy-Item -Path server/templates/AysDesk-template.exe -Destination server/templates/AysDesk.exe -Force
       - name: Upload Release Assets
         uses: softprops/action-gh-release@v2
         with:
           files: |
             server/templates/AysDesk-template.exe
+            server/templates/AysDesk.exe
             deploy/docker-compose.yml
             deploy/Dockerfile.server
+      - name: Upload template artifact for server sync
+        uses: actions/upload-artifact@v4
+        with:
+          name: aysdesk-template-exe
+          path: server/templates/AysDesk-template.exe
+          retention-days: 1
+
+  sync-template-to-server:
+    needs: build-windows
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: aysdesk-template-exe
+          path: ./artifacts
+
+      - name: Sync AysDesk-template.exe to production server
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_PORT: ${{ secrets.DEPLOY_PORT }}
+        run: |
+          if [ -z "$DEPLOY_HOST" ] || [ -z "$DEPLOY_SSH_KEY" ]; then
+            echo "DEPLOY_HOST or DEPLOY_SSH_KEY not configured, skipping server template sync."
+            exit 0
+          fi
+          SSH_PORT="${DEPLOY_PORT:-22}"
+          SSH_USER="${DEPLOY_USER:-root}"
+          mkdir -p ~/.ssh
+          printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          ssh-keyscan -p "$SSH_PORT" -H "$DEPLOY_HOST" >> ~/.ssh/known_hosts
+          scp -i ~/.ssh/deploy_key -P "$SSH_PORT" ./artifacts/AysDesk-template.exe "${SSH_USER}@${DEPLOY_HOST}:/opt/aysdesk/templates/AysDesk-template.exe.tmp"
+          ssh -i ~/.ssh/deploy_key -p "$SSH_PORT" "${SSH_USER}@${DEPLOY_HOST}" "mv -f /opt/aysdesk/templates/AysDesk-template.exe.tmp /opt/aysdesk/templates/AysDesk-template.exe && chmod 644 /opt/aysdesk/templates/AysDesk-template.exe"
