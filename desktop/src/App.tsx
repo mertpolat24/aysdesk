@@ -56,6 +56,15 @@ declare global {
       getScreens: () => Promise<ScreenInfo[]>;
       setActiveScreen: (index: number) => Promise<void>;
       focusWindow: () => Promise<void>;
+      focusSessionWindow?: () => Promise<void>;
+      setFullscreen?: (enabled: boolean) => Promise<boolean>;
+      isWindowHidden?: () => Promise<boolean>;
+      syncClipboardSeq?: () => Promise<void>;
+      pollClipboard?: (force?: boolean) => Promise<{ changed: boolean; text?: string; files: string[] }>;
+      setClipboardText?: (text: string) => Promise<void>;
+      setClipboardFiles?: (paths: string[]) => Promise<void>;
+      readLocalFileBase64?: (path: string) => Promise<{ name: string; size: number; dataBase64: string }>;
+      saveClipboardFile?: (batchId: string, fileName: string, dataBase64: string) => Promise<string>;
       wakeDisplay: () => Promise<void>;
       setPrivacyScreen: (enabled: boolean) => Promise<boolean>;
       startRemoteCursor: (label: string) => Promise<void>;
@@ -66,7 +75,7 @@ declare global {
       onHostToolbarAction: (cb: (action: 'disconnect' | 'toggle-chat' | 'toggle-control') => void) => () => void;
       saveReceivedFile: (fileName: string, dataBase64: string) => Promise<string>;
       checkUpdate: () => Promise<{ hasUpdate: boolean; latestVersion?: string; downloadUrl?: string }>;
-      installUpdate: (downloadUrl: string) => Promise<{ ok: boolean; reason?: string }>;
+      installUpdate: (downloadUrl: string, silentBackground?: boolean) => Promise<{ ok: boolean; reason?: string }>;
       onUpdateProgress: (cb: (p: { percent: number; downloadedMB: number; totalMB: number }) => void) => () => void;
       setViewerShortcutCapture: (enabled: boolean) => Promise<void>;
       onViewerShortcut: (cb: (name: 'alt-tab' | 'win' | 'win-d' | 'task-manager') => void) => () => void;
@@ -291,6 +300,18 @@ export default function App() {
   const fileBuffersRef = useRef<
     Map<string, { name: string; size: number; mime: string; delivery: 'chat' | 'direct'; chunks: string[] }>
   >(new Map());
+  const clipboardFileBatchesRef = useRef<
+    Map<
+      string,
+      {
+        fileCount: number;
+        savedPaths: string[];
+        files: Map<number, { name: string; size: number; chunks: string[] }>;
+      }
+    >
+  >(new Map());
+  const sessionRoleRef = useRef<'host' | 'viewer' | null>(null);
+  const autoUpdatingRef = useRef(false);
 
   useEffect(() => {
     permsRef.current = perms;
@@ -365,11 +386,73 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    sessionRoleRef.current = sessionRole;
     window.aysDesktop?.setViewerShortcutCapture(sessionRole === 'viewer');
+    if (sessionRole === 'viewer') {
+      // Bağlantı açıldığında pencereyi en ön plana getir ve çalışma alanını genişlet
+      window.aysDesktop?.focusSessionWindow?.();
+    }
     if (sessionRole !== 'viewer' || !window.aysDesktop?.onViewerShortcut) return;
     return window.aysDesktop.onViewerShortcut((name) => {
       sendControl({ type: 'shortcut', name });
     });
+  }, [sessionRole]);
+
+  // Çift yönlü pano senkronizasyonu (Metin + Dosya, hem Viewer hem Host tarafında)
+  useEffect(() => {
+    if (!sessionRole || !window.aysDesktop?.pollClipboard) return;
+    window.aysDesktop.syncClipboardSeq?.();
+    let busy = false;
+    const timer = window.setInterval(async () => {
+      if (busy || !permsRef.current.clipboard || dcRef.current?.readyState !== 'open') return;
+      busy = true;
+      try {
+        const res = await window.aysDesktop?.pollClipboard?.(false);
+        if (!res || !res.changed) return;
+        if (res.files && res.files.length > 0 && window.aysDesktop?.readLocalFileBase64) {
+          const batchId = `cb-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+          for (let fi = 0; fi < res.files.length; fi++) {
+            try {
+              const filePayload = await window.aysDesktop.readLocalFileBase64(res.files[fi]);
+              const b64 = filePayload.dataBase64;
+              const chunkChars = 32 * 1024;
+              const total = Math.max(1, Math.ceil(b64.length / chunkChars));
+              sendControl({
+                type: 'clipboard-file-start',
+                batchId,
+                fileIndex: fi,
+                fileCount: res.files.length,
+                name: filePayload.name,
+                size: filePayload.size,
+              });
+              for (let i = 0; i < total; i++) {
+                while (dcRef.current && dcRef.current.bufferedAmount > 1024 * 1024) {
+                  await new Promise((r) => setTimeout(r, 15));
+                }
+                sendControl({
+                  type: 'clipboard-file-chunk',
+                  batchId,
+                  fileIndex: fi,
+                  index: i,
+                  total,
+                  dataBase64: b64.slice(i * chunkChars, (i + 1) * chunkChars),
+                });
+              }
+              sendControl({ type: 'clipboard-file-end', batchId, fileIndex: fi });
+            } catch {
+              // ignore unreadable/oversized file
+            }
+          }
+        } else if (typeof res.text === 'string' && res.text.length > 0) {
+          sendControl({ type: 'clipboard-sync', text: res.text });
+        }
+      } catch {
+        // ignore transient clipboard lock
+      } finally {
+        busy = false;
+      }
+    }, 450);
+    return () => window.clearInterval(timer);
   }, [sessionRole]);
 
   // 2 dakikalık (120 sn) sessiz bağlantı isteği zaman aşımı (ekranda geri sayım gösterilmez)
@@ -472,12 +555,28 @@ export default function App() {
         setEditPublicKey(cfg.serverPublicKey);
         setHostname(host);
 
-        // GitHub Releases otomatik güncelleme kontrolü
-        window.aysDesktop.checkUpdate().then((u) => {
-          if (u.hasUpdate && u.latestVersion && u.downloadUrl) {
-            setUpdateInfo({ version: u.latestVersion, url: u.downloadUrl });
+        // GitHub Releases otomatik güncelleme kontrolü (açılışta ve arka planda her 10 dk'da bir)
+        const runUpdateCheck = async () => {
+          if (autoUpdatingRef.current) return;
+          try {
+            const u = await window.aysDesktop?.checkUpdate();
+            if (u?.hasUpdate && u.latestVersion && u.downloadUrl) {
+              setUpdateInfo({ version: u.latestVersion, url: u.downloadUrl });
+              // Uygulama arka plandaysa (sistem tepsisinde gizliyse) ve aktif oturum yoksa kullanıcı tetiği olmadan sessizce güncelle
+              const hidden = (await window.aysDesktop?.isWindowHidden?.()) || document.hidden;
+              const idle = !sessionRoleRef.current && !incomingRef.current && !pendingTargetIdRef.current;
+              if (hidden && idle && !autoUpdatingRef.current) {
+                autoUpdatingRef.current = true;
+                const r = await window.aysDesktop?.installUpdate(u.downloadUrl, true);
+                if (r && !r.ok) autoUpdatingRef.current = false;
+              }
+            }
+          } catch {
+            // ignore
           }
-        }).catch(() => {});
+        };
+        runUpdateCheck();
+        window.setInterval(runUpdateCheck, 10 * 60 * 1000);
       }
       setUnattendedPass(localStorage.getItem('aysdesk_unattended_pass') || '');
     };
@@ -509,6 +608,9 @@ export default function App() {
     if (document.fullscreenElement) {
       document.exitFullscreen().catch(() => {});
     }
+    window.aysDesktop?.setFullscreen?.(false).catch(() => {});
+    setIsFullscreen(false);
+    clipboardFileBatchesRef.current.clear();
     if (dcRef.current) {
       dcRef.current.onclose = null;
       dcRef.current.close();
@@ -697,7 +799,56 @@ export default function App() {
       }
       return;
     }
-    if (evt.type === 'clipboard-sync' && !permsRef.current.clipboard) return;
+    if (evt.type === 'clipboard-sync') {
+      if (!permsRef.current.clipboard) return;
+      if (window.aysDesktop?.setClipboardText) {
+        await window.aysDesktop.setClipboardText(evt.text);
+      } else {
+        window.aysDesktop?.injectInput(evt);
+      }
+      return;
+    }
+    if (evt.type === 'clipboard-file-start') {
+      if (!permsRef.current.clipboard) return;
+      let batch = clipboardFileBatchesRef.current.get(evt.batchId);
+      if (!batch) {
+        batch = { fileCount: evt.fileCount, savedPaths: [], files: new Map() };
+        clipboardFileBatchesRef.current.set(evt.batchId, batch);
+      }
+      batch.files.set(evt.fileIndex, { name: evt.name, size: evt.size, chunks: [] });
+      return;
+    }
+    if (evt.type === 'clipboard-file-chunk') {
+      const batch = clipboardFileBatchesRef.current.get(evt.batchId);
+      const f = batch?.files.get(evt.fileIndex);
+      if (!f) return;
+      f.chunks[evt.index] = evt.dataBase64;
+      return;
+    }
+    if (evt.type === 'clipboard-file-end') {
+      const batch = clipboardFileBatchesRef.current.get(evt.batchId);
+      const f = batch?.files.get(evt.fileIndex);
+      if (!batch || !f) return;
+      const merged = f.chunks.join('');
+      if (window.aysDesktop?.saveClipboardFile) {
+        try {
+          const savedPath = await window.aysDesktop.saveClipboardFile(evt.batchId, f.name, merged);
+          batch.savedPaths.push(savedPath);
+          if (batch.savedPaths.length >= batch.fileCount) {
+            await window.aysDesktop.setClipboardFiles?.(batch.savedPaths);
+            clipboardFileBatchesRef.current.delete(evt.batchId);
+            showToast(
+              batch.savedPaths.length === 1
+                ? `Pano dosyası hazır (Ctrl+V): ${f.name}`
+                : `${batch.savedPaths.length} pano dosyası yapıştırmaya hazır (Ctrl+V)`,
+            );
+          }
+        } catch {
+          // ignore
+        }
+      }
+      return;
+    }
     if (evt.type === 'privacy-toggle') {
       // Gizlilik modu yalnızca gözetimsiz şifreyle bağlanan oturumlarda aktif edilebilir
       if (!sessionAuthByPasswordRef.current) return;
@@ -1295,6 +1446,11 @@ export default function App() {
 
   const toggleFullscreen = async () => {
     try {
+      if (window.aysDesktop?.setFullscreen) {
+        const next = await window.aysDesktop.setFullscreen(!isFullscreen);
+        setIsFullscreen(next);
+        return;
+      }
       if (document.fullscreenElement) await document.exitFullscreen();
       else await stageRef.current?.requestFullscreen();
     } catch {
@@ -1305,8 +1461,8 @@ export default function App() {
   // Aktif Viewer Ekranı
   if (sessionRole === 'viewer') {
     return (
-      <div ref={stageRef} className="h-screen flex flex-col bg-[#111113] text-white relative">
-        <div className="flex items-center justify-between px-4 py-2.5 bg-[#1D1D1F] border-b border-white/10 gap-2 flex-wrap">
+      <div ref={stageRef} className="h-screen w-screen overflow-hidden flex flex-col bg-[#111113] text-white relative">
+        <div className="shrink-0 relative z-30 cursor-default flex items-center justify-between px-4 py-2 bg-[#1D1D1F] border-b border-white/10 gap-2 flex-wrap">
           <div className="flex items-center gap-2.5 text-sm">
             <span className="h-2.5 w-2.5 rounded-full bg-[#34C759]" />
             <span className="font-medium tabular-nums">{formatAysId(activePeerId)}</span>
@@ -1398,7 +1554,7 @@ export default function App() {
             const f = e.dataTransfer.files?.[0];
             if (f) sendFile(f, 'direct');
           }}
-          className="flex-1 flex items-center justify-center bg-black overflow-hidden relative"
+          className="flex-1 min-h-0 w-full flex items-center justify-center bg-black overflow-hidden relative"
         >
           {remoteFrameUrl ? (
             <img
@@ -1657,8 +1813,10 @@ export default function App() {
               <Download className="w-3.5 h-3.5" />
               {updating
                 ? updateProgress && updateProgress.totalMB > 0
-                  ? `Güncelleniyor %${updateProgress.percent} (${updateProgress.downloadedMB}/${updateProgress.totalMB} MB)`
-                  : 'Güncelleniyor %0...'
+                  ? updateProgress.totalMB > 0
+                    ? `Güncelleniyor %${updateProgress.percent} (${updateProgress.downloadedMB}/${updateProgress.totalMB} MB)`
+                    : `Güncelleniyor %${updateProgress.percent} (${updateProgress.downloadedMB} MB)`
+                  : 'Güncelleniyor...'
                 : `Güncelle (v${updateInfo.version})`}
             </button>
           )}
@@ -2003,182 +2161,193 @@ export default function App() {
                 </div>
               </div>
 
-              {/* Klasör filtre çubuğu (Sadece Listem sekmesinde) */}
-              {deviceTab === 'favorites' && (
-                <div className="shrink-0 flex flex-wrap items-center gap-1.5 mb-2.5">
-                  <button
-                    type="button"
-                    onClick={() => setSelectedFolder('ALL')}
-                    className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-medium transition ${
-                      selectedFolder === 'ALL'
-                        ? 'bg-[#1D1D1F] text-white'
-                        : 'bg-[#F5F5F7] text-[#6E6E73] hover:bg-[#E8E8ED]'
-                    }`}
-                  >
-                    Tümü ({favoriteDevices.length})
-                  </button>
-                  {allFolders.map((fname) => {
-                    const count = favoriteDevices.filter((d) => (d.folder || 'Genel') === fname).length;
-                    const active = selectedFolder === fname;
-                    return (
-                      <div
-                        key={fname}
-                        className={`inline-flex items-center rounded-full text-[11px] font-medium transition ${
-                          active
-                            ? 'bg-[#1D1D1F] text-white'
-                            : 'bg-[#F5F5F7] text-[#6E6E73] hover:bg-[#E8E8ED]'
-                        }`}
-                      >
-                        <button
-                          type="button"
-                          onClick={() => setSelectedFolder(fname)}
-                          className="inline-flex items-center gap-1 pl-2.5 pr-2 py-1"
+              {/* İçerik: Listem sekmesinde solda dikey klasör listesi + sağda cihazlar; Son Bağlanılanlar'da tam genişlik */}
+              <div className="flex-1 min-h-0 flex gap-3 overflow-hidden">
+                {deviceTab === 'favorites' && (
+                  <aside className="w-36 sm:w-44 shrink-0 border-r border-black/[0.06] pr-2.5 flex flex-col gap-1 overflow-y-auto">
+                    <button
+                      type="button"
+                      onClick={() => setSelectedFolder('ALL')}
+                      className={`w-full flex items-center justify-between rounded-xl px-2.5 py-1.5 text-[11px] font-medium transition text-left ${
+                        selectedFolder === 'ALL'
+                          ? 'bg-[#1D1D1F] text-white'
+                          : 'bg-[#F5F5F7] text-[#6E6E73] hover:bg-[#E8E8ED]'
+                      }`}
+                    >
+                      <span className="truncate">Tümü</span>
+                      <span className="opacity-70 text-[10px] tabular-nums">{favoriteDevices.length}</span>
+                    </button>
+                    {allFolders.map((fname) => {
+                      const count = favoriteDevices.filter((d) => (d.folder || 'Genel') === fname).length;
+                      const active = selectedFolder === fname;
+                      return (
+                        <div
+                          key={fname}
+                          className={`w-full flex items-center justify-between rounded-xl text-[11px] font-medium transition ${
+                            active
+                              ? 'bg-[#1D1D1F] text-white'
+                              : 'bg-[#F5F5F7] text-[#6E6E73] hover:bg-[#E8E8ED]'
+                          }`}
                         >
-                          <Folder className="w-3 h-3" />
-                          <span>{fname}</span>
-                          <span className="opacity-70">({count})</span>
-                        </button>
-                        {fname !== 'Genel' && (
                           <button
                             type="button"
-                            onClick={() => handleDeleteFolder(fname)}
-                            title="Klasörü sil (cihazlar Genel klasörüne taşınır)"
-                            className="pr-2 pl-0.5 py-1 opacity-60 hover:opacity-100"
+                            onClick={() => setSelectedFolder(fname)}
+                            className="flex-1 min-w-0 flex items-center gap-1.5 px-2.5 py-1.5 text-left"
                           >
-                            <X className="w-2.5 h-2.5" />
+                            <Folder className="w-3 h-3 shrink-0" />
+                            <span className="truncate flex-1">{fname}</span>
+                            <span className="opacity-70 text-[10px] tabular-nums shrink-0">{count}</span>
                           </button>
-                        )}
+                          {fname !== 'Genel' && (
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteFolder(fname)}
+                              title="Klasörü sil (cihazlar Genel klasörüne taşınır)"
+                              className="pr-2 pl-0.5 py-1.5 opacity-60 hover:opacity-100 shrink-0"
+                            >
+                              <X className="w-2.5 h-2.5" />
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })}
+                    {addingFolder && (
+                      <div className="flex flex-col gap-1 pt-1">
+                        <input
+                          autoFocus
+                          value={newFolderName}
+                          onChange={(e) => setNewFolderName(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              handleAddFolder();
+                            } else if (e.key === 'Escape') {
+                              setAddingFolder(false);
+                              setNewFolderName('');
+                            }
+                          }}
+                          placeholder="Klasör adı..."
+                          maxLength={24}
+                          className="apple-input px-2 py-1 text-[11px] w-full"
+                        />
+                        <button
+                          type="button"
+                          onClick={handleAddFolder}
+                          className="rounded-lg bg-[#1D1D1F] text-white px-2 py-1 text-[11px] font-medium"
+                        >
+                          Ekle
+                        </button>
                       </div>
-                    );
-                  })}
-                  {addingFolder && (
-                    <div className="inline-flex items-center gap-1">
-                      <input
-                        autoFocus
-                        value={newFolderName}
-                        onChange={(e) => setNewFolderName(e.target.value)}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter') {
-                            e.preventDefault();
-                            handleAddFolder();
-                          } else if (e.key === 'Escape') {
-                            setAddingFolder(false);
-                            setNewFolderName('');
-                          }
-                        }}
-                        placeholder="Klasör adı..."
-                        maxLength={24}
-                        className="apple-input px-2.5 py-0.5 text-[11px] w-28"
-                      />
-                      <button
-                        type="button"
-                        onClick={handleAddFolder}
-                        className="rounded-full bg-[#1D1D1F] text-white px-2.5 py-0.5 text-[11px]"
-                      >
-                        Ekle
-                      </button>
+                    )}
+                  </aside>
+                )}
+
+                <div className="flex-1 min-w-0 min-h-0 flex flex-col">
+                  {activeList.length === 0 ? (
+                    <p className="text-xs text-[#86868B] text-center py-4 my-auto">
+                      {deviceTab === 'favorites'
+                        ? selectedFolder === 'ALL'
+                          ? 'Listenizde henüz kayıtlı cihaz yok. Sağ üstten cihaz ekleyebilir veya Son Bağlanılanlar sekmesinden yıldızlayabilirsiniz.'
+                          : `"${selectedFolder}" klasöründe henüz cihaz yok.`
+                        : 'Henüz son bağlanılan cihaz yok. Bağlandığınız cihazlar otomatik buraya eklenir.'}
+                    </p>
+                  ) : (
+                    <div
+                      className={`flex-1 min-h-0 overflow-y-auto pr-1 grid gap-2.5 content-start ${
+                        deviceTab === 'favorites'
+                          ? 'grid-cols-1 sm:grid-cols-2'
+                          : 'grid-cols-1 sm:grid-cols-2 md:grid-cols-3'
+                      }`}
+                    >
+                      {activeList.map((d) => (
+                        <div
+                          key={d.id}
+                          className="rounded-2xl bg-[#F5F5F7] hover:bg-[#ECECF0] p-3.5 flex items-center justify-between gap-2 transition"
+                        >
+                          <button
+                            onClick={() => {
+                              setTargetId(formatAysId(d.id));
+                            }}
+                            onDoubleClick={() => handleConnect(undefined, d.id, d.password)}
+                            title="Bağlanmak için çift tıklayın"
+                            className="text-left min-w-0 flex-1 select-none"
+                          >
+                            <div className="flex items-center gap-1.5">
+                              <span className="text-sm font-semibold truncate">{d.alias}</span>
+                              {d.password && <Lock className="w-3 h-3 text-[#34C759] shrink-0" />}
+                            </div>
+                            <div className="text-[11px] font-mono tabular-nums text-[#6E6E73] flex items-center gap-1.5 flex-wrap">
+                              <span>{formatAysId(d.id)}</span>
+                              {d.favorite && (deviceTab === 'recent' || selectedFolder === 'ALL') && (
+                                <span className="inline-flex items-center gap-0.5 font-sans text-[10px] rounded-full bg-white px-1.5 py-0.2 text-[#6E6E73]">
+                                  <Folder className="w-2.5 h-2.5" />
+                                  {d.folder || 'Genel'}
+                                </span>
+                              )}
+                            </div>
+                          </button>
+                          <div className="flex items-center gap-0.5 shrink-0">
+                            <button
+                              onClick={() => {
+                                const nextFav = !d.favorite;
+                                const next = savedDevices.map((x) =>
+                                  x.id === d.id
+                                    ? {
+                                        ...x,
+                                        favorite: nextFav,
+                                        folder: nextFav ? x.folder || 'Genel' : x.folder,
+                                      }
+                                    : x,
+                                );
+                                setSavedDevices(next);
+                                localStorage.setItem('aysdesk_saved_devices', JSON.stringify(next));
+                                if (nextFav && deviceTab === 'recent') {
+                                  showToast(`Listeme eklendi (${d.folder || 'Genel'})`);
+                                }
+                              }}
+                              title={d.favorite ? 'Listemden çıkar' : 'Listeme ekle'}
+                              className="p-1"
+                            >
+                              <Star
+                                className={`w-3.5 h-3.5 ${
+                                  d.favorite ? 'fill-[#FF9500] text-[#FF9500]' : 'text-[#86868B]'
+                                }`}
+                              />
+                            </button>
+                            <button
+                              onClick={() =>
+                                setEditDeviceModal({
+                                  isNew: false,
+                                  id: formatAysId(d.id),
+                                  alias: d.alias,
+                                  password: d.password || '',
+                                  favorite: Boolean(d.favorite),
+                                  folder: d.folder || 'Genel',
+                                })
+                              }
+                              title="Düzenle / Klasör değiştir"
+                              className="p-1 text-[#86868B] hover:text-[#0071E3]"
+                            >
+                              <Pencil className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              onClick={() => {
+                                const next = savedDevices.filter((x) => x.id !== d.id);
+                                setSavedDevices(next);
+                                localStorage.setItem('aysdesk_saved_devices', JSON.stringify(next));
+                              }}
+                              title="Sil"
+                              className="p-1 text-[#86868B] hover:text-[#FF3B30]"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                      ))}
                     </div>
                   )}
                 </div>
-              )}
-
-              {activeList.length === 0 ? (
-                <p className="text-xs text-[#86868B] text-center py-4 my-auto">
-                  {deviceTab === 'favorites'
-                    ? selectedFolder === 'ALL'
-                      ? 'Listenizde henüz kayıtlı cihaz yok. Sağ üstten cihaz ekleyebilir veya Son Bağlanılanlar sekmesinden yıldızlayabilirsiniz.'
-                      : `"${selectedFolder}" klasöründe henüz cihaz yok.`
-                    : 'Henüz son bağlanılan cihaz yok. Bağlandığınız cihazlar otomatik buraya eklenir.'}
-                </p>
-              ) : (
-                <div className="flex-1 min-h-0 overflow-y-auto pr-1 grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2.5 content-start">
-                  {activeList.map((d) => (
-                    <div
-                      key={d.id}
-                      className="rounded-2xl bg-[#F5F5F7] hover:bg-[#ECECF0] p-3.5 flex items-center justify-between gap-2 transition"
-                    >
-                      <button
-                        onClick={() => {
-                          setTargetId(formatAysId(d.id));
-                        }}
-                        onDoubleClick={() => handleConnect(undefined, d.id, d.password)}
-                        title="Bağlanmak için çift tıklayın"
-                        className="text-left min-w-0 flex-1 select-none"
-                      >
-                        <div className="flex items-center gap-1.5">
-                          <span className="text-sm font-semibold truncate">{d.alias}</span>
-                          {d.password && <Lock className="w-3 h-3 text-[#34C759] shrink-0" />}
-                        </div>
-                        <div className="text-[11px] font-mono tabular-nums text-[#6E6E73] flex items-center gap-1.5 flex-wrap">
-                          <span>{formatAysId(d.id)}</span>
-                          {d.favorite && (deviceTab === 'recent' || selectedFolder === 'ALL') && (
-                            <span className="inline-flex items-center gap-0.5 font-sans text-[10px] rounded-full bg-white px-1.5 py-0.2 text-[#6E6E73]">
-                              <Folder className="w-2.5 h-2.5" />
-                              {d.folder || 'Genel'}
-                            </span>
-                          )}
-                        </div>
-                      </button>
-                      <div className="flex items-center gap-0.5 shrink-0">
-                        <button
-                          onClick={() => {
-                            const nextFav = !d.favorite;
-                            const next = savedDevices.map((x) =>
-                              x.id === d.id
-                                ? {
-                                    ...x,
-                                    favorite: nextFav,
-                                    folder: nextFav ? x.folder || 'Genel' : x.folder,
-                                  }
-                                : x,
-                            );
-                            setSavedDevices(next);
-                            localStorage.setItem('aysdesk_saved_devices', JSON.stringify(next));
-                            if (nextFav && deviceTab === 'recent') {
-                              showToast(`Listeme eklendi (${d.folder || 'Genel'})`);
-                            }
-                          }}
-                          title={d.favorite ? 'Listemden çıkar' : 'Listeme ekle'}
-                          className="p-1"
-                        >
-                          <Star
-                            className={`w-3.5 h-3.5 ${
-                              d.favorite ? 'fill-[#FF9500] text-[#FF9500]' : 'text-[#86868B]'
-                            }`}
-                          />
-                        </button>
-                        <button
-                          onClick={() =>
-                            setEditDeviceModal({
-                              isNew: false,
-                              id: formatAysId(d.id),
-                              alias: d.alias,
-                              password: d.password || '',
-                              favorite: Boolean(d.favorite),
-                              folder: d.folder || 'Genel',
-                            })
-                          }
-                          title="Düzenle / Klasör değiştir"
-                          className="p-1 text-[#86868B] hover:text-[#0071E3]"
-                        >
-                          <Pencil className="w-3.5 h-3.5" />
-                        </button>
-                        <button
-                          onClick={() => {
-                            const next = savedDevices.filter((x) => x.id !== d.id);
-                            setSavedDevices(next);
-                            localStorage.setItem('aysdesk_saved_devices', JSON.stringify(next));
-                          }}
-                          title="Sil"
-                          className="p-1 text-[#86868B] hover:text-[#FF3B30]"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              )}
+              </div>
             </div>
           );
         })()}

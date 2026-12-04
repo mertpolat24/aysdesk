@@ -212,6 +212,9 @@ export type RemoteControlEvent =
   | { type: 'release-modifiers' }
   | { type: 'shortcut'; name: 'alt-tab' | 'win' | 'win-d' | 'task-manager' }
   | { type: 'clipboard-sync'; text: string }
+  | { type: 'clipboard-file-start'; batchId: string; fileIndex: number; fileCount: number; name: string; size: number }
+  | { type: 'clipboard-file-chunk'; batchId: string; fileIndex: number; index: number; total: number; dataBase64: string }
+  | { type: 'clipboard-file-end'; batchId: string; fileIndex: number }
   | { type: 'chat'; sender: string; text: string; timestamp: string }
   | { type: 'screens-list'; screens: ScreenInfo[]; activeIndex: number }
   | { type: 'switch-screen'; index: number }

@@ -109,6 +109,22 @@ export function initTauriBridge(): void {
     getScreens: () => tauri.core.invoke<ScreenInfo[]>('get_screens'),
     setActiveScreen: (index: number) => tauri.core.invoke<void>('set_active_screen', { index }),
     focusWindow: () => tauri.core.invoke<void>('focus_window'),
+    focusSessionWindow: () => tauri.core.invoke<void>('focus_session_window'),
+    setFullscreen: (enabled: boolean) => tauri.core.invoke<boolean>('set_fullscreen', { enabled }),
+    isWindowHidden: () => tauri.core.invoke<boolean>('is_window_hidden'),
+    syncClipboardSeq: () => tauri.core.invoke<void>('sync_clipboard_seq'),
+    pollClipboard: (force = false) =>
+      tauri.core.invoke<{ changed: boolean; text?: string; files: string[] }>('poll_clipboard', {
+        force,
+      }),
+    setClipboardText: (text: string) => tauri.core.invoke<void>('set_clipboard_text', { text }),
+    setClipboardFiles: (paths: string[]) => tauri.core.invoke<void>('set_clipboard_files', { paths }),
+    readLocalFileBase64: (path: string) =>
+      tauri.core.invoke<{ name: string; size: number; dataBase64: string }>('read_local_file_base64', {
+        path,
+      }),
+    saveClipboardFile: (batchId: string, fileName: string, dataBase64: string) =>
+      tauri.core.invoke<string>('save_clipboard_file', { batchId, fileName, dataBase64 }),
     wakeDisplay: () => tauri.core.invoke<void>('wake_display'),
     setPrivacyScreen: (enabled: boolean) =>
       tauri.core.invoke<boolean>('set_privacy_screen', { enabled }),
@@ -142,8 +158,11 @@ export function initTauriBridge(): void {
       tauri.core.invoke<{ hasUpdate: boolean; latestVersion?: string; downloadUrl?: string }>(
         'check_update',
       ),
-    installUpdate: (downloadUrl: string) =>
-      tauri.core.invoke<{ ok: boolean; reason?: string }>('install_update', { downloadUrl }),
+    installUpdate: (downloadUrl: string, silentBackground = false) =>
+      tauri.core.invoke<{ ok: boolean; reason?: string }>('install_update', {
+        downloadUrl,
+        silentBackground,
+      }),
     onUpdateProgress: (cb) => {
       let unlisten: (() => void) | null = null;
       let cancelled = false;

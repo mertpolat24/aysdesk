@@ -1995,167 +1995,178 @@ export const WebViewerTab: React.FC<Props> = ({ initialTargetId = '', serverUrl 
           </div>
         </div>
 
-        {deviceTab === 'favorites' && (
-          <div className="flex flex-wrap items-center gap-1.5 mb-4">
-            <button
-              type="button"
-              onClick={() => setSelectedFolder('ALL')}
-              className={`inline-flex items-center gap-1 rounded-full px-3 py-1 text-xs font-medium transition ${
-                selectedFolder === 'ALL'
-                  ? 'bg-[#1D1D1F] dark:bg-[#F5F5F7] text-white dark:text-[#1D1D1F]'
-                  : 'bg-black/[0.05] dark:bg-white/[0.07] text-[#6E6E73] dark:text-[#A1A1A6] hover:bg-black/[0.09] dark:hover:bg-white/[0.12]'
-              }`}
-            >
-              Tümü ({favoriteDevices.length})
-            </button>
-            {allFolders.map((fname) => {
-              const count = favoriteDevices.filter((d) => (d.folder || 'Genel') === fname).length;
-              const active = selectedFolder === fname;
-              return (
-                <div
-                  key={fname}
-                  className={`inline-flex items-center rounded-full text-xs font-medium transition ${
-                    active
-                      ? 'bg-[#1D1D1F] dark:bg-[#F5F5F7] text-white dark:text-[#1D1D1F]'
-                      : 'bg-black/[0.05] dark:bg-white/[0.07] text-[#6E6E73] dark:text-[#A1A1A6] hover:bg-black/[0.09] dark:hover:bg-white/[0.12]'
-                  }`}
-                >
-                  <button
-                    type="button"
-                    onClick={() => setSelectedFolder(fname)}
-                    className="inline-flex items-center gap-1.5 pl-3 pr-2.5 py-1"
+        <div className="flex flex-col sm:flex-row gap-4">
+          {deviceTab === 'favorites' && (
+            <aside className="w-full sm:w-48 shrink-0 sm:border-r border-black/[0.06] dark:border-white/[0.08] sm:pr-4 flex flex-col gap-1.5">
+              <button
+                type="button"
+                onClick={() => setSelectedFolder('ALL')}
+                className={`w-full flex items-center justify-between rounded-xl px-3 py-2 text-xs font-medium transition text-left ${
+                  selectedFolder === 'ALL'
+                    ? 'bg-[#1D1D1F] dark:bg-[#F5F5F7] text-white dark:text-[#1D1D1F]'
+                    : 'bg-black/[0.05] dark:bg-white/[0.07] text-[#6E6E73] dark:text-[#A1A1A6] hover:bg-black/[0.09] dark:hover:bg-white/[0.12]'
+                }`}
+              >
+                <span className="truncate">Tümü</span>
+                <span className="opacity-70 text-[11px] tabular-nums">{favoriteDevices.length}</span>
+              </button>
+              {allFolders.map((fname) => {
+                const count = favoriteDevices.filter((d) => (d.folder || 'Genel') === fname).length;
+                const active = selectedFolder === fname;
+                return (
+                  <div
+                    key={fname}
+                    className={`w-full flex items-center justify-between rounded-xl text-xs font-medium transition ${
+                      active
+                        ? 'bg-[#1D1D1F] dark:bg-[#F5F5F7] text-white dark:text-[#1D1D1F]'
+                        : 'bg-black/[0.05] dark:bg-white/[0.07] text-[#6E6E73] dark:text-[#A1A1A6] hover:bg-black/[0.09] dark:hover:bg-white/[0.12]'
+                    }`}
                   >
-                    <Folder className="w-3 h-3" />
-                    <span>{fname}</span>
-                    <span className="opacity-70">({count})</span>
-                  </button>
-                  {fname !== 'Genel' && (
                     <button
                       type="button"
-                      onClick={() => handleDeleteFolder(fname)}
-                      title="Klasörü sil (cihazlar Genel klasörüne taşınır)"
-                      className="pr-2.5 pl-0.5 py-1 opacity-60 hover:opacity-100"
+                      onClick={() => setSelectedFolder(fname)}
+                      className="flex-1 min-w-0 flex items-center gap-2 px-3 py-2 text-left"
                     >
-                      <X className="w-3 h-3" />
+                      <Folder className="w-3.5 h-3.5 shrink-0" />
+                      <span className="truncate flex-1">{fname}</span>
+                      <span className="opacity-70 text-[11px] tabular-nums shrink-0">{count}</span>
                     </button>
-                  )}
+                    {fname !== 'Genel' && (
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteFolder(fname)}
+                        title="Klasörü sil (cihazlar Genel klasörüne taşınır)"
+                        className="pr-2.5 pl-0.5 py-2 opacity-60 hover:opacity-100 shrink-0"
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+              {addingFolder && (
+                <div className="flex flex-col gap-1.5 pt-1">
+                  <input
+                    autoFocus
+                    value={newFolderName}
+                    onChange={(e) => setNewFolderName(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        handleAddFolder();
+                      } else if (e.key === 'Escape') {
+                        setAddingFolder(false);
+                        setNewFolderName('');
+                      }
+                    }}
+                    placeholder="Klasör adı..."
+                    maxLength={24}
+                    className="apple-input px-3 py-1.5 text-xs w-full"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleAddFolder}
+                    className="rounded-xl bg-[#0A84FF] text-white px-3 py-1.5 text-xs font-medium"
+                  >
+                    Ekle
+                  </button>
                 </div>
-              );
-            })}
-            {addingFolder && (
-              <div className="inline-flex items-center gap-1.5">
-                <input
-                  autoFocus
-                  value={newFolderName}
-                  onChange={(e) => setNewFolderName(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
-                      e.preventDefault();
-                      handleAddFolder();
-                    } else if (e.key === 'Escape') {
-                      setAddingFolder(false);
-                      setNewFolderName('');
-                    }
-                  }}
-                  placeholder="Klasör adı..."
-                  maxLength={24}
-                  className="apple-input px-3 py-1 text-xs w-32"
-                />
-                <button
-                  type="button"
-                  onClick={handleAddFolder}
-                  className="rounded-full bg-[#0A84FF] text-white px-3 py-1 text-xs font-medium"
-                >
-                  Ekle
-                </button>
+              )}
+            </aside>
+          )}
+
+          <div className="flex-1 min-w-0">
+            {activeList.length === 0 ? (
+              <p className="text-xs text-[#8E8E93] text-center py-6">
+                {deviceTab === 'favorites'
+                  ? selectedFolder === 'ALL'
+                    ? 'Listenizde henüz kayıtlı cihaz yok. Sağ üstten cihaz ekleyebilir veya Son Bağlanılanlar sekmesinden yıldızlayabilirsiniz.'
+                    : `"${selectedFolder}" klasöründe henüz cihaz yok.`
+                  : 'Henüz son bağlanılan cihaz yok. Bir cihaza bağlandığınızda buraya otomatik eklenir.'}
+              </p>
+            ) : (
+              <div
+                className={`grid gap-3 ${
+                  deviceTab === 'favorites'
+                    ? 'grid-cols-1 md:grid-cols-2'
+                    : 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-3'
+                }`}
+              >
+                {activeList.map((d) => (
+                  <div
+                    key={d.id}
+                    className="rounded-2xl bg-black/[0.04] dark:bg-white/[0.05] border border-black/[0.05] dark:border-white/[0.07] p-4 flex items-center justify-between gap-2 hover:border-[#0A84FF]/40 transition"
+                  >
+                    <button
+                      onClick={() => {
+                        setTargetId(formatAysId(d.id));
+                        if (d.password) setPassword(d.password);
+                      }}
+                      onDoubleClick={() => initiateConnect(d.id, d.password)}
+                      title="Bağlanmak için çift tıklayın"
+                      className="text-left min-w-0 flex-1 select-none"
+                    >
+                      <div className="flex items-center gap-1.5">
+                        <span className="text-sm font-semibold text-[#1D1D1F] dark:text-[#F5F5F7] truncate">
+                          {d.alias}
+                        </span>
+                        {d.password && (
+                          <Lock className="w-3 h-3 text-[#30D158] shrink-0" />
+                        )}
+                      </div>
+                      <div className="text-xs font-mono tabular-nums text-[#6E6E73] dark:text-[#A1A1A6] mt-0.5 flex items-center gap-1.5 flex-wrap">
+                        <span>{formatAysId(d.id)}</span>
+                        {d.favorite && (deviceTab === 'recent' || selectedFolder === 'ALL') && (
+                          <span className="inline-flex items-center gap-1 font-sans text-[10px] rounded-full bg-black/[0.06] dark:bg-white/10 px-2 py-0.5">
+                            <Folder className="w-2.5 h-2.5" />
+                            {d.folder || 'Genel'}
+                          </span>
+                        )}
+                      </div>
+                    </button>
+
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        onClick={() => toggleFavorite(d.id)}
+                        title={d.favorite ? 'Listemden çıkar' : 'Listeme ekle'}
+                        className="p-1.5 rounded-full hover:bg-black/10 dark:hover:bg-white/10 transition"
+                      >
+                        <Star
+                          className={`w-4 h-4 ${
+                            d.favorite ? 'fill-[#FFD60A] text-[#FFD60A]' : 'text-[#8E8E93]'
+                          }`}
+                        />
+                      </button>
+                      <button
+                        onClick={() =>
+                          setEditDeviceModal({
+                            isNew: false,
+                            id: formatAysId(d.id),
+                            alias: d.alias,
+                            password: d.password || '',
+                            favorite: Boolean(d.favorite),
+                            folder: d.folder || 'Genel',
+                          })
+                        }
+                        title="Düzenle / Klasör değiştir"
+                        className="p-1.5 rounded-full hover:bg-black/10 dark:hover:bg-white/10 text-[#8E8E93] hover:text-[#0A84FF] transition"
+                      >
+                        <Pencil className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        onClick={() => removeSavedDevice(d.id)}
+                        title="Sil"
+                        className="p-1.5 rounded-full hover:bg-black/10 dark:hover:bg-white/10 text-[#8E8E93] hover:text-[#FF453A] transition"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                ))}
               </div>
             )}
           </div>
-        )}
-
-        {activeList.length === 0 ? (
-          <p className="text-xs text-[#8E8E93] text-center py-6">
-            {deviceTab === 'favorites'
-              ? selectedFolder === 'ALL'
-                ? 'Listenizde henüz kayıtlı cihaz yok. Sağ üstten cihaz ekleyebilir veya Son Bağlanılanlar sekmesinden yıldızlayabilirsiniz.'
-                : `"${selectedFolder}" klasöründe henüz cihaz yok.`
-              : 'Henüz son bağlanılan cihaz yok. Bir cihaza bağlandığınızda buraya otomatik eklenir.'}
-          </p>
-        ) : (
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-            {activeList.map((d) => (
-              <div
-                key={d.id}
-                className="rounded-2xl bg-black/[0.04] dark:bg-white/[0.05] border border-black/[0.05] dark:border-white/[0.07] p-4 flex items-center justify-between gap-2 hover:border-[#0A84FF]/40 transition"
-              >
-                <button
-                  onClick={() => {
-                    setTargetId(formatAysId(d.id));
-                    if (d.password) setPassword(d.password);
-                  }}
-                  onDoubleClick={() => initiateConnect(d.id, d.password)}
-                  title="Bağlanmak için çift tıklayın"
-                  className="text-left min-w-0 flex-1 select-none"
-                >
-                  <div className="flex items-center gap-1.5">
-                    <span className="text-sm font-semibold text-[#1D1D1F] dark:text-[#F5F5F7] truncate">
-                      {d.alias}
-                    </span>
-                    {d.password && (
-                      <Lock className="w-3 h-3 text-[#30D158] shrink-0" />
-                    )}
-                  </div>
-                  <div className="text-xs font-mono tabular-nums text-[#6E6E73] dark:text-[#A1A1A6] mt-0.5 flex items-center gap-1.5 flex-wrap">
-                    <span>{formatAysId(d.id)}</span>
-                    {d.favorite && (deviceTab === 'recent' || selectedFolder === 'ALL') && (
-                      <span className="inline-flex items-center gap-1 font-sans text-[10px] rounded-full bg-black/[0.06] dark:bg-white/10 px-2 py-0.5">
-                        <Folder className="w-2.5 h-2.5" />
-                        {d.folder || 'Genel'}
-                      </span>
-                    )}
-                  </div>
-                </button>
-
-                <div className="flex items-center gap-1 shrink-0">
-                  <button
-                    onClick={() => toggleFavorite(d.id)}
-                    title={d.favorite ? 'Listemden çıkar' : 'Listeme ekle'}
-                    className="p-1.5 rounded-full hover:bg-black/10 dark:hover:bg-white/10 transition"
-                  >
-                    <Star
-                      className={`w-4 h-4 ${
-                        d.favorite ? 'fill-[#FFD60A] text-[#FFD60A]' : 'text-[#8E8E93]'
-                      }`}
-                    />
-                  </button>
-                  <button
-                    onClick={() =>
-                      setEditDeviceModal({
-                        isNew: false,
-                        id: formatAysId(d.id),
-                        alias: d.alias,
-                        password: d.password || '',
-                        favorite: Boolean(d.favorite),
-                        folder: d.folder || 'Genel',
-                      })
-                    }
-                    title="Düzenle / Klasör değiştir"
-                    className="p-1.5 rounded-full hover:bg-black/10 dark:hover:bg-white/10 text-[#8E8E93] hover:text-[#0A84FF] transition"
-                  >
-                    <Pencil className="w-3.5 h-3.5" />
-                  </button>
-                  <button
-                    onClick={() => removeSavedDevice(d.id)}
-                    title="Sil"
-                    className="p-1.5 rounded-full hover:bg-black/10 dark:hover:bg-white/10 text-[#8E8E93] hover:text-[#FF453A] transition"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-              </div>
-            ))}
-          </div>
-        )}
+        </div>
       </div>
 
       {/* Favori / Cihaz Düzenleme Modalı */}

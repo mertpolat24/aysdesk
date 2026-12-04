@@ -245,18 +245,6 @@ export const CustomBuilderTab: React.FC<Props> = ({
 
               <div>
                 <label className="block text-xs font-medium text-[#6E6E73] dark:text-[#A1A1A6] mb-1.5">
-                  Sunucu Public Key <span className="text-[#8E8E93]">(Opsiyonel ama önerilir)</span>
-                </label>
-                <input
-                  value={config.serverPublicKey}
-                  onChange={(e) => setConfig({ ...config, serverPublicKey: e.target.value })}
-                  placeholder="AYSDESK-PUB-..."
-                  className="w-full apple-input px-3.5 py-2.5 text-xs font-mono"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-medium text-[#6E6E73] dark:text-[#A1A1A6] mb-1.5">
                   İzinli IP Aralıkları / Whitelist (virgül veya satır ile)
                 </label>
                 <textarea

@@ -8,16 +8,28 @@ mod win_input;
 use base64::Engine;
 use config::{load_effective_branding, save_user_server_settings, BrandingConfig};
 use std::fs;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::{
-    ipc::Response, AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, PhysicalSize,
-    WebviewUrl, WebviewWindowBuilder,
+    ipc::Response,
+    menu::{Menu, MenuItem},
+    tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
+    AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, PhysicalSize, WebviewUrl,
+    WebviewWindowBuilder,
 };
 use updater::{UpdateCheckResult, UpdateInstallResult};
-use win_input::{DisplayBounds, RemoteControlEvent, ScreenInfo};
+use win_input::{ClipboardPollResult, DisplayBounds, RemoteControlEvent, ScreenInfo};
 
 static ACTIVE_SCREEN: AtomicUsize = AtomicUsize::new(0);
+static QUITTING: AtomicBool = AtomicBool::new(false);
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LocalFilePayload {
+    name: String,
+    size: u64,
+    data_base64: String,
+}
 
 fn get_active_bounds() -> DisplayBounds {
     let screens = win_input::enumerate_screens();
@@ -97,6 +109,131 @@ fn focus_window(app: AppHandle) {
             }
         });
     }
+}
+
+#[tauri::command]
+fn focus_session_window(app: AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.unminimize();
+        let _ = w.show();
+        let _ = w.maximize();
+        let _ = w.set_always_on_top(true);
+        let _ = w.set_focus();
+        let app_clone = app.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(900));
+            if let Some(mw) = app_clone.get_webview_window("main") {
+                let _ = mw.set_always_on_top(false);
+            }
+        });
+    }
+}
+
+#[tauri::command]
+fn set_fullscreen(app: AppHandle, enabled: bool) -> bool {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.set_fullscreen(enabled);
+        return w.is_fullscreen().unwrap_or(enabled);
+    }
+    false
+}
+
+#[tauri::command]
+fn is_window_hidden(app: AppHandle) -> bool {
+    if let Some(w) = app.get_webview_window("main") {
+        let visible = w.is_visible().unwrap_or(true);
+        let minimized = w.is_minimized().unwrap_or(false);
+        return !visible || minimized;
+    }
+    false
+}
+
+#[tauri::command]
+fn sync_clipboard_seq() {
+    #[cfg(windows)]
+    win_input::sync_clipboard_sequence();
+}
+
+#[tauri::command]
+fn poll_clipboard(force: bool) -> ClipboardPollResult {
+    #[cfg(windows)]
+    {
+        return win_input::poll_clipboard(force);
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = force;
+        ClipboardPollResult {
+            changed: false,
+            text: None,
+            files: Vec::new(),
+        }
+    }
+}
+
+#[tauri::command]
+fn set_clipboard_text(text: String) {
+    #[cfg(windows)]
+    win_input::write_clipboard_text(&text);
+}
+
+#[tauri::command]
+fn set_clipboard_files(paths: Vec<String>) {
+    #[cfg(windows)]
+    win_input::write_clipboard_files(&paths);
+}
+
+#[tauri::command]
+fn read_local_file_base64(path: String) -> Result<LocalFilePayload, String> {
+    let p = std::path::Path::new(&path);
+    let meta = fs::metadata(p).map_err(|e| e.to_string())?;
+    if !meta.is_file() {
+        return Err("Sadece dosya kopyalanabilir.".into());
+    }
+    if meta.len() > 25 * 1024 * 1024 {
+        return Err("Dosya 25 MB sınırını aşıyor.".into());
+    }
+    let name = p
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("dosya.bin")
+        .to_string();
+    let bytes = fs::read(p).map_err(|e| e.to_string())?;
+    let data_base64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+    Ok(LocalFilePayload {
+        name,
+        size: meta.len(),
+        data_base64,
+    })
+}
+
+#[tauri::command]
+fn save_clipboard_file(batch_id: String, file_name: String, data_base64: String) -> Result<String, String> {
+    let safe_batch: String = batch_id
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .take(36)
+        .collect();
+    let safe_name: String = std::path::Path::new(&file_name)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("dosya.bin")
+        .chars()
+        .map(|c| match c {
+            '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' => '_',
+            _ => c,
+        })
+        .collect();
+    let dir = std::env::temp_dir()
+        .join("AysDeskClipboard")
+        .join(if safe_batch.is_empty() { "latest".to_string() } else { safe_batch });
+    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let target = dir.join(safe_name);
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(data_base64)
+        .map_err(|e| e.to_string())?;
+    fs::write(&target, bytes).map_err(|e| e.to_string())?;
+    Ok(target.to_string_lossy().to_string())
 }
 
 #[tauri::command]
@@ -323,8 +460,17 @@ async fn check_update(app: AppHandle) -> UpdateCheckResult {
 }
 
 #[tauri::command]
-async fn install_update(app: AppHandle, download_url: String) -> UpdateInstallResult {
-    updater::install_update(&app, &download_url).await
+async fn install_update(
+    app: AppHandle,
+    download_url: String,
+    silent_background: Option<bool>,
+) -> UpdateInstallResult {
+    QUITTING.store(true, Ordering::SeqCst);
+    let res = updater::install_update(&app, &download_url, silent_background.unwrap_or(false)).await;
+    if !res.ok {
+        QUITTING.store(false, Ordering::SeqCst);
+    }
+    res
 }
 
 #[tauri::command]
@@ -373,17 +519,76 @@ fn main() {
     tauri::Builder::default()
         .setup(|app| {
             let branding = load_effective_branding();
+            let start_bg = std::env::args().any(|a| a == "--background");
             if let Some(w) = app.get_webview_window("main") {
                 let _ = w.set_title(&format!("{} — {}", branding.app_name, branding.powered_by_text));
                 let _ = w.unmaximize();
                 let _ = w.set_size(LogicalSize::new(780.0, 520.0));
                 let _ = w.center();
+                if start_bg {
+                    let _ = w.hide();
+                }
             }
+
+            // Sistem tepsisi (sağ alt bildirim alanı / arka plan servisi)
+            let show_item = MenuItem::with_id(app, "show", "AysDesk'i Göster", true, None::<&str>)?;
+            let quit_item = MenuItem::with_id(app, "quit", "Çıkış", true, None::<&str>)?;
+            let tray_menu = Menu::with_items(app, &[&show_item, &quit_item])?;
+
+            let mut tray_builder = TrayIconBuilder::with_id("aysdesk-tray")
+                .tooltip(format!("{} — {}", branding.app_name, branding.powered_by_text))
+                .menu(&tray_menu)
+                .show_menu_on_left_click(false)
+                .on_menu_event(|app, event| match event.id.as_ref() {
+                    "show" => {
+                        if let Some(w) = app.get_webview_window("main") {
+                            let _ = w.unminimize();
+                            let _ = w.show();
+                            let _ = w.set_focus();
+                        }
+                    }
+                    "quit" => {
+                        QUITTING.store(true, Ordering::SeqCst);
+                        win_input::reset_input_state();
+                        for (label, w) in app.webview_windows() {
+                            if label != "main" {
+                                let _ = w.destroy();
+                            }
+                        }
+                        app.exit(0);
+                    }
+                    _ => {}
+                })
+                .on_tray_icon_event(|tray, event| {
+                    if let TrayIconEvent::Click {
+                        button: MouseButton::Left,
+                        button_state: MouseButtonState::Up,
+                        ..
+                    } = event
+                    {
+                        let app = tray.app_handle();
+                        if let Some(w) = app.get_webview_window("main") {
+                            let _ = w.unminimize();
+                            let _ = w.show();
+                            let _ = w.set_focus();
+                        }
+                    }
+                });
+            if let Some(icon) = app.default_window_icon() {
+                tray_builder = tray_builder.icon(icon.clone());
+            }
+            let _ = tray_builder.build(app)?;
             Ok(())
         })
         .on_window_event(|win, event| {
             if win.label() == "main" {
-                if let tauri::WindowEvent::CloseRequested { .. } = event {
+                if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                    if !QUITTING.load(Ordering::SeqCst) {
+                        // Pencere kapatıldığında sistem tepsisine gizlenip arka planda çalışmaya devam et
+                        api.prevent_close();
+                        let _ = win.hide();
+                        return;
+                    }
                     win_input::reset_input_state();
                     let app = win.app_handle();
                     for (label, w) in app.webview_windows() {
@@ -404,6 +609,15 @@ fn main() {
             get_screens,
             set_active_screen,
             focus_window,
+            focus_session_window,
+            set_fullscreen,
+            is_window_hidden,
+            sync_clipboard_seq,
+            poll_clipboard,
+            set_clipboard_text,
+            set_clipboard_files,
+            read_local_file_base64,
+            save_clipboard_file,
             wake_display,
             set_privacy_screen,
             start_remote_cursor,

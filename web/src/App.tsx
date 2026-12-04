@@ -99,24 +99,33 @@ export default function App() {
             </div>
           </button>
 
-          {/* Sağ Üst: Tema Değiştirici (Mobilde 2. sırada logo karşısında) */}
-          <button
-            onClick={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
-            title={theme === 'dark' ? 'Aydınlık temaya geç' : 'Karanlık temaya geç'}
-            className="sm:order-3 inline-flex items-center gap-1.5 rounded-full bg-black/[0.05] hover:bg-black/[0.09] dark:bg-white/[0.08] dark:hover:bg-white/[0.14] border border-black/[0.05] dark:border-white/10 px-3 sm:px-3.5 py-1.5 text-xs font-medium text-[#1D1D1F] dark:text-[#F5F5F7] transition active:scale-95"
-          >
-            {theme === 'dark' ? (
-              <>
-                <Sun className="w-3.5 h-3.5 text-[#FFD60A]" />
-                <span>Aydınlık</span>
-              </>
-            ) : (
-              <>
-                <Moon className="w-3.5 h-3.5 text-[#5856D6]" />
-                <span>Karanlık</span>
-              </>
-            )}
-          </button>
+          {/* Sağ Üst: AysDesk İndir (Mavi) + Tema Değiştirici */}
+          <div className="sm:order-3 flex items-center gap-2">
+            <a
+              href="/api/download/standard"
+              className="inline-flex items-center gap-1.5 rounded-full bg-[#0A84FF] hover:bg-[#1E8FFF] text-white px-3.5 py-1.5 text-xs font-medium shadow-sm transition active:scale-95"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>AysDesk İndir</span>
+            </a>
+            <button
+              onClick={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
+              title={theme === 'dark' ? 'Aydınlık temaya geç' : 'Karanlık temaya geç'}
+              className="inline-flex items-center gap-1.5 rounded-full bg-black/[0.05] hover:bg-black/[0.09] dark:bg-white/[0.08] dark:hover:bg-white/[0.14] border border-black/[0.05] dark:border-white/10 px-3 sm:px-3.5 py-1.5 text-xs font-medium text-[#1D1D1F] dark:text-[#F5F5F7] transition active:scale-95"
+            >
+              {theme === 'dark' ? (
+                <>
+                  <Sun className="w-3.5 h-3.5 text-[#FFD60A]" />
+                  <span>Aydınlık</span>
+                </>
+              ) : (
+                <>
+                  <Moon className="w-3.5 h-3.5 text-[#5856D6]" />
+                  <span>Karanlık</span>
+                </>
+              )}
+            </button>
+          </div>
 
           {/* Segmented Pill Navigasyon (Mobilde tam genişlikte rahat dokunulabilir) */}
           <nav className="sm:order-2 w-full sm:w-auto grid grid-cols-3 sm:flex items-center gap-1 rounded-full bg-black/[0.05] dark:bg-white/[0.06] border border-black/[0.04] dark:border-white/[0.07] p-1">

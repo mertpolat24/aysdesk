@@ -18,6 +18,15 @@ pub struct ScreenInfo {
     pub bounds: DisplayBounds,
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClipboardPollResult {
+    pub changed: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    pub files: Vec<String>,
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]
 pub enum RemoteControlEvent {
@@ -59,9 +68,13 @@ mod win {
     use windows_sys::Win32::Foundation::{BOOL, LPARAM, POINT, RECT};
     use windows_sys::Win32::Graphics::Gdi::{EnumDisplayMonitors, HDC, HMONITOR};
     use windows_sys::Win32::System::DataExchange::{
-        CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
+        CloseClipboard, EmptyClipboard, GetClipboardData, GetClipboardSequenceNumber,
+        IsClipboardFormatAvailable, OpenClipboard, SetClipboardData,
     };
-    use windows_sys::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
+    use windows_sys::Win32::System::Memory::{
+        GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE, GMEM_ZEROINIT,
+    };
+    use windows_sys::Win32::UI::Shell::{DragQueryFileW, DROPFILES, HDROP};
     use windows_sys::Win32::System::Power::{
         SetThreadExecutionState, ES_CONTINUOUS, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED,
     };
@@ -74,17 +87,19 @@ mod win {
         MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL, MOUSEINPUT,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        CallNextHookEx, DispatchMessageW, GetCursorPos, GetForegroundWindow, GetMessageW,
-        GetSystemMetrics, SendMessageW, SetCursorPos, SetWindowDisplayAffinity, SetWindowsHookExW,
-        TranslateMessage, UnhookWindowsHookEx, HHOOK, KBDLLHOOKSTRUCT, MSG, SM_CXSCREEN,
-        SM_CXVIRTUALSCREEN, SM_CYSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
-        WDA_EXCLUDEFROMCAPTURE, WH_KEYBOARD_LL, WM_KEYDOWN, WM_SYSKEYDOWN,
+        CallNextHookEx, DispatchMessageW, FindWindowW, GetCursorPos, GetForegroundWindow,
+        GetMessageW, GetSystemMetrics, SendMessageW, SetCursorPos, SetWindowDisplayAffinity,
+        SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, HHOOK, KBDLLHOOKSTRUCT, MSG,
+        SM_CXSCREEN, SM_CXVIRTUALSCREEN, SM_CYSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
+        SM_YVIRTUALSCREEN, WDA_EXCLUDEFROMCAPTURE, WH_KEYBOARD_LL, WM_KEYDOWN, WM_SYSKEYDOWN,
     };
-    use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
     use std::sync::OnceLock;
     use tauri::{AppHandle, Emitter};
 
     const CF_UNICODETEXT: u32 = 13;
+    const CF_HDROP: u32 = 15;
+    static LAST_CLIPBOARD_SEQ: AtomicU32 = AtomicU32::new(0);
     const VK_SHIFT: u8 = 0x10;
     const VK_CONTROL: u8 = 0x11;
     const VK_MENU: u8 = 0x12;
@@ -101,6 +116,7 @@ mod win {
 
     struct CursorRestoreState {
         dragging: bool,
+        context_menu_open: bool,
         saved: Option<(i32, i32)>,
         last_injected: Option<(i32, i32)>,
         restore_at: Option<Instant>,
@@ -108,10 +124,25 @@ mod win {
 
     static CURSOR_STATE: Mutex<CursorRestoreState> = Mutex::new(CursorRestoreState {
         dragging: false,
+        context_menu_open: false,
         saved: None,
         last_injected: None,
         restore_at: None,
     });
+
+    fn is_popup_menu_open() -> bool {
+        // Standart Windows sağ tık menü pencere sınıfı: "#32768"
+        const MENU_CLASS: [u16; 7] = [
+            b'#' as u16,
+            b'3' as u16,
+            b'2' as u16,
+            b'7' as u16,
+            b'6' as u16,
+            b'8' as u16,
+            0,
+        ];
+        unsafe { !FindWindowW(MENU_CLASS.as_ptr(), null()).is_null() }
+    }
 
     unsafe extern "system" fn monitor_enum_proc(
         _hmon: HMONITOR,
@@ -192,6 +223,125 @@ mod win {
                 }
             }
             CloseClipboard();
+            LAST_CLIPBOARD_SEQ.store(GetClipboardSequenceNumber(), Ordering::Relaxed);
+        }
+    }
+
+    pub fn write_clipboard_files(paths: &[String]) {
+        if paths.is_empty() {
+            return;
+        }
+        let mut wide_list: Vec<u16> = Vec::new();
+        for p in paths {
+            wide_list.extend(p.encode_utf16());
+            wide_list.push(0);
+        }
+        wide_list.push(0); // double-null terminator
+
+        let header_size = size_of::<DROPFILES>();
+        let total_bytes = header_size + wide_list.len() * 2;
+        unsafe {
+            if OpenClipboard(null_mut()) == 0 {
+                return;
+            }
+            EmptyClipboard();
+            let hmem = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, total_bytes);
+            if !hmem.is_null() {
+                let ptr = GlobalLock(hmem) as *mut u8;
+                if !ptr.is_null() {
+                    let df = DROPFILES {
+                        pFiles: header_size as u32,
+                        pt: POINT { x: 0, y: 0 },
+                        fNC: 0,
+                        fWide: 1,
+                    };
+                    std::ptr::write_unaligned(ptr as *mut DROPFILES, df);
+                    std::ptr::copy_nonoverlapping(
+                        wide_list.as_ptr() as *const u8,
+                        ptr.add(header_size),
+                        wide_list.len() * 2,
+                    );
+                    GlobalUnlock(hmem);
+                    SetClipboardData(CF_HDROP, hmem);
+                }
+            }
+            CloseClipboard();
+            LAST_CLIPBOARD_SEQ.store(GetClipboardSequenceNumber(), Ordering::Relaxed);
+        }
+    }
+
+    pub fn sync_clipboard_sequence() {
+        let seq = unsafe { GetClipboardSequenceNumber() };
+        LAST_CLIPBOARD_SEQ.store(seq, Ordering::Relaxed);
+    }
+
+    pub fn poll_clipboard(force: bool) -> ClipboardPollResult {
+        let seq = unsafe { GetClipboardSequenceNumber() };
+        let prev = LAST_CLIPBOARD_SEQ.load(Ordering::Relaxed);
+        if !force && seq == prev {
+            return ClipboardPollResult {
+                changed: false,
+                text: None,
+                files: Vec::new(),
+            };
+        }
+        LAST_CLIPBOARD_SEQ.store(seq, Ordering::Relaxed);
+
+        unsafe {
+            if OpenClipboard(null_mut()) == 0 {
+                return ClipboardPollResult {
+                    changed: false,
+                    text: None,
+                    files: Vec::new(),
+                };
+            }
+
+            let mut files: Vec<String> = Vec::new();
+            let mut text: Option<String> = None;
+
+            if IsClipboardFormatAvailable(CF_HDROP) != 0 {
+                let h = GetClipboardData(CF_HDROP);
+                if !h.is_null() {
+                    let hdrop = h as HDROP;
+                    let count = DragQueryFileW(hdrop, 0xFFFF_FFFF, null_mut(), 0);
+                    let mut total_size: u64 = 0;
+                    for i in 0..count.min(12) {
+                        let len = DragQueryFileW(hdrop, i, null_mut(), 0);
+                        if len > 0 && len < 4096 {
+                            let mut buf = vec![0u16; (len + 1) as usize];
+                            DragQueryFileW(hdrop, i, buf.as_mut_ptr(), len + 1);
+                            let path_str = String::from_utf16_lossy(&buf[..len as usize]);
+                            if let Ok(meta) = std::fs::metadata(&path_str) {
+                                if meta.is_file() && total_size + meta.len() <= 25 * 1024 * 1024 {
+                                    total_size += meta.len();
+                                    files.push(path_str);
+                                }
+                            }
+                        }
+                    }
+                }
+            } else if IsClipboardFormatAvailable(CF_UNICODETEXT) != 0 {
+                let h = GetClipboardData(CF_UNICODETEXT);
+                if !h.is_null() {
+                    let ptr = GlobalLock(h as _) as *const u16;
+                    if !ptr.is_null() {
+                        let mut len = 0usize;
+                        while len < 262_144 && *ptr.add(len) != 0 {
+                            len += 1;
+                        }
+                        let slice = std::slice::from_raw_parts(ptr, len);
+                        text = Some(String::from_utf16_lossy(slice));
+                        GlobalUnlock(h as _);
+                    }
+                }
+            }
+
+            CloseClipboard();
+            ClipboardPollResult {
+                changed: !files.is_empty() || text.is_some(),
+                text,
+                files,
+            }
         }
     }
 
@@ -219,6 +369,7 @@ mod win {
         release_all_modifiers();
         if let Ok(mut st) = CURSOR_STATE.lock() {
             st.dragging = false;
+            st.context_menu_open = false;
             st.restore_at = None;
             st.last_injected = None;
             if let Some((x, y)) = st.saved.take() {
@@ -522,8 +673,11 @@ mod win {
             RemoteControlEvent::Shortcut { name } => send_shortcut(name),
             RemoteControlEvent::ClipboardSync { text } => write_clipboard_text(text),
             RemoteControlEvent::MouseMove { x, y } => {
-                let dragging = CURSOR_STATE.lock().map(|s| s.dragging).unwrap_or(false);
-                if dragging {
+                let (dragging, menu_open) = CURSOR_STATE
+                    .lock()
+                    .map(|s| (s.dragging, s.context_menu_open))
+                    .unwrap_or((false, false));
+                if dragging || menu_open || is_popup_menu_open() {
                     let (px, py) = to_physical(*x, *y, bounds);
                     move_absolute_physical(px, py);
                 }
@@ -543,8 +697,10 @@ mod win {
                 send_mouse_input(flag, 0, 0, 0);
             }
             RemoteControlEvent::MouseUp { button, x, y } => {
+                let is_right = button == "right";
                 if let Ok(mut st) = CURSOR_STATE.lock() {
                     st.dragging = false;
+                    st.context_menu_open = is_right;
                 }
                 let (px, py) = to_physical(*x, *y, bounds);
                 move_absolute_physical(px, py);
@@ -554,8 +710,11 @@ mod win {
                     _ => MOUSEEVENTF_LEFTUP,
                 };
                 send_mouse_input(flag, 0, 0, 0);
-                // Tıklama biter bitmez 0ms gecikmeyle yerel imleci eski yerine geri koy
-                restore_cursor_immediately();
+                // Sağ tık menüsü açıldıysa imleci menü üzerinde bırak ki öğeler ve alt menüler seçilebilsin;
+                // sol/orta tık bitince yerel imleci hemen eski yerine geri koy.
+                if !is_right {
+                    restore_cursor_immediately();
+                }
             }
             RemoteControlEvent::MouseWheel { delta_y, x, y, .. } => {
                 let delta: u32 = (if *delta_y > 0.0 { -120i32 } else { 120i32 }) as u32;
@@ -570,6 +729,19 @@ mod win {
                 }
             }
             RemoteControlEvent::KeyDown { key, ctrl, alt, meta } => {
+                if key == "Escape" {
+                    let was_menu = CURSOR_STATE
+                        .lock()
+                        .map(|mut s| {
+                            let prev = s.context_menu_open;
+                            s.context_menu_open = false;
+                            prev
+                        })
+                        .unwrap_or(false);
+                    if was_menu {
+                        restore_cursor_immediately();
+                    }
+                }
                 if let Some(vk) = special_vk(key) {
                     let ext = if is_extended(vk) { KEYEVENTF_EXTENDEDKEY } else { 0 };
                     unsafe { keybd_event(vk, 0, ext, 0) };

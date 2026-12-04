@@ -25,10 +25,11 @@ pub struct UpdateInstallResult {
 }
 
 #[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
 pub struct UpdateProgressPayload {
     pub percent: u32,
+    #[serde(rename = "downloadedMB")]
     pub downloaded_mb: f64,
+    #[serde(rename = "totalMB")]
     pub total_mb: f64,
 }
 
@@ -112,7 +113,7 @@ pub async fn check_update(current_version: &str) -> UpdateCheckResult {
     }
 }
 
-pub async fn install_update(app: &AppHandle, download_url: &str) -> UpdateInstallResult {
+pub async fn install_update(app: &AppHandle, download_url: &str, silent_background: bool) -> UpdateInstallResult {
     let target_exe = match std::env::current_exe() {
         Ok(p) if p.exists() => p,
         _ => {
@@ -166,7 +167,17 @@ pub async fn install_update(app: &AppHandle, download_url: &str) -> UpdateInstal
         }
     };
 
-    let total_bytes = resp.content_length().unwrap_or(0);
+    let total_bytes = resp
+        .content_length()
+        .or_else(|| {
+            resp.headers()
+                .get("content-length")
+                .and_then(|v| v.to_str().ok())
+                .and_then(|s| s.parse::<u64>().ok())
+        })
+        .unwrap_or(0);
+    // Cloudflare/Nginx chunked akışta Content-Length yoksa ~4.2 MB tahmini tavan kullan (asla %0'da takılmaz)
+    let effective_total = if total_bytes > 0 { total_bytes } else { 4_400_000 };
     let mut new_exe = target_exe.clone();
     new_exe.set_file_name(format!(
         "{}.new",
@@ -186,6 +197,7 @@ pub async fn install_update(app: &AppHandle, download_url: &str) -> UpdateInstal
     let mut stream = resp.bytes_stream();
     let mut downloaded: u64 = 0;
     let mut last_pct: i32 = -1;
+    let mut last_emit_bytes: u64 = 0;
     let mut tail_ring: Vec<u8> = Vec::new();
 
     while let Some(chunk_res) = stream.next().await {
@@ -213,22 +225,31 @@ pub async fn install_update(app: &AppHandle, download_url: &str) -> UpdateInstal
             tail_ring.drain(0..drain);
         }
         let pct = if total_bytes > 0 {
-            ((downloaded * 100) / total_bytes).min(100) as i32
+            ((downloaded * 100) / total_bytes).min(99) as i32
         } else {
-            0
+            ((downloaded * 100) / effective_total).min(95) as i32
         };
-        if pct != last_pct {
+        if pct != last_pct || downloaded.saturating_sub(last_emit_bytes) >= 131_072 {
             last_pct = pct;
+            last_emit_bytes = downloaded;
             let _ = app.emit(
                 "ays:update-progress",
                 UpdateProgressPayload {
-                    percent: pct as u32,
+                    percent: pct.max(1) as u32,
                     downloaded_mb: ((downloaded as f64 / (1024.0 * 1024.0)) * 10.0).round() / 10.0,
                     total_mb: ((total_bytes as f64 / (1024.0 * 1024.0)) * 10.0).round() / 10.0,
                 },
             );
         }
     }
+    let _ = app.emit(
+        "ays:update-progress",
+        UpdateProgressPayload {
+            percent: 100,
+            downloaded_mb: ((downloaded as f64 / (1024.0 * 1024.0)) * 10.0).round() / 10.0,
+            total_mb: ((downloaded as f64 / (1024.0 * 1024.0)) * 10.0).round() / 10.0,
+        },
+    );
     let _ = out.flush();
     drop(out);
 
@@ -246,6 +267,7 @@ pub async fn install_update(app: &AppHandle, download_url: &str) -> UpdateInstal
     let escape_vbs = |s: &str| s.replace('"', "\"\"");
     let target_str = target_exe.to_string_lossy().to_string();
     let new_str = new_exe.to_string_lossy().to_string();
+    let relaunch_arg = if silent_background { " --background" } else { "" };
     let vbs = format!(
         concat!(
             "Option Explicit\r\n",
@@ -271,15 +293,17 @@ pub async fn install_update(app: &AppHandle, download_url: &str) -> UpdateInstal
             "Next\r\n",
             "On Error Resume Next\r\n",
             "If replaced Then\r\n",
-            "  shell.Run \"\"\"\" & targetExe & \"\"\"\", 1, False\r\n",
+            "  shell.Run \"\"\"\" & targetExe & \"\"\"\" & \"{}\", 1, False\r\n",
             "ElseIf fso.FileExists(targetExe) Then\r\n",
             "  If fso.FileExists(newExe) Then fso.DeleteFile newExe, True\r\n",
-            "  shell.Run \"\"\"\" & targetExe & \"\"\"\", 1, False\r\n",
+            "  shell.Run \"\"\"\" & targetExe & \"\"\"\" & \"{}\", 1, False\r\n",
             "End If\r\n",
             "fso.DeleteFile WScript.ScriptFullName, True\r\n"
         ),
         escape_vbs(&target_str),
-        escape_vbs(&new_str)
+        escape_vbs(&new_str),
+        relaunch_arg,
+        relaunch_arg
     );
 
     let vbs_path = std::env::temp_dir().join(format!(

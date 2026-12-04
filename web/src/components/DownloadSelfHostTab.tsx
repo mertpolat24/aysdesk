@@ -1,12 +1,9 @@
 import React, { useState } from 'react';
 import {
-  Check,
-  Copy,
   Download,
   ExternalLink,
   Github,
   Server,
-  Shield,
   Sliders,
   Terminal,
 } from 'lucide-react';
@@ -141,17 +138,6 @@ export const DownloadSelfHostTab: React.FC<Props> = ({ serverStatus, onGoCustomB
               3 adımda tamamen firmanıza ait, izole uzak masaüstü altyapısı kurun.
             </p>
           </div>
-          {serverStatus?.publicKey && (
-            <button
-              onClick={() => copyText('pub', serverStatus.publicKey)}
-              className="inline-flex items-center gap-2 rounded-full bg-black/[0.05] hover:bg-black/[0.09] dark:bg-white/[0.07] dark:hover:bg-white/[0.13] border border-white/10 px-4 py-2 text-xs font-mono text-[#1D1D1F] dark:text-[#F5F5F7] transition"
-              title="Aktif sunucunun Public Key değeri"
-            >
-              <Shield className="w-3.5 h-3.5 text-[#30D158]" />
-              <span className="truncate max-w-[200px]">{serverStatus.publicKey}</span>
-              {copiedCmd === 'pub' ? <Check className="w-3.5 h-3.5 text-[#30D158]" /> : <Copy className="w-3.5 h-3.5" />}
-            </button>
-          )}
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-3 gap-6 mt-6">
@@ -162,7 +148,7 @@ export const DownloadSelfHostTab: React.FC<Props> = ({ serverStatus, onGoCustomB
             <h4 className="font-semibold text-[#1D1D1F] dark:text-[#F5F5F7]">Sunucuyu İndir & Başlat</h4>
             <p className="text-xs text-[#6E6E73] dark:text-[#A1A1A6] leading-relaxed">
               GitHub Releases&apos;tan Windows sunucu `.exe` veya Docker paketini indirip sunucunuzda
-              çalıştırın. Sunucu ilk açılışta benzersiz bir <b className="text-white">Public Key</b> üretir.
+              çalıştırın. Sunucu ilk açılışta güvenli bağlantıya hazır hale gelir.
             </p>
           </div>
           <div className="space-y-2">
@@ -171,8 +157,8 @@ export const DownloadSelfHostTab: React.FC<Props> = ({ serverStatus, onGoCustomB
             </span>
             <h4 className="font-semibold text-[#1D1D1F] dark:text-[#F5F5F7]">Custom Exe&apos;ye IP&apos;ni Göm</h4>
             <p className="text-xs text-[#6E6E73] dark:text-[#A1A1A6] leading-relaxed">
-              Custom Exe Oluşturucu sekmesine sunucu IP adresinizi (örn. <code className="text-[#64D2FF]">ws://192.168.1.10:8787</code>),
-              Public Key&apos;inizi ve logonuzu girip özel `.exe` dosyanızı indirin.
+              Custom Exe Oluşturucu sekmesine sunucu IP adresinizi (örn. <code className="text-[#64D2FF]">ws://192.168.1.10:8787</code>)
+              ve logonuzu girip özel `.exe` dosyanızı indirin.
             </p>
           </div>
           <div className="space-y-2">
