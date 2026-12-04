@@ -195,6 +195,18 @@ export type SignalMessage =
       reason?: string;
     }
   | {
+      type: 'relay-control';
+      sessionId: string;
+      targetId: string;
+      event: RemoteControlEvent;
+    }
+  | {
+      type: 'relay-frame';
+      sessionId: string;
+      targetId: string;
+      dataBase64: string;
+    }
+  | {
       type: 'error';
       code: string;
       message: string;

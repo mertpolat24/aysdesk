@@ -425,6 +425,18 @@ export const WebViewerTab: React.FC<Props> = ({ initialTargetId = '', serverUrl 
   const sendControl = (evt: RemoteControlEvent) => {
     if (dcRef.current && dcRef.current.readyState === 'open') {
       dcRef.current.send(JSON.stringify(evt));
+    } else if (
+      sessionIdRef.current &&
+      peerIdRef.current &&
+      wsRef.current &&
+      wsRef.current.readyState === WebSocket.OPEN
+    ) {
+      sendSignal({
+        type: 'relay-control',
+        sessionId: sessionIdRef.current,
+        targetId: peerIdRef.current,
+        event: evt,
+      });
     }
   };
 
@@ -526,18 +538,25 @@ export const WebViewerTab: React.FC<Props> = ({ initialTargetId = '', serverUrl 
         clearGraceTimer();
         setStatusText('Bağlandı · Şifreli WebRTC Akışı');
       } else if (pc.connectionState === 'disconnected') {
-        // Geçici mobil/Wi-Fi kopmalarında 8 sn tolerans tanı
         setStatusText('Bağlantı yeniden kuruluyor...');
         clearGraceTimer();
         disconnectGraceRef.current = window.setTimeout(() => {
           if (pcRef.current && pcRef.current.connectionState !== 'connected') {
-            cleanupPeer('Ağ bağlantısı kesildi (zaman aşımı).');
-            setStatusText('Çevrimiçi · Bağlantıya hazır');
+            if (wsRef.current?.readyState === WebSocket.OPEN && sessionIdRef.current) {
+              setStatusText('Bağlandı · Güvenli Sunucu Relay');
+            } else {
+              cleanupPeer('Ağ bağlantısı kesildi (zaman aşımı).');
+              setStatusText('Çevrimiçi · Bağlantıya hazır');
+            }
           }
-        }, 8000);
+        }, 3500);
       } else if (pc.connectionState === 'failed') {
-        cleanupPeer('Ağ bağlantısı kurulamadı veya kesildi.');
-        setStatusText('Çevrimiçi · Bağlantıya hazır');
+        if (wsRef.current?.readyState === WebSocket.OPEN && sessionIdRef.current) {
+          setStatusText('Bağlandı · Güvenli Sunucu Relay');
+        } else {
+          cleanupPeer('Ağ bağlantısı kurulamadı veya kesildi.');
+          setStatusText('Çevrimiçi · Bağlantıya hazır');
+        }
       }
     };
 
@@ -867,6 +886,42 @@ export const WebViewerTab: React.FC<Props> = ({ initialTargetId = '', serverUrl 
               await pc.addIceCandidate(new RTCIceCandidate(cand)).catch(() => {});
             } else {
               pendingIceRef.current.push(cand);
+            }
+          }
+        } else if (msg.type === 'relay-frame') {
+          if (msg.sessionId === sessionIdRef.current && msg.dataBase64) {
+            try {
+              const bin = atob(msg.dataBase64);
+              const bytes = new Uint8Array(bin.length);
+              for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+              const blob = new Blob([bytes], { type: 'image/jpeg' });
+              const nextUrl = URL.createObjectURL(blob);
+              if (lastFrameObjUrlRef.current) URL.revokeObjectURL(lastFrameObjUrlRef.current);
+              lastFrameObjUrlRef.current = nextUrl;
+              setRemoteFrameUrl(nextUrl);
+              setStatusText('Bağlandı · Canlı Akış');
+            } catch {
+              // ignore
+            }
+          }
+        } else if (msg.type === 'relay-control') {
+          if (msg.sessionId === sessionIdRef.current && msg.event) {
+            const evt = msg.event;
+            if (evt.type === 'screens-list') {
+              setRemoteScreens(evt.screens);
+              setActiveScreenIdx(evt.activeIndex);
+            } else if (evt.type === 'chat') {
+              setChatLogs((prev) => [
+                ...prev,
+                {
+                  id: `${Date.now()}-${Math.random()}`,
+                  sender: evt.sender,
+                  isMe: false,
+                  text: evt.text,
+                  timestamp: evt.timestamp,
+                },
+              ]);
+              if (!chatOpenRef.current) setUnreadChat((n) => n + 1);
             }
           }
         } else if (msg.type === 'session-end') {

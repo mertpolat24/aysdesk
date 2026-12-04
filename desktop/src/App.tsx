@@ -312,6 +312,8 @@ export default function App() {
   >(new Map());
   const sessionRoleRef = useRef<'host' | 'viewer' | null>(null);
   const autoUpdatingRef = useRef(false);
+  const relayModeRef = useRef(false);
+  const relayFallbackTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     permsRef.current = perms;
@@ -404,7 +406,8 @@ export default function App() {
     window.aysDesktop.syncClipboardSeq?.();
     let busy = false;
     const timer = window.setInterval(async () => {
-      if (busy || !permsRef.current.clipboard || dcRef.current?.readyState !== 'open') return;
+      if (busy || !permsRef.current.clipboard) return;
+      if (dcRef.current?.readyState !== 'open' && !relayModeRef.current) return;
       busy = true;
       try {
         const res = await window.aysDesktop?.pollClipboard?.(false);
@@ -599,12 +602,29 @@ export default function App() {
   const sendControl = (evt: RemoteControlEvent) => {
     if (dcRef.current?.readyState === 'open') {
       dcRef.current.send(JSON.stringify(evt));
+    } else if (
+      (relayModeRef.current || sessionIdRef.current) &&
+      sessionIdRef.current &&
+      peerIdRef.current &&
+      wsRef.current?.readyState === WebSocket.OPEN
+    ) {
+      sendSignal({
+        type: 'relay-control',
+        sessionId: sessionIdRef.current,
+        targetId: peerIdRef.current,
+        event: evt,
+      });
     }
   };
 
   const cleanupPeer = (remoteClosedReason?: string) => {
     const hadSession = wasInSessionRef.current;
     wasInSessionRef.current = false;
+    relayModeRef.current = false;
+    if (relayFallbackTimerRef.current) {
+      window.clearTimeout(relayFallbackTimerRef.current);
+      relayFallbackTimerRef.current = null;
+    }
     if (document.fullscreenElement) {
       document.exitFullscreen().catch(() => {});
     }
@@ -885,17 +905,35 @@ export default function App() {
         if (disconnectGraceRef.current) window.clearTimeout(disconnectGraceRef.current);
         disconnectGraceRef.current = window.setTimeout(() => {
           if (pcRef.current && pcRef.current.connectionState !== 'connected') {
-            cleanupPeer('Ağ bağlantısı kesildi (zaman aşımı).');
-            setStatusText('Çevrimiçi · Bağlantıya hazır');
+            if (wsRef.current?.readyState === WebSocket.OPEN && sessionIdRef.current) {
+              // P2P koparsa oturumu düşürmek yerine sunucu relay moduna geç
+              relayModeRef.current = true;
+            } else {
+              cleanupPeer('Ağ bağlantısı kesildi (zaman aşımı).');
+              setStatusText('Çevrimiçi · Bağlantıya hazır');
+            }
           }
-        }, 8000);
+        }, 3500);
       } else if (pc.connectionState === 'failed') {
-        cleanupPeer('Ağ bağlantısı kesildi.');
-        setStatusText('Çevrimiçi · Bağlantıya hazır');
+        if (wsRef.current?.readyState === WebSocket.OPEN && sessionIdRef.current) {
+          relayModeRef.current = true;
+        } else {
+          cleanupPeer('Ağ bağlantısı kesildi.');
+          setStatusText('Çevrimiçi · Bağlantıya hazır');
+        }
       }
     };
 
     return pc;
+  };
+
+  const uint8ToBase64 = (bytes: Uint8Array): string => {
+    let bin = '';
+    const chunk = 0x8000;
+    for (let i = 0; i < bytes.length; i += chunk) {
+      bin += String.fromCharCode(...bytes.subarray(i, i + chunk));
+    }
+    return btoa(bin);
   };
 
   const acceptSessionAsHost = async (req: IncomingReq) => {
@@ -906,13 +944,17 @@ export default function App() {
       const screens = (await window.aysDesktop?.getScreens()) || [];
       hostScreensRef.current = screens;
       window.aysDesktop?.setActiveScreen(0);
-      const stream = await captureScreenStream(screens[0]?.id);
+      const useNativeFrames = Boolean(window.aysDesktop?.captureFrameBytes);
+      // Tauri native'de çift ekran yakalama (canvas.captureStream + DataChannel) CPU ve ağı boğduğu için
+      // yalnızca native captureFrameBytes kullan; WebRTC video track sadece Electron/web fallback içindir
+      const stream = useNativeFrames ? null : await captureScreenStream(screens[0]?.id);
 
       localStreamRef.current = stream;
       sessionIdRef.current = req.sessionId;
       peerIdRef.current = req.fromId;
       wasInSessionRef.current = true;
       localDisconnectRef.current = false;
+      relayModeRef.current = false;
       sessionAuthByPasswordRef.current = Boolean(req.passwordValid);
       setDisconnectAlert('');
       setActivePeerId(req.fromId);
@@ -924,59 +966,94 @@ export default function App() {
       window.aysDesktop?.openHostToolbar(peerLabel, permsRef.current.controlInput);
 
       const pc = createPc(req.fromId, req.sessionId);
-      stream.getTracks().forEach((t) => {
-        const sender = pc.addTrack(t, stream);
-        if (t.kind === 'video') {
-          const p = sender.getParameters();
-          if (!p.encodings || p.encodings.length === 0) p.encodings = [{}];
-          p.encodings[0].maxBitrate = 4_500_000;
-          p.encodings[0].maxFramerate = 60;
-          p.degradationPreference = 'maintain-framerate';
-          sender.setParameters(p).catch(() => {});
-        }
-      });
+      if (stream) {
+        stream.getTracks().forEach((t) => {
+          const sender = pc.addTrack(t, stream);
+          if (t.kind === 'video') {
+            const p = sender.getParameters();
+            if (!p.encodings || p.encodings.length === 0) p.encodings = [{}];
+            p.encodings[0].maxBitrate = 4_500_000;
+            p.encodings[0].maxFramerate = 60;
+            p.degradationPreference = 'maintain-framerate';
+            sender.setParameters(p).catch(() => {});
+          }
+        });
+      }
+
+      // Tek birleşik kare pompası: DataChannel açıksa P2P, 4 sn içinde açılmazsa otomatik Sunucu Relay!
+      if (useNativeFrames) {
+        hostFrameLoopStopRef.current?.();
+        let active = true;
+        hostFrameLoopStopRef.current = () => {
+          active = false;
+        };
+        if (relayFallbackTimerRef.current) window.clearTimeout(relayFallbackTimerRef.current);
+        relayFallbackTimerRef.current = window.setTimeout(() => {
+          if (active && dcRef.current?.readyState !== 'open') {
+            relayModeRef.current = true;
+            if (screens.length > 0) {
+              sendControl({ type: 'screens-list', screens, activeIndex: 0 });
+            }
+          }
+        }, 3500);
+
+        let frameSeq = 1;
+        const pump = async () => {
+          while (active && sessionIdRef.current === req.sessionId) {
+            const dcOpen = dcRef.current?.readyState === 'open';
+            const wsOpen = wsRef.current?.readyState === WebSocket.OPEN;
+            if (dcOpen && dcRef.current && dcRef.current.bufferedAmount < 512 * 1024) {
+              const frame = await window.aysDesktop?.captureFrameBytes?.();
+              if (!active || sessionIdRef.current !== req.sessionId) break;
+              if (frame && frame.byteLength > 0 && dcRef.current?.readyState === 'open') {
+                const packets = packFrameChunks(frameSeq++, frame);
+                for (const pkt of packets) {
+                  if (!active || dcRef.current?.readyState !== 'open') break;
+                  try {
+                    dcRef.current.send(pkt);
+                  } catch {
+                    break;
+                  }
+                }
+              }
+              await new Promise((r) => setTimeout(r, 38));
+            } else if (relayModeRef.current && wsOpen && wsRef.current && wsRef.current.bufferedAmount < 1_000_000) {
+              const frame = await window.aysDesktop?.captureFrameBytes?.();
+              if (!active || sessionIdRef.current !== req.sessionId) break;
+              if (frame && frame.byteLength > 0 && wsRef.current?.readyState === WebSocket.OPEN) {
+                sendSignal({
+                  type: 'relay-frame',
+                  sessionId: req.sessionId,
+                  targetId: req.fromId,
+                  dataBase64: uint8ToBase64(frame),
+                });
+              }
+              await new Promise((r) => setTimeout(r, 65));
+            } else {
+              await new Promise((r) => setTimeout(r, 80));
+            }
+          }
+        };
+        pump();
+      }
+
       pc.ondatachannel = (ev) => {
         dcRef.current = ev.channel;
         ev.channel.binaryType = 'arraybuffer';
-        const startChannelWork = () => {
+        const onDcOpen = () => {
+          relayModeRef.current = false;
+          if (relayFallbackTimerRef.current) {
+            window.clearTimeout(relayFallbackTimerRef.current);
+            relayFallbackTimerRef.current = null;
+          }
           if (screens.length > 0) {
             sendControl({ type: 'screens-list', screens, activeIndex: 0 });
           }
-          // Tauri v2: DataChannel üzerinden doğrudan binary JPEG kare akışı (0 siyah ekran garantisi)
-          if (window.aysDesktop?.captureFrameBytes) {
-            hostFrameLoopStopRef.current?.();
-            let active = true;
-            hostFrameLoopStopRef.current = () => {
-              active = false;
-            };
-            let frameSeq = 1;
-            const pump = async () => {
-              while (active && ev.channel.readyState === 'open') {
-                if (ev.channel.bufferedAmount < 512 * 1024) {
-                  const frame = await window.aysDesktop?.captureFrameBytes?.();
-                  if (!active || ev.channel.readyState !== 'open') break;
-                  if (frame && frame.byteLength > 0) {
-                    const packets = packFrameChunks(frameSeq++, frame);
-                    for (const pkt of packets) {
-                      if (!active || ev.channel.readyState !== 'open') break;
-                      try {
-                        ev.channel.send(pkt);
-                      } catch {
-                        break;
-                      }
-                    }
-                  }
-                }
-                await new Promise((r) => setTimeout(r, 38));
-              }
-            };
-            pump();
-          }
         };
         if (ev.channel.readyState === 'open') {
-          startChannelWork();
+          onDcOpen();
         } else {
-          ev.channel.onopen = startChannelWork;
+          ev.channel.onopen = onDcOpen;
         }
         ev.channel.onmessage = (m) => {
           if (typeof m.data !== 'string') return;
@@ -1225,6 +1302,25 @@ export default function App() {
               await pc.addIceCandidate(new RTCIceCandidate(cand)).catch(() => {});
             } else {
               pendingIceRef.current.push(cand);
+            }
+          }
+        } else if (msg.type === 'relay-control') {
+          if (msg.sessionId === sessionIdRef.current) {
+            handleIncomingDataEvent(msg.event);
+          }
+        } else if (msg.type === 'relay-frame') {
+          if (msg.sessionId === sessionIdRef.current && msg.dataBase64) {
+            try {
+              const bin = atob(msg.dataBase64);
+              const bytes = new Uint8Array(bin.length);
+              for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+              const blob = new Blob([bytes], { type: 'image/jpeg' });
+              const nextUrl = URL.createObjectURL(blob);
+              if (lastFrameObjUrlRef.current) URL.revokeObjectURL(lastFrameObjUrlRef.current);
+              lastFrameObjUrlRef.current = nextUrl;
+              setRemoteFrameUrl(nextUrl);
+            } catch {
+              // ignore malformed frame
             }
           }
         } else if (msg.type === 'session-end') {
@@ -1622,7 +1718,7 @@ export default function App() {
                 e.preventDefault();
                 sendControl({ type: 'key-up', key: e.key, code: e.code });
               }}
-              className="w-full h-full object-contain cursor-none select-none focus:outline-none"
+              className="w-full h-full object-contain cursor-default select-none focus:outline-none"
             />
           ) : (
             <video
@@ -1684,7 +1780,7 @@ export default function App() {
                 e.preventDefault();
                 sendControl({ type: 'key-up', key: e.key, code: e.code });
               }}
-              className="w-full h-full object-contain cursor-none focus:outline-none"
+              className="w-full h-full object-contain cursor-default focus:outline-none"
             />
           )}
 

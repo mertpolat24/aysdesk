@@ -309,6 +309,11 @@ async fn start_remote_cursor(app: AppHandle, label: String) {
         let _ = win.set_position(PhysicalPosition::new(bounds.x, bounds.y));
         let _ = win.set_size(PhysicalSize::new(bounds.width as u32, bounds.height as u32));
         let _ = win.set_ignore_cursor_events(true);
+        // Host kendi ekranında mavi imleci görür; fakat bağlanan kullanıcının yayınında görünmez
+        #[cfg(windows)]
+        if let Ok(hwnd) = win.hwnd() {
+            win_input::exclude_hwnd_from_capture(hwnd.0 as isize);
+        }
         let label_json = serde_json::to_string(&safe_label).unwrap_or_else(|_| "\"Uzak Kullanıcı\"".into());
         let win_clone = win.clone();
         std::thread::spawn(move || {
@@ -361,6 +366,7 @@ async fn open_host_toolbar(app: AppHandle, peer_label: String, control_enabled: 
         #[cfg(windows)]
         if let Ok(hwnd) = win.hwnd() {
             win_input::exclude_hwnd_from_capture(hwnd.0 as isize);
+            win_input::set_host_toolbar_hwnd(hwnd.0 as isize);
         }
         let branding = load_effective_branding();
         let peer_json = serde_json::to_string(&safe_peer).unwrap_or_else(|_| "\"Uzak Kullanıcı\"".into());
@@ -389,6 +395,8 @@ fn update_host_toolbar(app: AppHandle, control_enabled: bool) {
 
 #[tauri::command]
 fn close_host_toolbar(app: AppHandle) {
+    #[cfg(windows)]
+    win_input::set_host_toolbar_hwnd(0);
     if let Some(old) = app.get_webview_window("host-toolbar") {
         let _ = old.destroy();
     }
@@ -476,7 +484,7 @@ async fn install_update(
 #[tauri::command]
 async fn capture_frame() -> Response {
     let bounds = get_active_bounds();
-    let jpeg = tokio::task::spawn_blocking(move || capture::capture_monitor_jpeg(&bounds, 55))
+    let jpeg = tokio::task::spawn_blocking(move || capture::capture_monitor_jpeg(&bounds, 75))
         .await
         .ok()
         .flatten()
@@ -578,6 +586,10 @@ fn main() {
             let branding = load_effective_branding();
             let start_bg = std::env::args().any(|a| a == "--background");
             if let Some(w) = app.get_webview_window("main") {
+                #[cfg(windows)]
+                if let Ok(hwnd) = w.hwnd() {
+                    win_input::set_main_app_hwnd(hwnd.0 as isize);
+                }
                 let _ = w.set_title(&format!("{} — {}", branding.app_name, branding.powered_by_text));
                 let _ = w.unmaximize();
                 let _ = w.set_size(LogicalSize::new(780.0, 520.0));

@@ -20,10 +20,10 @@ pub fn capture_monitor_jpeg(bounds: &DisplayBounds, quality: u8) -> Option<Vec<u
         return None;
     }
 
-    // Max 1280px genişlik: hem 5 kat hızlı hem WebRTC DataChannel (<200KB) sınırına her zaman sığar
-    let (dst_w, dst_h) = if src_w > 1280 {
-        let scale = 1280.0 / src_w as f64;
-        (1280, ((src_h as f64 * scale).round() as i32).max(1))
+    // Max 1680px genişlik: yazılar keskin görünür ve kare boyutu akıcı akış için idealdir
+    let (dst_w, dst_h) = if src_w > 1680 {
+        let scale = 1680.0 / src_w as f64;
+        (1680, ((src_h as f64 * scale).round() as i32).max(1))
     } else {
         (src_w, src_h)
     };
@@ -152,10 +152,10 @@ pub fn capture_monitor_jpeg(bounds: &DisplayBounds, quality: u8) -> Option<Vec<u
         let encoder = Encoder::new(&mut jpeg, quality);
         encoder.encode(&rgb, dst_w as u16, dst_h as u16, ColorType::Rgb).ok()?;
 
-        // Çok karmaşık ekranlarda DataChannel sınırını (240KB) aşarsa daha düşük kalitede tekrar sıkıştır
-        if jpeg.len() > 220 * 1024 {
-            let mut small = Vec::with_capacity(64 * 1024);
-            let enc2 = Encoder::new(&mut small, 35);
+        // Çok karmaşık ekranlarda kare 550KB'ı aşarsa makul kalitede (58) tekrar sıkıştır
+        if jpeg.len() > 550 * 1024 {
+            let mut small = Vec::with_capacity(128 * 1024);
+            let enc2 = Encoder::new(&mut small, 58);
             if enc2.encode(&rgb, dst_w as u16, dst_h as u16, ColorType::Rgb).is_ok() {
                 return Some(small);
             }

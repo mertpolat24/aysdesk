@@ -87,11 +87,12 @@ mod win {
         MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL, MOUSEINPUT,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        CallNextHookEx, DispatchMessageW, FindWindowW, GetCursorPos, GetForegroundWindow,
-        GetMessageW, GetSystemMetrics, SendMessageW, SetCursorPos, SetWindowDisplayAffinity,
-        SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, HHOOK, KBDLLHOOKSTRUCT, MSG,
-        SM_CXSCREEN, SM_CXVIRTUALSCREEN, SM_CYSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
-        SM_YVIRTUALSCREEN, WDA_EXCLUDEFROMCAPTURE, WH_KEYBOARD_LL, WM_KEYDOWN, WM_SYSKEYDOWN,
+        CallNextHookEx, DispatchMessageW, FindWindowW, GetAncestor, GetCursorPos,
+        GetForegroundWindow, GetMessageW, GetSystemMetrics, SendMessageW, SetCursorPos,
+        SetWindowDisplayAffinity, SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx,
+        WindowFromPoint, GA_ROOT, HHOOK, KBDLLHOOKSTRUCT, MSG, SM_CXSCREEN, SM_CXVIRTUALSCREEN,
+        SM_CYSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
+        WDA_EXCLUDEFROMCAPTURE, WH_KEYBOARD_LL, WM_KEYDOWN, WM_NCHITTEST, WM_SYSKEYDOWN,
     };
     use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
     use std::sync::OnceLock;
@@ -99,7 +100,52 @@ mod win {
 
     const CF_UNICODETEXT: u32 = 13;
     const CF_HDROP: u32 = 15;
+    const HTMINBUTTON: isize = 8;
+    const HTMAXBUTTON: isize = 9;
     static LAST_CLIPBOARD_SEQ: AtomicU32 = AtomicU32::new(0);
+    static MAIN_APP_HWND: AtomicIsize = AtomicIsize::new(0);
+    static HOST_TOOLBAR_HWND: AtomicIsize = AtomicIsize::new(0);
+
+    pub fn set_main_app_hwnd(hwnd: isize) {
+        MAIN_APP_HWND.store(hwnd, Ordering::Relaxed);
+    }
+
+    pub fn set_host_toolbar_hwnd(hwnd: isize) {
+        HOST_TOOLBAR_HWND.store(hwnd, Ordering::Relaxed);
+    }
+
+    fn is_blocked_aysdesk_point(px: i32, py: i32) -> bool {
+        let main_hwnd = MAIN_APP_HWND.load(Ordering::Relaxed);
+        let toolbar_hwnd = HOST_TOOLBAR_HWND.load(Ordering::Relaxed);
+        if main_hwnd == 0 && toolbar_hwnd == 0 {
+            return false;
+        }
+        unsafe {
+            let hit = WindowFromPoint(POINT { x: px, y: py });
+            if hit.is_null() {
+                return false;
+            }
+            let root = GetAncestor(hit, GA_ROOT) as isize;
+            if toolbar_hwnd != 0 && root == toolbar_hwnd {
+                return true;
+            }
+            if main_hwnd != 0 && root == main_hwnd {
+                let lparam = ((py as i16 as u16 as isize) << 16) | (px as i16 as u16 as isize);
+                let ht = SendMessageW(root as *mut _, WM_NCHITTEST, 0, lparam);
+                // Host AysDesk penceresinde yalnızca Windows'un Küçült (arka plana at) ve Büyüt (tam ekran yap) tuşlarına izin ver
+                return ht != HTMINBUTTON && ht != HTMAXBUTTON;
+            }
+        }
+        false
+    }
+
+    fn is_main_app_foreground() -> bool {
+        let main_hwnd = MAIN_APP_HWND.load(Ordering::Relaxed);
+        if main_hwnd == 0 {
+            return false;
+        }
+        unsafe { GetForegroundWindow() as isize == main_hwnd }
+    }
     const VK_SHIFT: u8 = 0x10;
     const VK_CONTROL: u8 = 0x11;
     const VK_MENU: u8 = 0x12;
@@ -683,11 +729,14 @@ mod win {
                 }
             }
             RemoteControlEvent::MouseDown { button, x, y } => {
+                let (px, py) = to_physical(*x, *y, bounds);
+                if is_blocked_aysdesk_point(px, py) {
+                    return;
+                }
                 capture_local_cursor_if_idle();
                 if let Ok(mut st) = CURSOR_STATE.lock() {
                     st.dragging = true;
                 }
-                let (px, py) = to_physical(*x, *y, bounds);
                 move_absolute_physical(px, py);
                 let flag = match button.as_str() {
                     "right" => MOUSEEVENTF_RIGHTDOWN,
@@ -697,12 +746,16 @@ mod win {
                 send_mouse_input(flag, 0, 0, 0);
             }
             RemoteControlEvent::MouseUp { button, x, y } => {
+                let (px, py) = to_physical(*x, *y, bounds);
+                let was_dragging = CURSOR_STATE.lock().map(|s| s.dragging).unwrap_or(false);
+                if is_blocked_aysdesk_point(px, py) && !was_dragging {
+                    return;
+                }
                 let is_right = button == "right";
                 if let Ok(mut st) = CURSOR_STATE.lock() {
                     st.dragging = false;
                     st.context_menu_open = is_right;
                 }
-                let (px, py) = to_physical(*x, *y, bounds);
                 move_absolute_physical(px, py);
                 let flag = match button.as_str() {
                     "right" => MOUSEEVENTF_RIGHTUP,
@@ -719,8 +772,11 @@ mod win {
             RemoteControlEvent::MouseWheel { delta_y, x, y, .. } => {
                 let delta: u32 = (if *delta_y > 0.0 { -120i32 } else { 120i32 }) as u32;
                 if let (Some(nx), Some(ny)) = (x, y) {
-                    capture_local_cursor_if_idle();
                     let (px, py) = to_physical(*nx, *ny, bounds);
+                    if is_blocked_aysdesk_point(px, py) {
+                        return;
+                    }
+                    capture_local_cursor_if_idle();
                     move_absolute_physical(px, py);
                     send_mouse_input(MOUSEEVENTF_WHEEL, 0, 0, delta);
                     restore_cursor_immediately();
@@ -729,6 +785,9 @@ mod win {
                 }
             }
             RemoteControlEvent::KeyDown { key, ctrl, alt, meta } => {
+                if is_main_app_foreground() {
+                    return;
+                }
                 if key == "Escape" {
                     let was_menu = CURSOR_STATE
                         .lock()
@@ -757,6 +816,9 @@ mod win {
                 }
             }
             RemoteControlEvent::KeyUp { key } => {
+                if is_main_app_foreground() {
+                    return;
+                }
                 if let Some(vk) = special_vk(key) {
                     let ext = if is_extended(vk) { KEYEVENTF_EXTENDEDKEY } else { 0 };
                     unsafe { keybd_event(vk, 0, ext | KEYEVENTF_KEYUP, 0) };

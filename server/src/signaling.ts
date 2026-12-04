@@ -55,7 +55,7 @@ export class AysSignalingServer {
     private identity: ServerIdentity,
     private getSecurity: () => SecuritySettings,
   ) {
-    this.wss = new WebSocketServer({ server: httpServer, path: '/ws' });
+    this.wss = new WebSocketServer({ server: httpServer, path: '/ws', maxPayload: 4 * 1024 * 1024 });
     this.wss.on('connection', (ws, req) => this.handleConnection(ws, req));
 
     // Cloudflare / Reverse Proxy idle timeout (100sn) önlemek için 20sn'de bir heartbeat
@@ -458,6 +458,20 @@ export class AysSignalingServer {
       }
 
       this.send(target.socket, { ...msg, targetId: senderId });
+      return;
+    }
+
+    if (msg.type === 'relay-control' || msg.type === 'relay-frame') {
+      const session = this.sessions.get(msg.sessionId);
+      if (!session || !session.accepted) return;
+      if (session.callerId !== senderId && session.calleeId !== senderId) return;
+      const otherId = session.callerId === senderId ? session.calleeId : session.callerId;
+      const target = this.peers.get(otherId);
+      if (target && target.socket.readyState === WebSocket.OPEN) {
+        // Relay karelerinde yavaş istemciyi boğmamak için backpressure kontrolü
+        if (msg.type === 'relay-frame' && target.socket.bufferedAmount > 1_500_000) return;
+        this.send(target.socket, { ...msg, targetId: senderId });
+      }
       return;
     }
 
