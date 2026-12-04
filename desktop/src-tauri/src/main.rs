@@ -35,6 +35,26 @@ fn get_branding() -> BrandingConfig {
 }
 
 #[tauri::command]
+fn get_device_id() -> String {
+    config::get_stable_device_id()
+}
+
+#[tauri::command]
+fn get_app_version(app: AppHandle) -> String {
+    app.package_info().version.to_string()
+}
+
+#[tauri::command]
+fn set_viewer_shortcut_capture(app: AppHandle, enabled: bool) {
+    #[cfg(windows)]
+    if let Some(w) = app.get_webview_window("main") {
+        if let Ok(hwnd) = w.hwnd() {
+            win_input::set_viewer_keyboard_hook(&app, hwnd.0 as isize, enabled);
+        }
+    }
+}
+
+#[tauri::command]
 fn get_hostname() -> String {
     hostname::get()
         .ok()
@@ -288,12 +308,14 @@ async fn install_update(app: AppHandle, download_url: String) -> UpdateInstallRe
 }
 
 #[tauri::command]
-fn capture_frame() -> Response {
+async fn capture_frame() -> Response {
     let bounds = get_active_bounds();
-    match capture::capture_monitor_jpeg(&bounds, 65) {
-        Some(jpeg) => Response::new(jpeg),
-        None => Response::new(Vec::new()),
-    }
+    let jpeg = tokio::task::spawn_blocking(move || capture::capture_monitor_jpeg(&bounds, 65))
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    Response::new(jpeg)
 }
 
 #[tauri::command]
@@ -351,6 +373,9 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             get_branding,
+            get_device_id,
+            get_app_version,
+            set_viewer_shortcut_capture,
             get_hostname,
             save_server_settings,
             get_screens,

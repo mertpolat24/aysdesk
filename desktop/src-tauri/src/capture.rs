@@ -35,7 +35,9 @@ pub fn capture_monitor_jpeg(bounds: &DisplayBounds, quality: u8) -> Option<Vec<u
         }
 
         let old = SelectObject(hdc_mem, hbm);
-        let ok = BitBlt(hdc_mem, 0, 0, w, h, hdc_screen, bounds.x, bounds.y, SRCCOPY);
+        // CAPTUREBLT (0x40000000) Windows 10/11 DWM & katmanlı pencerelerin siyah çıkmasını önler
+        const CAPTUREBLT: u32 = 0x4000_0000;
+        let ok = BitBlt(hdc_mem, 0, 0, w, h, hdc_screen, bounds.x, bounds.y, SRCCOPY | CAPTUREBLT);
 
         let mut bgra = vec![0u8; (w as usize) * (h as usize) * 4];
         let mut bmi = BITMAPINFO {

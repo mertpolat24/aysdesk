@@ -65,18 +65,24 @@ mod win {
     use windows_sys::Win32::System::Power::{
         SetThreadExecutionState, ES_CONTINUOUS, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED,
     };
+    use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-        keybd_event, mouse_event, SendInput, VkKeyScanW, INPUT, INPUT_0, INPUT_KEYBOARD,
-        KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE,
-        MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN,
-        MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP,
-        MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL,
+        keybd_event, mouse_event, GetAsyncKeyState, SendInput, VkKeyScanW, INPUT, INPUT_0,
+        INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP,
+        KEYEVENTF_UNICODE, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP,
+        MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN,
+        MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL, MOUSEINPUT,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        GetCursorPos, GetSystemMetrics, SendMessageW, SetCursorPos, SetWindowDisplayAffinity,
-        SM_CXSCREEN, SM_CXVIRTUALSCREEN, SM_CYSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
-        SM_YVIRTUALSCREEN, WDA_EXCLUDEFROMCAPTURE,
+        CallNextHookEx, DispatchMessageW, GetCursorPos, GetForegroundWindow, GetMessageW,
+        GetSystemMetrics, SendMessageW, SetCursorPos, SetWindowDisplayAffinity, SetWindowsHookExW,
+        TranslateMessage, UnhookWindowsHookEx, HHOOK, KBDLLHOOKSTRUCT, MSG, SM_CXSCREEN,
+        SM_CXVIRTUALSCREEN, SM_CYSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
+        WDA_EXCLUDEFROMCAPTURE, WH_KEYBOARD_LL, WM_KEYDOWN, WM_SYSKEYDOWN,
     };
+    use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+    use std::sync::OnceLock;
+    use tauri::{AppHandle, Emitter};
 
     const CF_UNICODETEXT: u32 = 13;
     const VK_SHIFT: u8 = 0x10;
@@ -345,6 +351,25 @@ mod win {
         (px, py)
     }
 
+    fn send_mouse_input(flags: u32, dx: i32, dy: i32, mouse_data: u32) {
+        let input = INPUT {
+            r#type: INPUT_MOUSE,
+            Anonymous: INPUT_0 {
+                mi: MOUSEINPUT {
+                    dx,
+                    dy,
+                    mouseData: mouse_data,
+                    dwFlags: flags,
+                    time: 0,
+                    dwExtraInfo: 0,
+                },
+            },
+        };
+        unsafe {
+            SendInput(1, &input, size_of::<INPUT>() as i32);
+        }
+    }
+
     fn move_absolute_physical(px: i32, py: i32) {
         if let Ok(mut st) = CURSOR_STATE.lock() {
             st.last_injected = Some((px, py));
@@ -357,7 +382,60 @@ mod win {
             let vh = GetSystemMetrics(SM_CYVIRTUALSCREEN).max(GetSystemMetrics(SM_CYSCREEN)).max(1);
             let abs_x = (((px - vx) as i64 * 65535) / (vw - 1).max(1) as i64).clamp(0, 65535) as i32;
             let abs_y = (((py - vy) as i64 * 65535) / (vh - 1).max(1) as i64).clamp(0, 65535) as i32;
-            mouse_event(MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK, abs_x, abs_y, 0, 0);
+            send_mouse_input(MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK, abs_x, abs_y, 0);
+        }
+    }
+
+    // Viewer odaktayken Alt+Tab ve Win tuşlarını Windows'tan önce yakalayıp karşı bilgisayara iletir
+    static HOOK_ACTIVE: AtomicBool = AtomicBool::new(false);
+    static VIEWER_HWND: AtomicIsize = AtomicIsize::new(0);
+    static HOOK_STARTED: AtomicBool = AtomicBool::new(false);
+    static HOOK_APP: OnceLock<AppHandle> = OnceLock::new();
+
+    unsafe extern "system" fn ll_keyboard_proc(code: i32, wparam: usize, lparam: isize) -> isize {
+        if code >= 0 && HOOK_ACTIVE.load(Ordering::Relaxed) {
+            let target_hwnd = VIEWER_HWND.load(Ordering::Relaxed);
+            let fg = GetForegroundWindow() as isize;
+            if target_hwnd != 0 && fg == target_hwnd && (wparam as u32 == WM_KEYDOWN || wparam as u32 == WM_SYSKEYDOWN) {
+                let kb = &*(lparam as *const KBDLLHOOKSTRUCT);
+                let vk = kb.vkCode as u8;
+                let alt_down = (GetAsyncKeyState(VK_MENU as i32) as u16 & 0x8000) != 0 || (kb.flags & 0x20) != 0;
+                if alt_down && vk == VK_TAB {
+                    if let Some(app) = HOOK_APP.get() {
+                        let _ = app.emit("ays:viewer-shortcut", "alt-tab");
+                    }
+                    return 1;
+                }
+                if vk == VK_LWIN || vk == VK_RWIN {
+                    if let Some(app) = HOOK_APP.get() {
+                        let _ = app.emit("ays:viewer-shortcut", "win");
+                    }
+                    return 1;
+                }
+            }
+        }
+        CallNextHookEx(null_mut(), code, wparam, lparam)
+    }
+
+    pub fn set_viewer_keyboard_hook(app: &AppHandle, main_hwnd: isize, enabled: bool) {
+        let _ = HOOK_APP.set(app.clone());
+        VIEWER_HWND.store(main_hwnd, Ordering::Relaxed);
+        HOOK_ACTIVE.store(enabled, Ordering::Relaxed);
+        if enabled && !HOOK_STARTED.swap(true, Ordering::SeqCst) {
+            std::thread::spawn(|| unsafe {
+                let hmod = GetModuleHandleW(null());
+                let hook: HHOOK = SetWindowsHookExW(WH_KEYBOARD_LL, Some(ll_keyboard_proc), hmod, 0);
+                if hook.is_null() {
+                    HOOK_STARTED.store(false, Ordering::SeqCst);
+                    return;
+                }
+                let mut msg: MSG = std::mem::zeroed();
+                while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
+                    TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+                UnhookWindowsHookEx(hook);
+            });
         }
     }
 
@@ -434,7 +512,7 @@ mod win {
                     "middle" => MOUSEEVENTF_MIDDLEDOWN,
                     _ => MOUSEEVENTF_LEFTDOWN,
                 };
-                unsafe { mouse_event(flag, 0, 0, 0, 0) };
+                send_mouse_input(flag, 0, 0, 0);
             }
             RemoteControlEvent::MouseUp { button, x, y } => {
                 if let Ok(mut st) = CURSOR_STATE.lock() {
@@ -447,19 +525,19 @@ mod win {
                     "middle" => MOUSEEVENTF_MIDDLEUP,
                     _ => MOUSEEVENTF_LEFTUP,
                 };
-                unsafe { mouse_event(flag, 0, 0, 0, 0) };
+                send_mouse_input(flag, 0, 0, 0);
                 schedule_restore_cursor();
             }
             RemoteControlEvent::MouseWheel { delta_y, x, y, .. } => {
-                let delta: i32 = if *delta_y > 0.0 { -120 } else { 120 };
+                let delta: u32 = (if *delta_y > 0.0 { -120i32 } else { 120i32 }) as u32;
                 if let (Some(nx), Some(ny)) = (x, y) {
                     capture_local_cursor_if_idle();
                     let (px, py) = to_physical(*nx, *ny, bounds);
                     move_absolute_physical(px, py);
-                    unsafe { mouse_event(MOUSEEVENTF_WHEEL, 0, 0, delta, 0) };
+                    send_mouse_input(MOUSEEVENTF_WHEEL, 0, 0, delta);
                     schedule_restore_cursor();
                 } else {
-                    unsafe { mouse_event(MOUSEEVENTF_WHEEL, 0, 0, delta, 0) };
+                    send_mouse_input(MOUSEEVENTF_WHEEL, 0, 0, delta);
                 }
             }
             RemoteControlEvent::KeyDown { key, ctrl, alt, meta } => {

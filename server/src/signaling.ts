@@ -6,11 +6,32 @@ import type { AuditLogEntry, PeerInfo, SignalMessage } from '@aysdesk/shared';
 import type { ServerIdentity } from './keys.js';
 import { isIpAllowed, normalizeIp, type SecuritySettings } from './security.js';
 
+const MIN_DESKTOP_VERSION = '2.0.0';
+
+function isOutdatedVersion(actual: string | undefined, minVersion: string): boolean {
+  if (!actual) return true;
+  const parse = (v: string) =>
+    v
+      .replace(/^v/i, '')
+      .split('.')
+      .map((n) => parseInt(n, 10) || 0);
+  const a = parse(actual);
+  const b = parse(minVersion);
+  for (let i = 0; i < 3; i++) {
+    const av = a[i] || 0;
+    const bv = b[i] || 0;
+    if (av > bv) return false;
+    if (av < bv) return true;
+  }
+  return false;
+}
+
 interface ConnectedPeer {
   info: PeerInfo;
   socket: WebSocket;
   unattendedPasswordHash?: string;
   avatarDataUrl?: string;
+  appVersion?: string;
 }
 
 export interface ActiveSession {
@@ -204,6 +225,7 @@ export class AysSignalingServer {
         socket: ws,
         unattendedPasswordHash: msg.hasUnattendedPassword ? msg.unattendedPasswordHash : undefined,
         avatarDataUrl: safeAvatar,
+        appVersion: msg.appVersion,
         info: {
           id,
           displayName: msg.displayName || `Cihaz-${id.slice(-4)}`,
@@ -281,6 +303,14 @@ export class AysSignalingServer {
           type: 'error',
           code: 'SELF_CONNECT',
           message: 'Kendi cihazınıza bağlanamazsınız.',
+        });
+        return;
+      }
+      if (target.info.platform !== 'web' && isOutdatedVersion(target.appVersion, MIN_DESKTOP_VERSION)) {
+        this.send(ws, {
+          type: 'error',
+          code: 'OUTDATED_PEER',
+          message: 'Bağlanılacak kullanıcının uygulaması güncel değil. Karşı tarafın AysDesk\'i güncellemesi gerekiyor.',
         });
         return;
       }

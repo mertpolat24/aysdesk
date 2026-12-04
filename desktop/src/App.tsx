@@ -41,6 +41,8 @@ declare global {
   interface Window {
     aysDesktop?: {
       getBranding: () => Promise<BrandingConfig>;
+      getDeviceId?: () => Promise<string>;
+      getAppVersion?: () => Promise<string>;
       getHostname: () => Promise<string>;
       saveServerSettings: (serverUrl: string, serverPublicKey: string) => Promise<BrandingConfig>;
       getScreens: () => Promise<ScreenInfo[]>;
@@ -186,6 +188,7 @@ export default function App() {
   const [toastText, setToastText] = useState('');
   const [disconnectAlert, setDisconnectAlert] = useState('');
   const [updateInfo, setUpdateInfo] = useState<{ version: string; url: string } | null>(null);
+  const [updateDismissed, setUpdateDismissed] = useState(false);
   const [updating, setUpdating] = useState(false);
   const [updateProgress, setUpdateProgress] = useState<{
     percent: number;
@@ -763,15 +766,17 @@ export default function App() {
       ws.onopen = async () => {
         setWsConnected(true);
         if (!wasInSessionRef.current) setStatusText('Çevrimiçi · Bağlantıya hazır');
-        const savedId = localStorage.getItem('aysdesk_desktop_id') || undefined;
+        const stableId = (await window.aysDesktop?.getDeviceId?.()) || localStorage.getItem('aysdesk_desktop_id') || undefined;
+        const appVer = (await window.aysDesktop?.getAppVersion?.()) || '2.0.3';
         const pass = localStorage.getItem('aysdesk_unattended_pass') || '';
         const passEnabled = localStorage.getItem('aysdesk_unattended_enabled') !== 'false';
         const passHash = pass && passEnabled ? await sha256Hex(pass) : undefined;
         sendSignal({
           type: 'register',
-          preferredId: savedId,
+          preferredId: stableId,
           displayName: displayNameRef.current,
           avatarDataUrl: avatarRef.current || undefined,
+          appVersion: appVer,
           platform: 'windows',
           hasUnattendedPassword: Boolean(passHash),
           unattendedPasswordHash: passHash,
@@ -1138,11 +1143,13 @@ export default function App() {
     localStorage.setItem('aysdesk_avatar', avatarDataUrl);
     // Profil ve gözetimsiz şifre durumunu sunucuya anında bildir
     const passHash = unattendedPass && unattendedEnabled ? await sha256Hex(unattendedPass) : undefined;
+    const appVer = (await window.aysDesktop?.getAppVersion?.()) || '2.0.3';
     sendSignal({
       type: 'register',
-      preferredId: myId || localStorage.getItem('aysdesk_desktop_id') || undefined,
+      preferredId: myId || (await window.aysDesktop?.getDeviceId?.()) || localStorage.getItem('aysdesk_desktop_id') || undefined,
       displayName: nickname.trim() || hostname,
       avatarDataUrl: avatarDataUrl || undefined,
+      appVersion: appVer,
       platform: 'windows',
       hasUnattendedPassword: Boolean(passHash),
       unattendedPasswordHash: passHash,
@@ -1204,20 +1211,6 @@ export default function App() {
           </div>
 
           <div className="flex items-center gap-2">
-            <button
-              onClick={() => sendControl({ type: 'shortcut', name: 'alt-tab' })}
-              title="Karşı bilgisayarda Alt+Tab gönder"
-              className="inline-flex items-center gap-1 rounded-full bg-white/10 hover:bg-white/20 px-2.5 py-1.5 text-[11px] font-medium"
-            >
-              Alt+Tab
-            </button>
-            <button
-              onClick={() => sendControl({ type: 'shortcut', name: 'win' })}
-              title="Karşı bilgisayarda Windows (Başlat) tuşunu aç"
-              className="inline-flex items-center gap-1 rounded-full bg-white/10 hover:bg-white/20 px-2.5 py-1.5 text-[11px] font-medium"
-            >
-              Win
-            </button>
             <label className="cursor-pointer inline-flex items-center gap-1.5 rounded-full bg-white/10 hover:bg-white/20 px-3 py-1.5 text-xs">
               <FileUp className="w-3.5 h-3.5" /> Sohbete Dosya Yükle
               <input
@@ -1935,6 +1928,54 @@ export default function App() {
         </div>
       )}
 
+      {/* Sağ Altta Kaldırılabilir Güncelleme Bildirimi */}
+      {updateInfo && !updateDismissed && (
+        <div className="fixed bottom-12 right-4 z-40 w-72 rounded-2xl bg-white/95 backdrop-blur-xl border border-black/10 p-3.5 shadow-2xl space-y-2.5">
+          <div className="flex items-start justify-between gap-2">
+            <div className="min-w-0">
+              <div className="text-xs font-semibold text-[#1D1D1F]">
+                Yeni güncelleme mevcut (v{updateInfo.version})
+              </div>
+              <div className="text-[11px] text-[#6E6E73] mt-0.5">
+                Güncellemek için uygulamayı yeniden başlatın.
+              </div>
+            </div>
+            {!updating && (
+              <button
+                type="button"
+                onClick={() => setUpdateDismissed(true)}
+                className="p-0.5 text-[#86868B] hover:text-[#1D1D1F] rounded-full"
+                title="Bildirimi kapat"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+          <button
+            type="button"
+            disabled={updating}
+            onClick={async () => {
+              setUpdating(true);
+              setUpdateProgress({ percent: 0, downloadedMB: 0, totalMB: 0 });
+              const r = await window.aysDesktop?.installUpdate(updateInfo.url);
+              if (r && !r.ok) {
+                setUpdating(false);
+                setUpdateProgress(null);
+                showToast(r.reason || 'Güncelleme başarısız');
+              }
+            }}
+            className="w-full rounded-full bg-[#1D1D1F] hover:bg-[#333336] disabled:opacity-70 text-white py-2 text-xs font-medium transition tabular-nums inline-flex items-center justify-center gap-1.5"
+          >
+            <Download className="w-3.5 h-3.5" />
+            {updating
+              ? updateProgress && updateProgress.totalMB > 0
+                ? `Güncelleniyor %${updateProgress.percent} (${updateProgress.downloadedMB}/${updateProgress.totalMB} MB)`
+                : 'Güncelleniyor %0...'
+              : 'Güncelle ve Yeniden Başlat'}
+          </button>
+        </div>
+      )}
+
       {/* Sabit Zarif AysDesk / Alaca Yazılım İmzası */}
       <footer className="px-5 py-2.5 shrink-0 border-t border-black/[0.06] bg-white/60 flex items-center justify-between text-[11px] text-[#86868B]">
         <span>{hostname}</span>
@@ -2155,30 +2196,29 @@ export default function App() {
               </div>
             </div>
 
-            {pendingOutgoing.targetHasPassword && (
-              <form onSubmit={handleSubmitModalPassword} className="rounded-2xl bg-[#F5F5F7] p-3.5 space-y-2">
-                <label className="block text-[11px] font-medium text-[#6E6E73]">
-                  Karşı cihazda şifre ile giriş aktif — isterseniz şifreyi girin:
-                </label>
-                <div className="flex items-center gap-2">
-                  <input
-                    type="password"
-                    value={modalPassword}
-                    onChange={(e) => setModalPassword(e.target.value)}
-                    placeholder="Gözetimsiz şifre..."
-                    className="flex-1 apple-input bg-white px-3 py-1.5 text-xs"
-                  />
-                  <button
-                    type="submit"
-                    style={{ backgroundColor: branding.accentColor }}
-                    className="rounded-full text-white px-3.5 py-1.5 text-xs font-medium shrink-0"
-                  >
-                    Şifreyle Gir
-                  </button>
-                </div>
-                {modalPasswordErr && <p className="text-[11px] text-[#D70015]">{modalPasswordErr}</p>}
-              </form>
-            )}
+            <form onSubmit={handleSubmitModalPassword} className="rounded-2xl bg-[#F5F5F7] p-3.5 space-y-2">
+              <label className="block text-[11px] font-medium text-[#6E6E73]">
+                Şifre ile hemen bağlan (varsa gözetimsiz şifreyi girin):
+              </label>
+              <div className="flex items-center gap-2">
+                <input
+                  type="password"
+                  value={modalPassword}
+                  onChange={(e) => setModalPassword(e.target.value)}
+                  placeholder="Gözetimsiz şifre..."
+                  className="flex-1 apple-input bg-white px-3 py-1.5 text-xs"
+                />
+                <button
+                  type="submit"
+                  disabled={!pendingOutgoing.sessionId || !modalPassword}
+                  style={{ backgroundColor: branding.accentColor }}
+                  className="rounded-full text-white px-3.5 py-1.5 text-xs font-medium shrink-0 disabled:opacity-50"
+                >
+                  Şifreyle Gir
+                </button>
+              </div>
+              {modalPasswordErr && <p className="text-[11px] text-[#D70015]">{modalPasswordErr}</p>}
+            </form>
 
             {/* Bekleme Sırasında Canlı Sohbet */}
             <div className="rounded-2xl bg-[#F5F5F7] p-3 space-y-2">

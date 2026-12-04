@@ -201,3 +201,90 @@ pub fn save_user_server_settings(server_url: &str, server_public_key: &str) -> B
     let _ = fs::write(&user_path, serde_json::to_string_pretty(&payload).unwrap_or_default());
     load_effective_branding()
 }
+
+fn fnv1a_nine_digit(seed: &str) -> String {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for b in seed.as_bytes() {
+        hash ^= *b as u64;
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    let num = 100_000_000 + (hash % 900_000_000);
+    format!("{:09}", num)
+}
+
+#[cfg(windows)]
+fn read_windows_machine_guid() -> Option<String> {
+    use std::ptr::null_mut;
+    use windows_sys::Win32::System::Registry::{
+        RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_LOCAL_MACHINE, KEY_READ,
+        KEY_WOW64_64KEY,
+    };
+
+    let subkey: Vec<u16> = "SOFTWARE\\Microsoft\\Cryptography\0".encode_utf16().collect();
+    let value_name: Vec<u16> = "MachineGuid\0".encode_utf16().collect();
+    let mut hkey: HKEY = null_mut();
+    let status = unsafe {
+        RegOpenKeyExW(
+            HKEY_LOCAL_MACHINE,
+            subkey.as_ptr(),
+            0,
+            KEY_READ | KEY_WOW64_64KEY,
+            &mut hkey,
+        )
+    };
+    if status != 0 || hkey.is_null() {
+        return None;
+    }
+    let mut buf = [0u16; 128];
+    let mut byte_len: u32 = (buf.len() * 2) as u32;
+    let q = unsafe {
+        RegQueryValueExW(
+            hkey,
+            value_name.as_ptr(),
+            null_mut(),
+            null_mut(),
+            buf.as_mut_ptr() as *mut u8,
+            &mut byte_len,
+        )
+    };
+    unsafe { RegCloseKey(hkey) };
+    if q != 0 || byte_len < 2 {
+        return None;
+    }
+    let u16_len = (byte_len as usize / 2).min(buf.len());
+    let s = String::from_utf16_lossy(&buf[..u16_len])
+        .trim_end_matches('\0')
+        .trim()
+        .to_string();
+    if s.is_empty() { None } else { Some(s) }
+}
+
+/// Bilgisayarın donanım/OS MachineGuid değerinden deterministik ve kalıcı 9 haneli ID üretir.
+/// Uygulama silinip yeniden yüklense bile bu bilgisayarın AysDesk ID'si değişmez.
+pub fn get_stable_device_id() -> String {
+    #[cfg(windows)]
+    if let Some(guid) = read_windows_machine_guid() {
+        return fnv1a_nine_digit(&format!("AYSDESK-V2-{}", guid));
+    }
+
+    let id_file = dirs::config_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("AysDesk")
+        .join("device-id.txt");
+    if let Ok(existing) = fs::read_to_string(&id_file) {
+        let digits: String = existing.chars().filter(|c| c.is_ascii_digit()).collect();
+        if digits.len() == 9 {
+            return digits;
+        }
+    }
+    let host = hostname::get()
+        .ok()
+        .and_then(|s| s.into_string().ok())
+        .unwrap_or_else(|| "aysdesk-host".into());
+    let generated = fnv1a_nine_digit(&format!("AYSDESK-HOST-{}", host));
+    if let Some(parent) = id_file.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let _ = fs::write(&id_file, &generated);
+    generated
+}

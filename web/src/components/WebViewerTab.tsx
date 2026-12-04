@@ -2165,26 +2165,28 @@ export const WebViewerTab: React.FC<Props> = ({ initialTargetId = '', serverUrl 
               </div>
             </div>
 
-            {pendingOutgoing.targetHasPassword && (
-              <form onSubmit={handleSubmitModalPassword} className="rounded-2xl bg-black/[0.04] dark:bg-white/[0.06] p-3.5 space-y-2">
-                <label className="block text-[11px] font-medium text-[#6E6E73] dark:text-[#A1A1A6]">
-                  Karşı cihazda şifre ile giriş aktif — isterseniz şifreyi girin:
-                </label>
-                <div className="flex items-center gap-2">
-                  <input
-                    type="password"
-                    value={modalPassword}
-                    onChange={(e) => setModalPassword(e.target.value)}
-                    placeholder="Gözetimsiz şifre..."
-                    className="flex-1 apple-input px-3 py-1.5 text-xs"
-                  />
-                  <button type="submit" className="rounded-full bg-[#0A84FF] text-white px-3.5 py-1.5 text-xs font-medium shrink-0">
-                    Şifreyle Gir
-                  </button>
-                </div>
-                {modalPasswordErr && <p className="text-[11px] text-[#FF453A]">{modalPasswordErr}</p>}
-              </form>
-            )}
+            <form onSubmit={handleSubmitModalPassword} className="rounded-2xl bg-black/[0.04] dark:bg-white/[0.06] p-3.5 space-y-2">
+              <label className="block text-[11px] font-medium text-[#6E6E73] dark:text-[#A1A1A6]">
+                Şifre ile hemen bağlan (varsa gözetimsiz şifreyi girin):
+              </label>
+              <div className="flex items-center gap-2">
+                <input
+                  type="password"
+                  value={modalPassword}
+                  onChange={(e) => setModalPassword(e.target.value)}
+                  placeholder="Gözetimsiz şifre..."
+                  className="flex-1 apple-input px-3 py-1.5 text-xs"
+                />
+                <button
+                  type="submit"
+                  disabled={!pendingOutgoing.sessionId || !modalPassword}
+                  className="rounded-full bg-[#0A84FF] text-white px-3.5 py-1.5 text-xs font-medium shrink-0 disabled:opacity-50"
+                >
+                  Şifreyle Gir
+                </button>
+              </div>
+              {modalPasswordErr && <p className="text-[11px] text-[#FF453A]">{modalPasswordErr}</p>}
+            </form>
 
             <div className="rounded-2xl bg-black/[0.04] dark:bg-white/[0.06] p-3 space-y-2">
               <div className="text-[11px] font-semibold text-[#8E8E93] flex items-center gap-1.5">

@@ -137,6 +137,7 @@ test('AysSignalingServer: ID kaydı, heartbeat, şifreli gizlilik yetkisi ve kap
     JSON.stringify({
       type: 'register',
       displayName: 'HostPC',
+      appVersion: '2.0.3',
       platform: 'windows',
       hasUnattendedPassword: true,
       unattendedPasswordHash: passHash,

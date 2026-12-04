@@ -25,18 +25,40 @@ async function createNativeCaptureStream(tauri: TauriGlobal): Promise<MediaStrea
   const canvas = document.createElement('canvas');
   canvas.width = 1920;
   canvas.height = 1080;
-  const ctx = canvas.getContext('2d', { alpha: false });
+  // WebView2/Chromium'da captureStream'in video frame üretebilmesi için canvas DOM'da görünür olmalıdır
+  canvas.style.position = 'fixed';
+  canvas.style.left = '-9999px';
+  canvas.style.top = '-9999px';
+  canvas.style.width = '2px';
+  canvas.style.height = '2px';
+  canvas.style.opacity = '0.01';
+  canvas.style.pointerEvents = 'none';
+  document.body.appendChild(canvas);
 
+  const ctx = canvas.getContext('2d', { alpha: false });
   let running = true;
   let timer: number | null = null;
+
+  const stream = canvas.captureStream(30);
+  const track = stream.getVideoTracks()[0] as
+    | (MediaStreamTrack & { requestFrame?: () => void })
+    | undefined;
 
   const drawFrame = async () => {
     if (!running || !ctx) return;
     try {
-      const buf = await tauri.core.invoke<ArrayBuffer>('capture_frame');
+      const raw = await tauri.core.invoke<ArrayBuffer | number[] | Uint8Array>('capture_frame');
       if (!running) return;
-      if (buf && buf.byteLength > 0) {
-        const blob = new Blob([buf], { type: 'image/jpeg' });
+      const bytes =
+        raw instanceof Uint8Array
+          ? raw
+          : raw instanceof ArrayBuffer
+            ? new Uint8Array(raw)
+            : Array.isArray(raw)
+              ? new Uint8Array(raw)
+              : null;
+      if (bytes && bytes.byteLength > 0) {
+        const blob = new Blob([bytes.buffer as ArrayBuffer], { type: 'image/jpeg' });
         const bmp = await createImageBitmap(blob);
         if (canvas.width !== bmp.width || canvas.height !== bmp.height) {
           canvas.width = bmp.width;
@@ -44,20 +66,18 @@ async function createNativeCaptureStream(tauri: TauriGlobal): Promise<MediaStrea
         }
         ctx.drawImage(bmp, 0, 0);
         bmp.close();
+        track?.requestFrame?.();
       }
     } catch {
       // ignore transient frame error
     }
     if (running) {
-      timer = window.setTimeout(drawFrame, 30);
+      timer = window.setTimeout(drawFrame, 28);
     }
   };
 
-  // İlk frame'i hemen çiz ki stream gerçek çözünürlükle başlasın
   await drawFrame();
 
-  const stream = canvas.captureStream(30);
-  const track = stream.getVideoTracks()[0];
   if (track) {
     const origStop = track.stop.bind(track);
     track.stop = () => {
@@ -66,6 +86,7 @@ async function createNativeCaptureStream(tauri: TauriGlobal): Promise<MediaStrea
         window.clearTimeout(timer);
         timer = null;
       }
+      canvas.remove();
       origStop();
     };
   }
@@ -79,6 +100,8 @@ export function initTauriBridge(): void {
 
   window.aysDesktop = {
     getBranding: () => tauri.core.invoke<BrandingConfig>('get_branding'),
+    getDeviceId: () => tauri.core.invoke<string>('get_device_id'),
+    getAppVersion: () => tauri.core.invoke<string>('get_app_version'),
     getHostname: () => tauri.core.invoke<string>('get_hostname'),
     saveServerSettings: (serverUrl: string, serverPublicKey: string) =>
       tauri.core.invoke<BrandingConfig>('save_server_settings', { serverUrl, serverPublicKey }),
@@ -137,10 +160,24 @@ export function initTauriBridge(): void {
         unlisten?.();
       };
     },
-    setViewerShortcutCapture: async () => {
-      // Viewer shortcut butonları + keydown ile yönetilir
+    setViewerShortcutCapture: (enabled: boolean) =>
+      tauri.core.invoke<void>('set_viewer_shortcut_capture', { enabled }),
+    onViewerShortcut: (cb) => {
+      let unlisten: (() => void) | null = null;
+      let cancelled = false;
+      tauri.event
+        .listen<'alt-tab' | 'win' | 'win-d' | 'task-manager'>('ays:viewer-shortcut', (ev) => {
+          cb(ev.payload);
+        })
+        .then((fn) => {
+          if (cancelled) fn();
+          else unlisten = fn;
+        });
+      return () => {
+        cancelled = true;
+        unlisten?.();
+      };
     },
-    onViewerShortcut: () => () => {},
     captureNativeStream: () => createNativeCaptureStream(tauri),
     injectInput: (evt: RemoteControlEvent) => {
       tauri.core.invoke('inject_input', { evt }).catch(() => {});

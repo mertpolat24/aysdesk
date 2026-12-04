@@ -98,6 +98,7 @@ export type SignalMessage =
       preferredId?: string;
       displayName: string;
       avatarDataUrl?: string;
+      appVersion?: string;
       platform: PeerInfo['platform'];
       hasUnattendedPassword?: boolean;
       unattendedPasswordHash?: string;
