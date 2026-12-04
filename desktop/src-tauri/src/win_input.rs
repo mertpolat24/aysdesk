@@ -164,7 +164,7 @@ mod win {
             SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED);
             SendMessageW(0xffff as *mut _, 0x0112, 0xf170, -1);
             mouse_event(MOUSEEVENTF_MOVE, 1, 0, 0, 0);
-            mouse_event(MOUSEEVENTF_MOVE, (-1i32) as u32, 0, 0, 0);
+            mouse_event(MOUSEEVENTF_MOVE, -1, 0, 0, 0);
         }
     }
 
@@ -355,8 +355,8 @@ mod win {
             let vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
             let vw = GetSystemMetrics(SM_CXVIRTUALSCREEN).max(GetSystemMetrics(SM_CXSCREEN)).max(1);
             let vh = GetSystemMetrics(SM_CYVIRTUALSCREEN).max(GetSystemMetrics(SM_CYSCREEN)).max(1);
-            let abs_x = (((px - vx) as i64 * 65535) / (vw - 1).max(1) as i64).clamp(0, 65535) as u32;
-            let abs_y = (((py - vy) as i64 * 65535) / (vh - 1).max(1) as i64).clamp(0, 65535) as u32;
+            let abs_x = (((px - vx) as i64 * 65535) / (vw - 1).max(1) as i64).clamp(0, 65535) as i32;
+            let abs_y = (((py - vy) as i64 * 65535) / (vh - 1).max(1) as i64).clamp(0, 65535) as i32;
             mouse_event(MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK, abs_x, abs_y, 0, 0);
         }
     }
