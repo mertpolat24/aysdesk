@@ -234,7 +234,7 @@ export default function App() {
       return ['Genel'];
     }
   });
-  const [deviceTab, setDeviceTab] = useState<'favorites' | 'recent'>('favorites');
+  const [deviceTab, setDeviceTab] = useState<'favorites' | 'recent'>('recent');
   const [selectedFolder, setSelectedFolder] = useState<string>('ALL');
   const [addingFolder, setAddingFolder] = useState(false);
   const [newFolderName, setNewFolderName] = useState('');
@@ -2107,18 +2107,6 @@ export default function App() {
                 <div className="inline-flex items-center rounded-full bg-[#F5F5F7] p-0.5 text-[11px] font-medium">
                   <button
                     type="button"
-                    onClick={() => setDeviceTab('favorites')}
-                    className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 transition ${
-                      deviceTab === 'favorites'
-                        ? 'bg-white text-[#1D1D1F] shadow-sm'
-                        : 'text-[#6E6E73] hover:text-[#1D1D1F]'
-                    }`}
-                  >
-                    <Folder className="w-3 h-3" />
-                    Listem ({favoriteDevices.length})
-                  </button>
-                  <button
-                    type="button"
                     onClick={() => setDeviceTab('recent')}
                     className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 transition ${
                       deviceTab === 'recent'
@@ -2128,6 +2116,18 @@ export default function App() {
                   >
                     <Clock className="w-3 h-3" />
                     Son Bağlanılanlar ({recentDevices.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDeviceTab('favorites')}
+                    className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 transition ${
+                      deviceTab === 'favorites'
+                        ? 'bg-white text-[#1D1D1F] shadow-sm'
+                        : 'text-[#6E6E73] hover:text-[#1D1D1F]'
+                    }`}
+                  >
+                    <Folder className="w-3 h-3" />
+                    Listem ({favoriteDevices.length})
                   </button>
                 </div>
 

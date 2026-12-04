@@ -175,7 +175,7 @@ export const WebViewerTab: React.FC<Props> = ({ initialTargetId = '', serverUrl 
       return ['Genel'];
     }
   });
-  const [deviceTab, setDeviceTab] = useState<'favorites' | 'recent'>('favorites');
+  const [deviceTab, setDeviceTab] = useState<'favorites' | 'recent'>('recent');
   const [selectedFolder, setSelectedFolder] = useState<string>('ALL');
   const [addingFolder, setAddingFolder] = useState(false);
   const [newFolderName, setNewFolderName] = useState('');
@@ -1940,18 +1940,6 @@ export const WebViewerTab: React.FC<Props> = ({ initialTargetId = '', serverUrl 
           <div className="inline-flex items-center rounded-full bg-black/[0.05] dark:bg-white/[0.08] p-1 text-xs font-medium">
             <button
               type="button"
-              onClick={() => setDeviceTab('favorites')}
-              className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 transition ${
-                deviceTab === 'favorites'
-                  ? 'bg-white dark:bg-[#2C2C2E] text-[#1D1D1F] dark:text-[#F5F5F7] shadow-sm'
-                  : 'text-[#6E6E73] dark:text-[#A1A1A6] hover:text-[#1D1D1F] dark:hover:text-white'
-              }`}
-            >
-              <Folder className="w-3.5 h-3.5 text-[#0A84FF]" />
-              Listem ({favoriteDevices.length})
-            </button>
-            <button
-              type="button"
               onClick={() => setDeviceTab('recent')}
               className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 transition ${
                 deviceTab === 'recent'
@@ -1961,6 +1949,18 @@ export const WebViewerTab: React.FC<Props> = ({ initialTargetId = '', serverUrl 
             >
               <Clock className="w-3.5 h-3.5 text-[#0A84FF]" />
               Son Bağlanılanlar ({recentDevices.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setDeviceTab('favorites')}
+              className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 transition ${
+                deviceTab === 'favorites'
+                  ? 'bg-white dark:bg-[#2C2C2E] text-[#1D1D1F] dark:text-[#F5F5F7] shadow-sm'
+                  : 'text-[#6E6E73] dark:text-[#A1A1A6] hover:text-[#1D1D1F] dark:hover:text-white'
+              }`}
+            >
+              <Folder className="w-3.5 h-3.5 text-[#0A84FF]" />
+              Listem ({favoriteDevices.length})
             </button>
           </div>
 

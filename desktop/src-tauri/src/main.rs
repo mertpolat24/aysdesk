@@ -515,7 +515,64 @@ fn inject_input(app: AppHandle, evt: RemoteControlEvent) {
     win_input::inject(&evt, &bounds);
 }
 
+#[cfg(windows)]
+fn ensure_single_instance() -> bool {
+    use std::ptr::null_mut;
+    use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS};
+    use windows_sys::Win32::System::Threading::{
+        CreateMutexW, OpenEventW, SetEvent, EVENT_MODIFY_STATE,
+    };
+
+    let mutex_name: Vec<u16> = "Local\\AysDesk_SingleInstance_Mutex\0".encode_utf16().collect();
+    let event_name: Vec<u16> = "Local\\AysDesk_ShowWindow_Event\0".encode_utf16().collect();
+    unsafe {
+        let h = CreateMutexW(null_mut(), 0, mutex_name.as_ptr());
+        if !h.is_null() && GetLastError() == ERROR_ALREADY_EXISTS {
+            let ev = OpenEventW(EVENT_MODIFY_STATE, 0, event_name.as_ptr());
+            if !ev.is_null() {
+                SetEvent(ev);
+                CloseHandle(ev);
+            }
+            CloseHandle(h);
+            return false;
+        }
+        // Handle bilinçli olarak açık bırakılır; süreç kapandığında Windows otomatik serbest bırakır
+        let _ = h;
+    }
+    true
+}
+
+#[cfg(windows)]
+fn start_show_window_listener(app: AppHandle) {
+    use std::ptr::null_mut;
+    use windows_sys::Win32::System::Threading::{CreateEventW, WaitForSingleObject, INFINITE};
+
+    std::thread::spawn(move || {
+        let event_name: Vec<u16> = "Local\\AysDesk_ShowWindow_Event\0".encode_utf16().collect();
+        unsafe {
+            let ev = CreateEventW(null_mut(), 0, 0, event_name.as_ptr());
+            if ev.is_null() {
+                return;
+            }
+            loop {
+                if WaitForSingleObject(ev, INFINITE) == 0 {
+                    if let Some(w) = app.get_webview_window("main") {
+                        let _ = w.unminimize();
+                        let _ = w.show();
+                        let _ = w.set_focus();
+                    }
+                }
+            }
+        }
+    });
+}
+
 fn main() {
+    #[cfg(windows)]
+    if !ensure_single_instance() {
+        return;
+    }
+
     tauri::Builder::default()
         .setup(|app| {
             let branding = load_effective_branding();
@@ -578,6 +635,8 @@ fn main() {
                 tray_builder = tray_builder.icon(icon.clone());
             }
             let _ = tray_builder.build(app)?;
+            #[cfg(windows)]
+            start_show_window_listener(app.handle().clone());
             Ok(())
         })
         .on_window_event(|win, event| {
