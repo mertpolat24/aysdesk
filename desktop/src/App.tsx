@@ -80,8 +80,9 @@ declare global {
       setViewerShortcutCapture: (enabled: boolean) => Promise<void>;
       onViewerShortcut: (cb: (name: 'alt-tab' | 'win' | 'win-d' | 'task-manager') => void) => () => void;
       onCursorOwner?: (cb: (owner: 'remote' | 'host') => void) => () => void;
+      onCursorBlocked?: (cb: (blocked: boolean) => void) => () => void;
       captureNativeStream?: () => Promise<MediaStream>;
-      captureFrameBytes?: () => Promise<Uint8Array | null>;
+      captureFrameBytes?: (quality?: number, maxWidth?: number, force?: boolean) => Promise<Uint8Array | null>;
       injectInput: (evt: RemoteControlEvent) => void;
     };
   }
@@ -259,6 +260,7 @@ export default function App() {
   const [remoteFrameUrl, setRemoteFrameUrl] = useState<string>('');
   const [remoteFrameDims, setRemoteFrameDims] = useState<{ w: number; h: number }>({ w: 1920, h: 1080 });
   const [cursorOwner, setCursorOwner] = useState<'remote' | 'host'>('remote');
+  const [cursorBlocked, setCursorBlocked] = useState(false);
 
   const [remoteScreens, setRemoteScreens] = useState<ScreenInfo[]>([]);
   const [activeScreenIdx, setActiveScreenIdx] = useState(0);
@@ -319,6 +321,9 @@ export default function App() {
   const autoUpdatingRef = useRef(false);
   const relayModeRef = useRef(false);
   const relayFallbackTimerRef = useRef<number | null>(null);
+  const inFlightFrameRef = useRef<number>(0);
+  const inFlightSentAtRef = useRef<number>(0);
+  const frameRttMsRef = useRef<number>(45);
 
   useEffect(() => {
     permsRef.current = perms;
@@ -393,10 +398,16 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (!window.aysDesktop?.onCursorOwner) return;
-    return window.aysDesktop.onCursorOwner((owner) => {
+    const u1 = window.aysDesktop?.onCursorOwner?.((owner) => {
       sendControl({ type: 'cursor-owner', owner });
     });
+    const u2 = window.aysDesktop?.onCursorBlocked?.((blocked) => {
+      sendControl({ type: 'cursor-blocked', blocked });
+    });
+    return () => {
+      u1?.();
+      u2?.();
+    };
   }, []);
 
   useEffect(() => {
@@ -668,6 +679,10 @@ export default function App() {
     }
     setRemoteFrameUrl('');
     setCursorOwner('remote');
+    setCursorBlocked(false);
+    inFlightFrameRef.current = 0;
+    inFlightSentAtRef.current = 0;
+    frameRttMsRef.current = 45;
     localStreamRef.current?.getTracks().forEach((t) => t.stop());
     localStreamRef.current = null;
     if (videoRef.current) videoRef.current.srcObject = null;
@@ -891,6 +906,18 @@ export default function App() {
       setCursorOwner(evt.owner);
       return;
     }
+    if (evt.type === 'cursor-blocked') {
+      setCursorBlocked(evt.blocked);
+      return;
+    }
+    if (evt.type === 'frame-ack') {
+      if (inFlightSentAtRef.current > 0) {
+        const rtt = Math.max(5, performance.now() - inFlightSentAtRef.current);
+        frameRttMsRef.current = Math.round(frameRttMsRef.current * 0.7 + rtt * 0.3);
+      }
+      inFlightFrameRef.current = 0;
+      return;
+    }
     if (evt.type === 'privacy-toggle') {
       // Gizlilik modu yalnızca gözetimsiz şifreyle bağlanan oturumlarda aktif edilebilir
       if (!sessionAuthByPasswordRef.current) return;
@@ -1020,36 +1047,54 @@ export default function App() {
         }, 3500);
 
         let frameSeq = 1;
+        let firstFrameSent = false;
         const pump = async () => {
           while (active && sessionIdRef.current === req.sessionId) {
-            const t0 = performance.now();
-            const fdc =
-              framesDcRef.current?.readyState === 'open'
-                ? framesDcRef.current
-                : dcRef.current?.readyState === 'open'
-                  ? dcRef.current
-                  : null;
+            const dcOpen = dcRef.current?.readyState === 'open';
             const wsOpen = wsRef.current?.readyState === WebSocket.OPEN;
-            if (fdc && fdc.bufferedAmount < 512 * 1024) {
-              const frame = await window.aysDesktop?.captureFrameBytes?.();
-              if (!active || sessionIdRef.current !== req.sessionId) break;
-              if (frame && frame.byteLength > 0 && fdc.readyState === 'open') {
-                const packets = packFrameChunks(frameSeq++, frame);
+            if (!dcOpen && !(relayModeRef.current && wsOpen)) {
+              await new Promise((r) => setTimeout(r, 40));
+              continue;
+            }
+            // Frame-ACK akış kontrolü: önceki kare karşı tarafa ulaşmadan yeni kare yığma (sıfır geriden gelme!)
+            if (inFlightFrameRef.current > 0 && performance.now() - inFlightSentAtRef.current < 1200) {
+              await new Promise((r) => setTimeout(r, 8));
+              continue;
+            }
+            if (dcOpen && dcRef.current && dcRef.current.bufferedAmount > 128 * 1024) {
+              await new Promise((r) => setTimeout(r, 12));
+              continue;
+            }
+            if (!dcOpen && wsRef.current && wsRef.current.bufferedAmount > 256 * 1024) {
+              await new Promise((r) => setTimeout(r, 15));
+              continue;
+            }
+
+            // Bağlantı hızına (ACK RTT) göre adaptif kalite & çözünürlük (HALFTONE / 1:1 netlik)
+            const rtt = frameRttMsRef.current;
+            const useRelay = !dcOpen && relayModeRef.current;
+            const quality = useRelay ? (rtt < 90 ? 60 : 48) : rtt < 60 ? 74 : rtt < 140 ? 62 : 50;
+            const maxWidth = useRelay ? (rtt < 90 ? 1440 : 1280) : rtt < 60 ? 1920 : rtt < 140 ? 1600 : 1280;
+
+            const t0 = performance.now();
+            const frame = await window.aysDesktop?.captureFrameBytes?.(quality, maxWidth, !firstFrameSent);
+            if (!active || sessionIdRef.current !== req.sessionId) break;
+            if (frame && frame.byteLength > 0) {
+              firstFrameSent = true;
+              const seq = frameSeq++;
+              inFlightFrameRef.current = seq;
+              inFlightSentAtRef.current = performance.now();
+              if (dcRef.current?.readyState === 'open') {
+                const packets = packFrameChunks(seq, frame);
                 for (const pkt of packets) {
-                  if (!active || fdc.readyState !== 'open') break;
+                  if (!active || dcRef.current?.readyState !== 'open') break;
                   try {
-                    fdc.send(pkt);
+                    dcRef.current.send(pkt);
                   } catch {
                     break;
                   }
                 }
-              }
-              const elapsed = performance.now() - t0;
-              await new Promise((r) => setTimeout(r, Math.max(4, 28 - elapsed)));
-            } else if (relayModeRef.current && wsOpen && wsRef.current && wsRef.current.bufferedAmount < 1_000_000) {
-              const frame = await window.aysDesktop?.captureFrameBytes?.();
-              if (!active || sessionIdRef.current !== req.sessionId) break;
-              if (frame && frame.byteLength > 0 && wsRef.current?.readyState === WebSocket.OPEN) {
+              } else if (relayModeRef.current && wsRef.current?.readyState === WebSocket.OPEN) {
                 sendSignal({
                   type: 'relay-frame',
                   sessionId: req.sessionId,
@@ -1058,9 +1103,10 @@ export default function App() {
                 });
               }
               const elapsed = performance.now() - t0;
-              await new Promise((r) => setTimeout(r, Math.max(10, 45 - elapsed)));
+              await new Promise((r) => setTimeout(r, Math.max(4, 24 - elapsed)));
             } else {
-              await new Promise((r) => setTimeout(r, 50));
+              // Ekran değişmedi -> CPU ve ağı yormadan bekle
+              await new Promise((r) => setTimeout(r, 25));
             }
           }
         };
@@ -1300,6 +1346,7 @@ export default function App() {
               if (lastFrameObjUrlRef.current) URL.revokeObjectURL(lastFrameObjUrlRef.current);
               lastFrameObjUrlRef.current = nextUrl;
               setRemoteFrameUrl(nextUrl);
+              sendControl({ type: 'frame-ack', seq: 0 });
             }
           };
           dc.onmessage = async (m) => {
@@ -1312,15 +1359,6 @@ export default function App() {
               handleIncomingDataEvent(JSON.parse(m.data) as RemoteControlEvent);
             } catch {
               // ignore
-            }
-          };
-          // İkinci UDP-benzeri (sırasız, 0 yeniden iletim) görüntü kanalı — paket kaybında donma olmaz!
-          const fdc = pc.createDataChannel('aysdesk-frames', { ordered: false, maxRetransmits: 0 });
-          fdc.binaryType = 'arraybuffer';
-          framesDcRef.current = fdc;
-          fdc.onmessage = async (m) => {
-            if (m.data instanceof ArrayBuffer || m.data instanceof Blob) {
-              await handleFramePacket(m.data);
             }
           };
 
@@ -1365,6 +1403,7 @@ export default function App() {
               if (lastFrameObjUrlRef.current) URL.revokeObjectURL(lastFrameObjUrlRef.current);
               lastFrameObjUrlRef.current = nextUrl;
               setRemoteFrameUrl(nextUrl);
+              sendControl({ type: 'frame-ack', seq: 0 });
             } catch {
               // ignore malformed frame
             }
@@ -1766,7 +1805,7 @@ export default function App() {
                 e.preventDefault();
                 sendControl({ type: 'key-up', key: e.key, code: e.code });
               }}
-              style={{ cursor: cursorOwner === 'host' ? BLOCKED_CURSOR_CSS : 'default' }}
+              style={{ cursor: cursorOwner === 'host' || cursorBlocked ? BLOCKED_CURSOR_CSS : 'default' }}
               className="w-full h-full object-contain select-none focus:outline-none"
             />
           ) : (

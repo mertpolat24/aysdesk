@@ -87,6 +87,7 @@ fn get_screens() -> Vec<ScreenInfo> {
 #[tauri::command]
 fn set_active_screen(app: AppHandle, index: usize) {
     ACTIVE_SCREEN.store(index, Ordering::Relaxed);
+    capture::reset_capture_diff();
     let bounds = get_active_bounds();
     if let Some(win) = app.get_webview_window("remote-cursor") {
         let _ = win.set_position(PhysicalPosition::new(bounds.x, bounds.y));
@@ -322,6 +323,7 @@ async fn start_remote_cursor(app: AppHandle, label: String) {
         });
         #[cfg(windows)]
         win_input::start_host_cursor_monitor(app.clone());
+        capture::reset_capture_diff();
     }
 }
 
@@ -486,9 +488,16 @@ async fn install_update(
 }
 
 #[tauri::command]
-async fn capture_frame() -> Response {
+async fn capture_frame(
+    quality: Option<u8>,
+    max_width: Option<i32>,
+    force: Option<bool>,
+) -> Response {
     let bounds = get_active_bounds();
-    let jpeg = tokio::task::spawn_blocking(move || capture::capture_monitor_jpeg(&bounds, 68))
+    let q = quality.unwrap_or(68);
+    let mw = max_width.unwrap_or(1920);
+    let f = force.unwrap_or(false);
+    let jpeg = tokio::task::spawn_blocking(move || capture::capture_monitor_jpeg(&bounds, q, mw, f))
         .await
         .ok()
         .flatten()
@@ -504,6 +513,12 @@ fn inject_input(app: AppHandle, evt: RemoteControlEvent) {
     if matches!(evt, RemoteControlEvent::MouseDown { .. }) {
         #[cfg(windows)]
         win_input::claim_remote_cursor(&app);
+    }
+
+    // Bağlanan kişinin imleci host AysDesk penceresinin engelli alanına gelince tıklanamaz imleç bildir
+    if let RemoteControlEvent::MouseMove { x, y } = &evt {
+        #[cfg(windows)]
+        win_input::check_blocked_hover(&app, *x, *y, &bounds);
     }
 
     if !win_input::is_host_owning_cursor() {

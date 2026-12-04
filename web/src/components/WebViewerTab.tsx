@@ -133,6 +133,7 @@ export const WebViewerTab: React.FC<Props> = ({ initialTargetId = '', serverUrl 
   const [remoteStream, setRemoteStream] = useState<MediaStream | null>(null);
   const [remoteFrameUrl, setRemoteFrameUrl] = useState<string>('');
   const [cursorOwner, setCursorOwner] = useState<'remote' | 'host'>('remote');
+  const [cursorBlocked, setCursorBlocked] = useState(false);
   const lastFrameObjUrlRef = useRef<string>('');
   const frameAssemblerRef = useRef<BinaryFrameAssembler>(new BinaryFrameAssembler());
   const [incoming, setIncoming] = useState<IncomingReq | null>(null);
@@ -489,6 +490,7 @@ export const WebViewerTab: React.FC<Props> = ({ initialTargetId = '', serverUrl 
     }
     setRemoteFrameUrl('');
     setCursorOwner('remote');
+    setCursorBlocked(false);
     setRemoteStream(null);
     setRemoteScreens([]);
     setActiveScreenIdx(0);
@@ -584,6 +586,7 @@ export const WebViewerTab: React.FC<Props> = ({ initialTargetId = '', serverUrl 
           if (lastFrameObjUrlRef.current) URL.revokeObjectURL(lastFrameObjUrlRef.current);
           lastFrameObjUrlRef.current = nextUrl;
           setRemoteFrameUrl(nextUrl);
+          sendControl({ type: 'frame-ack', seq: 0 });
         }
         return;
       }
@@ -592,6 +595,10 @@ export const WebViewerTab: React.FC<Props> = ({ initialTargetId = '', serverUrl 
         const evt = JSON.parse(ev.data) as RemoteControlEvent;
         if (evt.type === 'cursor-owner') {
           setCursorOwner(evt.owner);
+          return;
+        }
+        if (evt.type === 'cursor-blocked') {
+          setCursorBlocked(evt.blocked);
           return;
         }
         if (evt.type === 'chat') {
@@ -927,6 +934,7 @@ export const WebViewerTab: React.FC<Props> = ({ initialTargetId = '', serverUrl 
               if (lastFrameObjUrlRef.current) URL.revokeObjectURL(lastFrameObjUrlRef.current);
               lastFrameObjUrlRef.current = nextUrl;
               setRemoteFrameUrl(nextUrl);
+              sendControl({ type: 'frame-ack', seq: 0 });
               setStatusText('Bağlandı · Canlı Akış');
             } catch {
               // ignore
@@ -937,6 +945,8 @@ export const WebViewerTab: React.FC<Props> = ({ initialTargetId = '', serverUrl 
             const evt = msg.event;
             if (evt.type === 'cursor-owner') {
               setCursorOwner(evt.owner);
+            } else if (evt.type === 'cursor-blocked') {
+              setCursorBlocked(evt.blocked);
             } else if (evt.type === 'screens-list') {
               setRemoteScreens(evt.screens);
               setActiveScreenIdx(evt.activeIndex);
@@ -1698,7 +1708,7 @@ export const WebViewerTab: React.FC<Props> = ({ initialTargetId = '', serverUrl 
               touchAction: 'none',
               transform: `translate3d(${pan.x}px, ${pan.y}px, 0) scale(${zoom})`,
               transformOrigin: 'center center',
-              cursor: cursorOwner === 'host' ? BLOCKED_CURSOR_CSS : 'default',
+              cursor: cursorOwner === 'host' || cursorBlocked ? BLOCKED_CURSOR_CSS : 'default',
             }}
             onContextMenu={(e) => e.preventDefault()}
             onTouchStart={handleTouchStart}

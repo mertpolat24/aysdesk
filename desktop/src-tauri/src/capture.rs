@@ -1,27 +1,44 @@
 use crate::win_input::DisplayBounds;
 use jpeg_encoder::{ColorType, Encoder};
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 struct CaptureBuffers {
     bgra: Vec<u8>,
     rgb: Vec<u8>,
     jpeg: Vec<u8>,
+    last_hash: u64,
+    last_sent: Option<Instant>,
 }
 
 static BUFFERS: Mutex<CaptureBuffers> = Mutex::new(CaptureBuffers {
     bgra: Vec::new(),
     rgb: Vec::new(),
     jpeg: Vec::new(),
+    last_hash: 0,
+    last_sent: None,
 });
 
+pub fn reset_capture_diff() {
+    if let Ok(mut b) = BUFFERS.lock() {
+        b.last_hash = 0;
+        b.last_sent = None;
+    }
+}
+
 #[cfg(windows)]
-pub fn capture_monitor_jpeg(bounds: &DisplayBounds, quality: u8) -> Option<Vec<u8>> {
+pub fn capture_monitor_jpeg(
+    bounds: &DisplayBounds,
+    quality: u8,
+    max_width: i32,
+    force_keyframe: bool,
+) -> Option<Vec<u8>> {
     use std::mem::size_of;
     use std::ptr::null_mut;
     use windows_sys::Win32::Graphics::Gdi::{
         BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDC,
-        GetDIBits, ReleaseDC, SelectObject, SetStretchBltMode, StretchBlt, BITMAPINFO,
-        BITMAPINFOHEADER, BI_RGB, COLORONCOLOR, DIB_RGB_COLORS, SRCCOPY,
+        GetDIBits, ReleaseDC, SelectObject, SetBrushOrgEx, SetStretchBltMode, StretchBlt,
+        BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HALFTONE, SRCCOPY,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         DrawIconEx, GetCursorInfo, GetIconInfo, CURSORINFO, CURSOR_SHOWING, DI_NORMAL, ICONINFO,
@@ -33,10 +50,12 @@ pub fn capture_monitor_jpeg(bounds: &DisplayBounds, quality: u8) -> Option<Vec<u
         return None;
     }
 
-    // 1440px + COLORONCOLOR: hem yazılar keskin hem StretchBlt 10x daha hızlı (~30-40 FPS akıcılık)
-    let (dst_w, dst_h) = if src_w > 1440 {
-        let scale = 1440.0 / src_w as f64;
-        (1440, ((src_h as f64 * scale).round() as i32).max(1))
+    let cap_w = max_width.clamp(1024, 1920);
+    // Orijinal genişlik <= cap_w ise 1:1 BitBlt (sıfır bozulma, en yüksek netlik ve hız);
+    // daha büyükse HALFTONE + SetBrushOrgEx ile keskin ölçekleme (asla COLORONCOLOR piksel atlama yok)
+    let (dst_w, dst_h) = if src_w > cap_w {
+        let scale = cap_w as f64 / src_w as f64;
+        (cap_w, ((src_h as f64 * scale).round() as i32).max(1))
     } else {
         (src_w, src_h)
     };
@@ -62,7 +81,8 @@ pub fn capture_monitor_jpeg(bounds: &DisplayBounds, quality: u8) -> Option<Vec<u
         let ok = if dst_w == src_w && dst_h == src_h {
             BitBlt(hdc_mem, 0, 0, dst_w, dst_h, hdc_screen, bounds.x, bounds.y, SRCCOPY)
         } else {
-            SetStretchBltMode(hdc_mem, COLORONCOLOR as i32);
+            SetStretchBltMode(hdc_mem, HALFTONE as i32);
+            SetBrushOrgEx(hdc_mem, 0, 0, null_mut());
             StretchBlt(
                 hdc_mem,
                 0,
@@ -78,8 +98,8 @@ pub fn capture_monitor_jpeg(bounds: &DisplayBounds, quality: u8) -> Option<Vec<u
             )
         };
 
-        // Birebir AnyDesk davranışı: kontrol host'tayken host'un imlecini kareye çiz (izleyici görsün);
-        // kontrol bağlanandayken çizme ki izleyici sadece kendi keskin yerel imlecini (tek imleç) görsün.
+        // Birebir AnyDesk davranışı: kontrol host'tayken host'un imlecini kareye çiz;
+        // kontrol bağlanandayken çizme (çift imleç oluşmaz).
         if ok != 0 && crate::win_input::is_host_owning_cursor() {
             let mut ci: CURSORINFO = std::mem::zeroed();
             ci.cbSize = size_of::<CURSORINFO>() as u32;
@@ -159,11 +179,37 @@ pub fn capture_monitor_jpeg(bounds: &DisplayBounds, quality: u8) -> Option<Vec<u
             return None;
         }
 
+        // Hızlı FNV-1a örnekleme hash'i: ekran değişmediyse 0 byte gönder (ağ tıkanmasını ve bufferbloat'u önler)
+        let mut h: u64 = 0xcbf29ce484222325;
+        let step = 64 * 4; // her 64. piksel (~0.04ms)
+        let mut idx = 0usize;
+        while idx + 3 < bgra_len {
+            let v = u32::from_le_bytes([
+                bufs.bgra[idx],
+                bufs.bgra[idx + 1],
+                bufs.bgra[idx + 2],
+                0,
+            ]) as u64;
+            h ^= v;
+            h = h.wrapping_mul(0x100000001b3);
+            idx += step;
+        }
+        let now = Instant::now();
+        let due_keyframe = bufs
+            .last_sent
+            .map(|t| now.duration_since(t) >= Duration::from_secs(2))
+            .unwrap_or(true);
+        if !force_keyframe && !due_keyframe && h == bufs.last_hash {
+            return None;
+        }
+        bufs.last_hash = h;
+        bufs.last_sent = Some(now);
+
         let rgb_len = pixel_count * 3;
         if bufs.rgb.len() != rgb_len {
             bufs.rgb.resize(rgb_len, 0);
         }
-        let CaptureBuffers { bgra, rgb, jpeg } = &mut *bufs;
+        let CaptureBuffers { bgra, rgb, jpeg, .. } = &mut *bufs;
         for (src, dst) in bgra.chunks_exact(4).zip(rgb.chunks_exact_mut(3)) {
             dst[0] = src[2];
             dst[1] = src[1];
@@ -171,12 +217,13 @@ pub fn capture_monitor_jpeg(bounds: &DisplayBounds, quality: u8) -> Option<Vec<u
         }
 
         jpeg.clear();
-        let encoder = Encoder::new(&mut *jpeg, quality);
+        let q = quality.clamp(35, 85);
+        let encoder = Encoder::new(&mut *jpeg, q);
         encoder.encode(rgb, dst_w as u16, dst_h as u16, ColorType::Rgb).ok()?;
 
-        if jpeg.len() > 380 * 1024 {
+        if jpeg.len() > 420 * 1024 && q > 48 {
             jpeg.clear();
-            let enc2 = Encoder::new(&mut *jpeg, 50);
+            let enc2 = Encoder::new(&mut *jpeg, 48);
             enc2.encode(rgb, dst_w as u16, dst_h as u16, ColorType::Rgb).ok()?;
         }
         Some(jpeg.clone())

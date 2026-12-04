@@ -107,9 +107,18 @@ mod win {
     static HOST_TOOLBAR_HWND: AtomicIsize = AtomicIsize::new(0);
     static HOST_OWNS_CURSOR: AtomicBool = AtomicBool::new(false);
     static MONITOR_ACTIVE: AtomicBool = AtomicBool::new(false);
+    static LAST_HOVER_BLOCKED: AtomicBool = AtomicBool::new(false);
 
     pub fn is_host_owning_cursor() -> bool {
         HOST_OWNS_CURSOR.load(Ordering::Relaxed)
+    }
+
+    pub fn check_blocked_hover(app: &AppHandle, norm_x: f64, norm_y: f64, bounds: &DisplayBounds) {
+        let (px, py) = to_physical(norm_x, norm_y, bounds);
+        let blocked = is_blocked_aysdesk_point(px, py);
+        if LAST_HOVER_BLOCKED.swap(blocked, Ordering::Relaxed) != blocked {
+            let _ = app.emit("ays:cursor-blocked", blocked);
+        }
     }
 
     pub fn claim_remote_cursor(app: &AppHandle) {
@@ -166,6 +175,7 @@ mod win {
     pub fn stop_host_cursor_monitor() {
         MONITOR_ACTIVE.store(false, Ordering::SeqCst);
         HOST_OWNS_CURSOR.store(false, Ordering::Relaxed);
+        LAST_HOVER_BLOCKED.store(false, Ordering::Relaxed);
     }
 
     pub fn set_main_app_hwnd(hwnd: isize) {

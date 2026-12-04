@@ -214,10 +214,34 @@ export function initTauriBridge(): void {
         unlisten?.();
       };
     },
+    onCursorBlocked: (cb) => {
+      let unlisten: (() => void) | null = null;
+      let cancelled = false;
+      tauri.event
+        .listen<boolean>('ays:cursor-blocked', (ev) => {
+          cb(Boolean(ev.payload));
+        })
+        .then((fn) => {
+          if (cancelled) fn();
+          else unlisten = fn;
+        });
+      return () => {
+        cancelled = true;
+        unlisten?.();
+      };
+    },
     captureNativeStream: () => createNativeCaptureStream(tauri),
-    captureFrameBytes: async (): Promise<Uint8Array | null> => {
+    captureFrameBytes: async (
+      quality = 68,
+      maxWidth = 1920,
+      force = false,
+    ): Promise<Uint8Array | null> => {
       try {
-        const raw = await tauri.core.invoke<ArrayBuffer | number[] | Uint8Array>('capture_frame');
+        const raw = await tauri.core.invoke<ArrayBuffer | number[] | Uint8Array>('capture_frame', {
+          quality,
+          maxWidth,
+          force,
+        });
         if (raw instanceof Uint8Array) return raw.byteLength > 0 ? raw : null;
         if (raw instanceof ArrayBuffer) return raw.byteLength > 0 ? new Uint8Array(raw) : null;
         if (Array.isArray(raw)) return raw.length > 0 ? new Uint8Array(raw) : null;
