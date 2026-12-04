@@ -10,6 +10,9 @@ pub fn capture_monitor_jpeg(bounds: &DisplayBounds, quality: u8) -> Option<Vec<u
         GetDIBits, ReleaseDC, SelectObject, SetStretchBltMode, StretchBlt, BITMAPINFO,
         BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HALFTONE, SRCCOPY,
     };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        DrawIconEx, GetCursorInfo, GetIconInfo, CURSORINFO, CURSOR_SHOWING, DI_NORMAL, ICONINFO,
+    };
 
     let src_w = bounds.width;
     let src_h = bounds.height;
@@ -62,6 +65,39 @@ pub fn capture_monitor_jpeg(bounds: &DisplayBounds, quality: u8) -> Option<Vec<u
                 SRCCOPY | CAPTUREBLT,
             )
         };
+
+        // Host kullanıcısının gerçek Windows imlecini (hotspot düzeltmeli ve ışınlanmadan) kareye çiz
+        if ok != 0 {
+            let mut ci: CURSORINFO = std::mem::zeroed();
+            ci.cbSize = size_of::<CURSORINFO>() as u32;
+            if GetCursorInfo(&mut ci) != 0 && (ci.flags & CURSOR_SHOWING) != 0 && !ci.hCursor.is_null() {
+                let (cx, cy) = crate::win_input::get_host_display_cursor()
+                    .unwrap_or((ci.ptScreenPos.x, ci.ptScreenPos.y));
+                if cx >= bounds.x
+                    && cx < bounds.x + src_w
+                    && cy >= bounds.y
+                    && cy < bounds.y + src_h
+                {
+                    let mut ii: ICONINFO = std::mem::zeroed();
+                    let (hx, hy) = if GetIconInfo(ci.hCursor, &mut ii) != 0 {
+                        if !ii.hbmMask.is_null() {
+                            DeleteObject(ii.hbmMask);
+                        }
+                        if !ii.hbmColor.is_null() {
+                            DeleteObject(ii.hbmColor);
+                        }
+                        (ii.xHotspot as i32, ii.yHotspot as i32)
+                    } else {
+                        (0, 0)
+                    };
+                    let sx = dst_w as f64 / src_w as f64;
+                    let sy = dst_h as f64 / src_h as f64;
+                    let draw_x = ((cx - bounds.x - hx) as f64 * sx).round() as i32;
+                    let draw_y = ((cy - bounds.y - hy) as f64 * sy).round() as i32;
+                    DrawIconEx(hdc_mem, draw_x, draw_y, ci.hCursor, 0, 0, 0, null_mut(), DI_NORMAL);
+                }
+            }
+        }
 
         let mut bgra = vec![0u8; (dst_w as usize) * (dst_h as usize) * 4];
         let mut bmi = BITMAPINFO {

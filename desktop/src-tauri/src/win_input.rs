@@ -439,6 +439,34 @@ mod win {
         }
     }
 
+    pub fn get_host_display_cursor() -> Option<(i32, i32)> {
+        // Uzak tıklama/sürükleme anında yakalanan görüntüde yerel imleci ışınlanmış göstermek yerine
+        // yerel kullanıcının gerçek kayıtlı konumunu döndür
+        if let Ok(st) = CURSOR_STATE.lock() {
+            if let Some((sx, sy)) = st.saved {
+                return Some((sx, sy));
+            }
+        }
+        let mut pt = POINT { x: 0, y: 0 };
+        if unsafe { GetCursorPos(&mut pt) } != 0 {
+            Some((pt.x, pt.y))
+        } else {
+            None
+        }
+    }
+
+    fn restore_cursor_immediately() {
+        if let Ok(mut st) = CURSOR_STATE.lock() {
+            st.restore_at = None;
+            st.last_injected = None;
+            if let Some((rx, ry)) = st.saved.take() {
+                unsafe {
+                    SetCursorPos(rx, ry);
+                }
+            }
+        }
+    }
+
     fn capture_local_cursor_if_idle() {
         if let Ok(mut st) = CURSOR_STATE.lock() {
             st.restore_at = None;
@@ -526,7 +554,8 @@ mod win {
                     _ => MOUSEEVENTF_LEFTUP,
                 };
                 send_mouse_input(flag, 0, 0, 0);
-                schedule_restore_cursor();
+                // Tıklama biter bitmez 0ms gecikmeyle yerel imleci eski yerine geri koy
+                restore_cursor_immediately();
             }
             RemoteControlEvent::MouseWheel { delta_y, x, y, .. } => {
                 let delta: u32 = (if *delta_y > 0.0 { -120i32 } else { 120i32 }) as u32;
@@ -535,7 +564,7 @@ mod win {
                     let (px, py) = to_physical(*nx, *ny, bounds);
                     move_absolute_physical(px, py);
                     send_mouse_input(MOUSEEVENTF_WHEEL, 0, 0, delta);
-                    schedule_restore_cursor();
+                    restore_cursor_immediately();
                 } else {
                     send_mouse_input(MOUSEEVENTF_WHEEL, 0, 0, delta);
                 }

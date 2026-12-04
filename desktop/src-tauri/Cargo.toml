@@ -1,6 +1,6 @@
 [package]
 name = "aysdesk"
-version = "2.0.7"
+version = "2.0.8"
 description = "AysDesk Remote Desktop Client by Alaca Yazilim"
 authors = ["Alaca Yazilim"]
 edition = "2021"
