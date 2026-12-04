@@ -46,9 +46,9 @@ pub fn capture_monitor_jpeg(bounds: &DisplayBounds, quality: u8) -> Option<Vec<u
         }
 
         let old = SelectObject(hdc_mem, hbm);
-        const CAPTUREBLT: u32 = 0x4000_0000;
+        // CAPTUREBLT kullanılmamalı: Windows'ta her karede donanım imlecini gizleyip açtığı için yanıp sönmeye yol açar
         let ok = if dst_w == src_w && dst_h == src_h {
-            BitBlt(hdc_mem, 0, 0, dst_w, dst_h, hdc_screen, bounds.x, bounds.y, SRCCOPY | CAPTUREBLT)
+            BitBlt(hdc_mem, 0, 0, dst_w, dst_h, hdc_screen, bounds.x, bounds.y, SRCCOPY)
         } else {
             SetStretchBltMode(hdc_mem, HALFTONE as i32);
             StretchBlt(
@@ -62,7 +62,7 @@ pub fn capture_monitor_jpeg(bounds: &DisplayBounds, quality: u8) -> Option<Vec<u
                 bounds.y,
                 src_w,
                 src_h,
-                SRCCOPY | CAPTUREBLT,
+                SRCCOPY,
             )
         };
 

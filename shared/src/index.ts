@@ -38,6 +38,7 @@ export interface SavedDevice {
   alias: string;
   password?: string;
   favorite?: boolean;
+  folder?: string;
   lastConnectedAt: string;
 }
 

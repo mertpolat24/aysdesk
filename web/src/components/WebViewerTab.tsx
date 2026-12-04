@@ -1,15 +1,17 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   Ban,
-  Bookmark,
   Check,
   ChevronDown,
   ChevronUp,
+  Clock,
   Copy,
   Download,
   EyeOff,
   FileText,
   FileUp,
+  Folder,
+  FolderPlus,
   Keyboard,
   Lock,
   Maximize2,
@@ -105,6 +107,7 @@ interface ChatItem {
 }
 
 const DEVICES_KEY = 'aysdesk_web_saved_devices';
+const FOLDERS_KEY = 'aysdesk_web_folders';
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -156,7 +159,7 @@ export const WebViewerTab: React.FC<Props> = ({ initialTargetId = '', serverUrl 
     privacyScreen: false,
   });
 
-  // Önceki bağlantılar & Şifreli Favoriler
+  // Önceki bağlantılar & Klasörlü Favoriler
   const [savedDevices, setSavedDevices] = useState<SavedDevice[]>(() => {
     try {
       return JSON.parse(localStorage.getItem(DEVICES_KEY) || '[]') as SavedDevice[];
@@ -164,12 +167,25 @@ export const WebViewerTab: React.FC<Props> = ({ initialTargetId = '', serverUrl 
       return [];
     }
   });
+  const [folders, setFolders] = useState<string[]>(() => {
+    try {
+      const parsed = JSON.parse(localStorage.getItem(FOLDERS_KEY) || '["Genel"]') as string[];
+      return Array.from(new Set(['Genel', ...parsed.filter((f) => typeof f === 'string' && f.trim())]));
+    } catch {
+      return ['Genel'];
+    }
+  });
+  const [deviceTab, setDeviceTab] = useState<'favorites' | 'recent'>('favorites');
+  const [selectedFolder, setSelectedFolder] = useState<string>('ALL');
+  const [addingFolder, setAddingFolder] = useState(false);
+  const [newFolderName, setNewFolderName] = useState('');
   const [editDeviceModal, setEditDeviceModal] = useState<{
     isNew: boolean;
     id: string;
     alias: string;
     password: string;
     favorite: boolean;
+    folder: string;
   } | null>(null);
 
   const [chatOpen, setChatOpen] = useState(false);
@@ -345,6 +361,34 @@ export const WebViewerTab: React.FC<Props> = ({ initialTargetId = '', serverUrl 
     localStorage.setItem(DEVICES_KEY, JSON.stringify(next));
   };
 
+  const persistFolders = (next: string[]) => {
+    const clean = Array.from(new Set(['Genel', ...next.map((f) => f.trim()).filter(Boolean)]));
+    setFolders(clean);
+    localStorage.setItem(FOLDERS_KEY, JSON.stringify(clean));
+  };
+
+  const handleAddFolder = () => {
+    const name = newFolderName.trim();
+    if (!name) return;
+    if (!folders.includes(name)) {
+      persistFolders([...folders, name]);
+    }
+    setSelectedFolder(name);
+    setNewFolderName('');
+    setAddingFolder(false);
+  };
+
+  const handleDeleteFolder = (folderName: string) => {
+    if (folderName === 'Genel') return;
+    persistFolders(folders.filter((f) => f !== folderName));
+    setSavedDevices((prev) => {
+      const next = prev.map((d) => (d.folder === folderName ? { ...d, folder: 'Genel' } : d));
+      localStorage.setItem(DEVICES_KEY, JSON.stringify(next));
+      return next;
+    });
+    if (selectedFolder === folderName) setSelectedFolder('ALL');
+  };
+
   const rememberDevice = (id: string, usedPassword?: string) => {
     const clean = id.replace(/\D/g, '');
     if (clean.length !== 9) return;
@@ -355,9 +399,13 @@ export const WebViewerTab: React.FC<Props> = ({ initialTargetId = '', serverUrl 
         alias: existing?.alias || `Cihaz ${clean.slice(-4)}`,
         password: usedPassword || existing?.password || '',
         favorite: existing?.favorite || false,
+        folder: existing?.folder,
         lastConnectedAt: new Date().toISOString(),
       };
-      const next = [updated, ...prev.filter((d) => d.id !== clean)].slice(0, 16);
+      const merged = [updated, ...prev.filter((d) => d.id !== clean)];
+      const favs = merged.filter((d) => d.favorite);
+      const recentsOnly = merged.filter((d) => !d.favorite).slice(0, 30);
+      const next = [...favs, ...recentsOnly];
       localStorage.setItem(DEVICES_KEY, JSON.stringify(next));
       return next;
     });
@@ -1171,12 +1219,18 @@ export const WebViewerTab: React.FC<Props> = ({ initialTargetId = '', serverUrl 
     if (!editDeviceModal) return;
     const cleanId = editDeviceModal.id.replace(/\D/g, '');
     if (cleanId.length !== 9) return;
+    const folderName = editDeviceModal.folder.trim() || 'Genel';
+    if (editDeviceModal.favorite && !folders.includes(folderName)) {
+      persistFolders([...folders, folderName]);
+    }
+    const existing = savedDevices.find((d) => d.id === cleanId);
     const entry: SavedDevice = {
       id: cleanId,
       alias: editDeviceModal.alias.trim() || `Cihaz ${cleanId.slice(-4)}`,
       password: editDeviceModal.password,
       favorite: editDeviceModal.favorite,
-      lastConnectedAt: new Date().toISOString(),
+      folder: editDeviceModal.favorite ? folderName : existing?.folder,
+      lastConnectedAt: existing?.lastConnectedAt || new Date().toISOString(),
     };
     const next = [entry, ...savedDevices.filter((d) => d.id !== cleanId)];
     persistDevices(next);
@@ -1184,19 +1238,41 @@ export const WebViewerTab: React.FC<Props> = ({ initialTargetId = '', serverUrl 
   };
 
   const toggleFavorite = (id: string) => {
+    const target = savedDevices.find((d) => d.id === id);
+    const nextFav = !target?.favorite;
     persistDevices(
-      savedDevices.map((d) => (d.id === id ? { ...d, favorite: !d.favorite } : d)),
+      savedDevices.map((d) =>
+        d.id === id
+          ? { ...d, favorite: nextFav, folder: nextFav ? d.folder || 'Genel' : d.folder }
+          : d,
+      ),
     );
+    if (nextFav && deviceTab === 'recent') {
+      showToast(`Listeme eklendi (${target?.folder || 'Genel'})`);
+    }
   };
 
   const removeSavedDevice = (id: string) => {
     persistDevices(savedDevices.filter((d) => d.id !== id));
   };
 
-  const sortedDevices = [...savedDevices].sort((a, b) => {
-    if (Boolean(a.favorite) !== Boolean(b.favorite)) return a.favorite ? -1 : 1;
-    return b.lastConnectedAt.localeCompare(a.lastConnectedAt);
-  });
+  const allFolders = Array.from(
+    new Set([
+      ...folders,
+      ...savedDevices.filter((d) => d.favorite && d.folder).map((d) => d.folder as string),
+    ]),
+  );
+  const favoriteDevices = savedDevices
+    .filter((d) => d.favorite)
+    .sort((a, b) => a.alias.localeCompare(b.alias, 'tr'));
+  const visibleFavorites =
+    selectedFolder === 'ALL'
+      ? favoriteDevices
+      : favoriteDevices.filter((d) => (d.folder || 'Genel') === selectedFolder);
+  const recentDevices = [...savedDevices].sort((a, b) =>
+    b.lastConnectedAt.localeCompare(a.lastConnectedAt),
+  );
+  const activeList = deviceTab === 'favorites' ? visibleFavorites : recentDevices;
 
   const copyId = () => {
     if (!myId) return;
@@ -1858,36 +1934,156 @@ export const WebViewerTab: React.FC<Props> = ({ initialTargetId = '', serverUrl 
         </form>
       </div>
 
-      {/* Önceki Bağlantılar & Şifreli Favoriler */}
+      {/* Listem (Klasörlü Favoriler) & Son Bağlanılanlar */}
       <div className="apple-card p-5 sm:p-7">
-        <div className="flex items-center justify-between gap-3 mb-4">
-          <div>
-            <h2 className="text-sm font-semibold text-[#1D1D1F] dark:text-[#F5F5F7] inline-flex items-center gap-2">
-              <Bookmark className="w-4 h-4 text-[#0A84FF]" />
-              Favoriler & Önceki Bağlantılar
-            </h2>
-            <p className="text-xs text-[#6E6E73] dark:text-[#A1A1A6] mt-0.5">
-              Cihazlara isim ve gözetimsiz şifre kaydedip tek tıkla bağlanın.
-            </p>
+        <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+          <div className="inline-flex items-center rounded-full bg-black/[0.05] dark:bg-white/[0.08] p-1 text-xs font-medium">
+            <button
+              type="button"
+              onClick={() => setDeviceTab('favorites')}
+              className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 transition ${
+                deviceTab === 'favorites'
+                  ? 'bg-white dark:bg-[#2C2C2E] text-[#1D1D1F] dark:text-[#F5F5F7] shadow-sm'
+                  : 'text-[#6E6E73] dark:text-[#A1A1A6] hover:text-[#1D1D1F] dark:hover:text-white'
+              }`}
+            >
+              <Folder className="w-3.5 h-3.5 text-[#0A84FF]" />
+              Listem ({favoriteDevices.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setDeviceTab('recent')}
+              className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 transition ${
+                deviceTab === 'recent'
+                  ? 'bg-white dark:bg-[#2C2C2E] text-[#1D1D1F] dark:text-[#F5F5F7] shadow-sm'
+                  : 'text-[#6E6E73] dark:text-[#A1A1A6] hover:text-[#1D1D1F] dark:hover:text-white'
+              }`}
+            >
+              <Clock className="w-3.5 h-3.5 text-[#0A84FF]" />
+              Son Bağlanılanlar ({recentDevices.length})
+            </button>
           </div>
-          <button
-            onClick={() =>
-              setEditDeviceModal({ isNew: true, id: '', alias: '', password: '', favorite: true })
-            }
-            className="inline-flex items-center gap-1.5 rounded-full bg-[#0A84FF] hover:bg-[#1E8FFF] text-white px-3.5 py-2 text-xs font-medium transition shrink-0"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            Favori Ekle
-          </button>
+
+          <div className="flex items-center gap-2 shrink-0">
+            {deviceTab === 'favorites' && (
+              <button
+                type="button"
+                onClick={() => setAddingFolder((v) => !v)}
+                className="inline-flex items-center gap-1.5 rounded-full bg-black/[0.05] hover:bg-black/[0.09] dark:bg-white/[0.08] dark:hover:bg-white/[0.14] text-[#1D1D1F] dark:text-[#F5F5F7] px-3 py-2 text-xs font-medium transition"
+              >
+                <FolderPlus className="w-3.5 h-3.5" />
+                Klasör
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() =>
+                setEditDeviceModal({
+                  isNew: true,
+                  id: '',
+                  alias: '',
+                  password: '',
+                  favorite: true,
+                  folder: selectedFolder === 'ALL' ? 'Genel' : selectedFolder,
+                })
+              }
+              className="inline-flex items-center gap-1.5 rounded-full bg-[#0A84FF] hover:bg-[#1E8FFF] text-white px-3.5 py-2 text-xs font-medium transition"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              Cihaz Ekle
+            </button>
+          </div>
         </div>
 
-        {sortedDevices.length === 0 ? (
+        {deviceTab === 'favorites' && (
+          <div className="flex flex-wrap items-center gap-1.5 mb-4">
+            <button
+              type="button"
+              onClick={() => setSelectedFolder('ALL')}
+              className={`inline-flex items-center gap-1 rounded-full px-3 py-1 text-xs font-medium transition ${
+                selectedFolder === 'ALL'
+                  ? 'bg-[#1D1D1F] dark:bg-[#F5F5F7] text-white dark:text-[#1D1D1F]'
+                  : 'bg-black/[0.05] dark:bg-white/[0.07] text-[#6E6E73] dark:text-[#A1A1A6] hover:bg-black/[0.09] dark:hover:bg-white/[0.12]'
+              }`}
+            >
+              Tümü ({favoriteDevices.length})
+            </button>
+            {allFolders.map((fname) => {
+              const count = favoriteDevices.filter((d) => (d.folder || 'Genel') === fname).length;
+              const active = selectedFolder === fname;
+              return (
+                <div
+                  key={fname}
+                  className={`inline-flex items-center rounded-full text-xs font-medium transition ${
+                    active
+                      ? 'bg-[#1D1D1F] dark:bg-[#F5F5F7] text-white dark:text-[#1D1D1F]'
+                      : 'bg-black/[0.05] dark:bg-white/[0.07] text-[#6E6E73] dark:text-[#A1A1A6] hover:bg-black/[0.09] dark:hover:bg-white/[0.12]'
+                  }`}
+                >
+                  <button
+                    type="button"
+                    onClick={() => setSelectedFolder(fname)}
+                    className="inline-flex items-center gap-1.5 pl-3 pr-2.5 py-1"
+                  >
+                    <Folder className="w-3 h-3" />
+                    <span>{fname}</span>
+                    <span className="opacity-70">({count})</span>
+                  </button>
+                  {fname !== 'Genel' && (
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteFolder(fname)}
+                      title="Klasörü sil (cihazlar Genel klasörüne taşınır)"
+                      className="pr-2.5 pl-0.5 py-1 opacity-60 hover:opacity-100"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+            {addingFolder && (
+              <div className="inline-flex items-center gap-1.5">
+                <input
+                  autoFocus
+                  value={newFolderName}
+                  onChange={(e) => setNewFolderName(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      handleAddFolder();
+                    } else if (e.key === 'Escape') {
+                      setAddingFolder(false);
+                      setNewFolderName('');
+                    }
+                  }}
+                  placeholder="Klasör adı..."
+                  maxLength={24}
+                  className="apple-input px-3 py-1 text-xs w-32"
+                />
+                <button
+                  type="button"
+                  onClick={handleAddFolder}
+                  className="rounded-full bg-[#0A84FF] text-white px-3 py-1 text-xs font-medium"
+                >
+                  Ekle
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+
+        {activeList.length === 0 ? (
           <p className="text-xs text-[#8E8E93] text-center py-6">
-            Henüz kayıtlı cihaz yok. Bir cihaza bağlandığınızda buraya otomatik eklenir veya sağ üstten manuel ekleyebilirsiniz.
+            {deviceTab === 'favorites'
+              ? selectedFolder === 'ALL'
+                ? 'Listenizde henüz kayıtlı cihaz yok. Sağ üstten cihaz ekleyebilir veya Son Bağlanılanlar sekmesinden yıldızlayabilirsiniz.'
+                : `"${selectedFolder}" klasöründe henüz cihaz yok.`
+              : 'Henüz son bağlanılan cihaz yok. Bir cihaza bağlandığınızda buraya otomatik eklenir.'}
           </p>
         ) : (
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-            {sortedDevices.map((d) => (
+            {activeList.map((d) => (
               <div
                 key={d.id}
                 className="rounded-2xl bg-black/[0.04] dark:bg-white/[0.05] border border-black/[0.05] dark:border-white/[0.07] p-4 flex items-center justify-between gap-2 hover:border-[#0A84FF]/40 transition"
@@ -1909,15 +2105,21 @@ export const WebViewerTab: React.FC<Props> = ({ initialTargetId = '', serverUrl 
                       <Lock className="w-3 h-3 text-[#30D158] shrink-0" />
                     )}
                   </div>
-                  <div className="text-xs font-mono tabular-nums text-[#6E6E73] dark:text-[#A1A1A6] mt-0.5">
-                    {formatAysId(d.id)} · <span className="font-sans text-[10px] opacity-75">Çift tıkla bağlan</span>
+                  <div className="text-xs font-mono tabular-nums text-[#6E6E73] dark:text-[#A1A1A6] mt-0.5 flex items-center gap-1.5 flex-wrap">
+                    <span>{formatAysId(d.id)}</span>
+                    {d.favorite && (deviceTab === 'recent' || selectedFolder === 'ALL') && (
+                      <span className="inline-flex items-center gap-1 font-sans text-[10px] rounded-full bg-black/[0.06] dark:bg-white/10 px-2 py-0.5">
+                        <Folder className="w-2.5 h-2.5" />
+                        {d.folder || 'Genel'}
+                      </span>
+                    )}
                   </div>
                 </button>
 
                 <div className="flex items-center gap-1 shrink-0">
                   <button
                     onClick={() => toggleFavorite(d.id)}
-                    title="Favorilere ekle/çıkar"
+                    title={d.favorite ? 'Listemden çıkar' : 'Listeme ekle'}
                     className="p-1.5 rounded-full hover:bg-black/10 dark:hover:bg-white/10 transition"
                   >
                     <Star
@@ -1934,9 +2136,10 @@ export const WebViewerTab: React.FC<Props> = ({ initialTargetId = '', serverUrl 
                         alias: d.alias,
                         password: d.password || '',
                         favorite: Boolean(d.favorite),
+                        folder: d.folder || 'Genel',
                       })
                     }
-                    title="İsim ve şifre düzenle"
+                    title="Düzenle / Klasör değiştir"
                     className="p-1.5 rounded-full hover:bg-black/10 dark:hover:bg-white/10 text-[#8E8E93] hover:text-[#0A84FF] transition"
                   >
                     <Pencil className="w-3.5 h-3.5" />
@@ -2018,7 +2221,7 @@ export const WebViewerTab: React.FC<Props> = ({ initialTargetId = '', serverUrl 
             </div>
 
             <label className="flex items-center justify-between rounded-xl bg-black/[0.04] dark:bg-white/[0.05] px-3.5 py-2.5 text-xs cursor-pointer">
-              <span className="text-[#1D1D1F] dark:text-[#F5F5F7]">Favori olarak sabitle</span>
+              <span className="text-[#1D1D1F] dark:text-[#F5F5F7]">Listeme (Favorilere) kaydet</span>
               <input
                 type="checkbox"
                 checked={editDeviceModal.favorite}
@@ -2028,6 +2231,27 @@ export const WebViewerTab: React.FC<Props> = ({ initialTargetId = '', serverUrl 
                 className="accent-[#0A84FF]"
               />
             </label>
+
+            {editDeviceModal.favorite && (
+              <div>
+                <label className="block text-xs font-medium text-[#6E6E73] dark:text-[#A1A1A6] mb-1">
+                  Klasör
+                </label>
+                <select
+                  value={folders.includes(editDeviceModal.folder) ? editDeviceModal.folder : 'Genel'}
+                  onChange={(e) =>
+                    setEditDeviceModal({ ...editDeviceModal, folder: e.target.value })
+                  }
+                  className="w-full apple-input px-3.5 py-2.5 text-sm"
+                >
+                  {folders.map((fname) => (
+                    <option key={fname} value={fname}>
+                      {fname}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
 
             <div className="flex justify-end gap-2 pt-2">
               <button
