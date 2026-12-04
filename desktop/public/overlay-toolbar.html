@@ -88,6 +88,11 @@
       document.getElementById('logoImg1').src = url;
       document.getElementById('logoImg2').src = url;
     };
+    window.__initToolbar = (p, ctrl, logo) => {
+      if (p) document.getElementById('peerName').textContent = p;
+      applyCtrl(ctrl);
+      if (logo) window.__setLogo(logo);
+    };
 
     setInterval(() => {
       const s = Math.floor((Date.now() - startedAt) / 1000);

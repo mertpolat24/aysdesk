@@ -736,12 +736,13 @@ export default function App() {
       pc.ondatachannel = (ev) => {
         dcRef.current = ev.channel;
         ev.channel.binaryType = 'arraybuffer';
-        ev.channel.onopen = () => {
+        const startChannelWork = () => {
           if (screens.length > 0) {
             sendControl({ type: 'screens-list', screens, activeIndex: 0 });
           }
           // Tauri v2: DataChannel üzerinden doğrudan binary JPEG kare akışı (0 siyah ekran garantisi)
           if (window.aysDesktop?.captureFrameBytes) {
+            hostFrameLoopStopRef.current?.();
             let active = true;
             hostFrameLoopStopRef.current = () => {
               active = false;
@@ -751,7 +752,7 @@ export default function App() {
                 if (ev.channel.bufferedAmount < 256 * 1024) {
                   const frame = await window.aysDesktop?.captureFrameBytes?.();
                   if (!active || ev.channel.readyState !== 'open') break;
-                  if (frame && frame.byteLength > 0 && frame.byteLength < 220 * 1024) {
+                  if (frame && frame.byteLength > 0 && frame.byteLength < 250 * 1024) {
                     try {
                       ev.channel.send(frame.slice().buffer);
                     } catch {
@@ -759,12 +760,17 @@ export default function App() {
                     }
                   }
                 }
-                await new Promise((r) => setTimeout(r, 40));
+                await new Promise((r) => setTimeout(r, 38));
               }
             };
             pump();
           }
         };
+        if (ev.channel.readyState === 'open') {
+          startChannelWork();
+        } else {
+          ev.channel.onopen = startChannelWork;
+        }
         ev.channel.onmessage = (m) => {
           if (typeof m.data !== 'string') return;
           try {
@@ -2080,6 +2086,7 @@ export default function App() {
             type="button"
             disabled={updating}
             onClick={async () => {
+              setUpdateDismissed(true);
               setUpdating(true);
               setUpdateProgress({ percent: 0, downloadedMB: 0, totalMB: 0 });
               const r = await window.aysDesktop?.installUpdate(updateInfo.url);
@@ -2092,11 +2099,7 @@ export default function App() {
             className="w-full rounded-full bg-[#1D1D1F] hover:bg-[#333336] disabled:opacity-70 text-white py-2 text-xs font-medium transition tabular-nums inline-flex items-center justify-center gap-1.5"
           >
             <Download className="w-3.5 h-3.5" />
-            {updating
-              ? updateProgress && updateProgress.totalMB > 0
-                ? `Güncelleniyor %${updateProgress.percent} (${updateProgress.downloadedMB}/${updateProgress.totalMB} MB)`
-                : 'Güncelleniyor %0...'
-              : 'Güncelle ve Yeniden Başlat'}
+            Güncelle ve Yeniden Başlat
           </button>
         </div>
       )}
@@ -2487,12 +2490,6 @@ export default function App() {
 
             <div className="grid grid-cols-3 gap-2">
               <button
-                onClick={() => setConfirmBlockReq(incoming)}
-                className="rounded-full bg-[#FF3B30]/12 hover:bg-[#FF3B30]/20 text-[#D70015] py-2.5 text-xs font-semibold"
-              >
-                Engelle
-              </button>
-              <button
                 onClick={() => {
                   sendSignal({
                     type: 'connect-response',
@@ -2507,6 +2504,12 @@ export default function App() {
                 className="rounded-full bg-[#F5F5F7] hover:bg-[#E8E8ED] py-2.5 text-xs font-medium"
               >
                 Reddet
+              </button>
+              <button
+                onClick={() => setConfirmBlockReq(incoming)}
+                className="rounded-full bg-[#FF3B30]/12 hover:bg-[#FF3B30]/20 text-[#D70015] py-2.5 text-xs font-semibold"
+              >
+                Engelle
               </button>
               <button
                 onClick={() => {

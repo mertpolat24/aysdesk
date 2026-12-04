@@ -146,24 +146,33 @@ fn start_remote_cursor(app: AppHandle, label: String) {
     let bounds = get_active_bounds();
     let safe_label = label
         .chars()
-        .filter(|c| !matches!(c, '<' | '>' | '&' | '"' | '\'' | '?' | '#'))
+        .filter(|c| !matches!(c, '<' | '>' | '&' | '"' | '\''))
         .take(32)
         .collect::<String>();
-    let url = format!("overlay-cursor.html?label={}", safe_label);
 
-    if let Ok(win) = WebviewWindowBuilder::new(&app, "remote-cursor", WebviewUrl::App(url.into()))
-        .decorations(false)
-        .transparent(true)
-        .always_on_top(true)
-        .skip_taskbar(true)
-        .resizable(false)
-        .focused(false)
-        .shadow(false)
-        .build()
+    if let Ok(win) = WebviewWindowBuilder::new(
+        &app,
+        "remote-cursor",
+        WebviewUrl::App("overlay-cursor.html".into()),
+    )
+    .decorations(false)
+    .transparent(true)
+    .always_on_top(true)
+    .skip_taskbar(true)
+    .resizable(false)
+    .focused(false)
+    .shadow(false)
+    .build()
     {
         let _ = win.set_position(PhysicalPosition::new(bounds.x, bounds.y));
         let _ = win.set_size(PhysicalSize::new(bounds.width as u32, bounds.height as u32));
         let _ = win.set_ignore_cursor_events(true);
+        let label_json = serde_json::to_string(&safe_label).unwrap_or_else(|_| "\"Uzak Kullanıcı\"".into());
+        let win_clone = win.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(250));
+            let _ = win_clone.eval(&format!("window.__setLabel && window.__setLabel({});", label_json));
+        });
     }
 }
 
@@ -182,24 +191,23 @@ fn open_host_toolbar(app: AppHandle, peer_label: String, control_enabled: bool) 
     }
     let safe_peer = peer_label
         .chars()
-        .filter(|c| !matches!(c, '<' | '>' | '&' | '"' | '\'' | '?' | '#'))
+        .filter(|c| !matches!(c, '<' | '>' | '&' | '"' | '\''))
         .take(26)
         .collect::<String>();
-    let url = format!(
-        "overlay-toolbar.html?peer={}&ctrl={}",
-        safe_peer,
-        if control_enabled { "1" } else { "0" }
-    );
 
-    if let Ok(win) = WebviewWindowBuilder::new(&app, "host-toolbar", WebviewUrl::App(url.into()))
-        .inner_size(448.0, 54.0)
-        .decorations(false)
-        .transparent(true)
-        .always_on_top(true)
-        .skip_taskbar(true)
-        .resizable(false)
-        .shadow(false)
-        .build()
+    if let Ok(win) = WebviewWindowBuilder::new(
+        &app,
+        "host-toolbar",
+        WebviewUrl::App("overlay-toolbar.html".into()),
+    )
+    .inner_size(448.0, 54.0)
+    .decorations(false)
+    .transparent(true)
+    .always_on_top(true)
+    .skip_taskbar(true)
+    .resizable(false)
+    .shadow(false)
+    .build()
     {
         if let Ok(Some(mon)) = win.primary_monitor() {
             let sf = mon.scale_factor();
@@ -213,10 +221,17 @@ fn open_host_toolbar(app: AppHandle, peer_label: String, control_enabled: bool) 
             win_input::exclude_hwnd_from_capture(hwnd.0 as isize);
         }
         let branding = load_effective_branding();
-        if let Some(logo) = branding.logo_data_url {
-            let escaped = serde_json::to_string(&logo).unwrap_or_else(|_| "\"\"".into());
-            let _ = win.eval(&format!("window.__setLogo && window.__setLogo({});", escaped));
-        }
+        let peer_json = serde_json::to_string(&safe_peer).unwrap_or_else(|_| "\"Uzak Kullanıcı\"".into());
+        let logo_json = serde_json::to_string(&branding.logo_data_url.unwrap_or_default()).unwrap_or_else(|_| "\"\"".into());
+        let ctrl_str = if control_enabled { "true" } else { "false" };
+        let win_clone = win.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(250));
+            let _ = win_clone.eval(&format!(
+                "window.__initToolbar && window.__initToolbar({}, {}, {});",
+                peer_json, ctrl_str, logo_json
+            ));
+        });
     }
 }
 
@@ -310,7 +325,7 @@ async fn install_update(app: AppHandle, download_url: String) -> UpdateInstallRe
 #[tauri::command]
 async fn capture_frame() -> Response {
     let bounds = get_active_bounds();
-    let jpeg = tokio::task::spawn_blocking(move || capture::capture_monitor_jpeg(&bounds, 65))
+    let jpeg = tokio::task::spawn_blocking(move || capture::capture_monitor_jpeg(&bounds, 55))
         .await
         .ok()
         .flatten()

@@ -41,6 +41,9 @@
       pending = null;
       el.style.transform = 'translate3d(' + x + 'px,' + y + 'px,0) scale(' + (clicking ? 0.88 : 1) + ')';
     }
+    window.__setLabel = (lbl) => {
+      if (lbl) document.getElementById('lbl').textContent = lbl;
+    };
     window.__moveCursor = (x, y, clicking) => {
       pending = [x, y, clicking];
       if (!raf) {

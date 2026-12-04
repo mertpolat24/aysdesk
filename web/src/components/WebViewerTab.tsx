@@ -2348,12 +2348,6 @@ export const WebViewerTab: React.FC<Props> = ({ initialTargetId = '', serverUrl 
 
             <div className="grid grid-cols-3 gap-2">
               <button
-                onClick={() => setConfirmBlockReq(incoming)}
-                className="rounded-full bg-[#FF453A]/20 hover:bg-[#FF453A]/30 text-[#FF6961] py-2.5 text-xs font-semibold transition"
-              >
-                Engelle
-              </button>
-              <button
                 onClick={() => {
                   setPreChatLogs([]);
                   rejectIncoming();
@@ -2361,6 +2355,12 @@ export const WebViewerTab: React.FC<Props> = ({ initialTargetId = '', serverUrl 
                 className="rounded-full bg-white/10 hover:bg-white/15 py-2.5 text-xs font-medium transition"
               >
                 Reddet
+              </button>
+              <button
+                onClick={() => setConfirmBlockReq(incoming)}
+                className="rounded-full bg-[#FF453A]/20 hover:bg-[#FF453A]/30 text-[#FF6961] py-2.5 text-xs font-semibold transition"
+              >
+                Engelle
               </button>
               <button
                 onClick={() => {
