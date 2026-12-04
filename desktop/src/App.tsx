@@ -63,6 +63,7 @@ declare global {
       setViewerShortcutCapture: (enabled: boolean) => Promise<void>;
       onViewerShortcut: (cb: (name: 'alt-tab' | 'win' | 'win-d' | 'task-manager') => void) => () => void;
       captureNativeStream?: () => Promise<MediaStream>;
+      captureFrameBytes?: () => Promise<Uint8Array | null>;
       injectInput: (evt: RemoteControlEvent) => void;
     };
   }
@@ -221,6 +222,8 @@ export default function App() {
   const [sessionRole, setSessionRole] = useState<'host' | 'viewer' | null>(null);
   const [activePeerId, setActivePeerId] = useState('');
   const [remoteStream, setRemoteStream] = useState<MediaStream | null>(null);
+  const [remoteFrameUrl, setRemoteFrameUrl] = useState<string>('');
+  const [remoteFrameDims, setRemoteFrameDims] = useState<{ w: number; h: number }>({ w: 1920, h: 1080 });
 
   const [remoteScreens, setRemoteScreens] = useState<ScreenInfo[]>([]);
   const [activeScreenIdx, setActiveScreenIdx] = useState(0);
@@ -241,6 +244,8 @@ export default function App() {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
   const localStreamRef = useRef<MediaStream | null>(null);
+  const hostFrameLoopStopRef = useRef<(() => void) | null>(null);
+  const lastFrameObjUrlRef = useRef<string>('');
   const hostScreensRef = useRef<ScreenInfo[]>([]);
   const sessionIdRef = useRef('');
   const peerIdRef = useRef('');
@@ -461,6 +466,13 @@ export default function App() {
       pcRef.current.close();
       pcRef.current = null;
     }
+    hostFrameLoopStopRef.current?.();
+    hostFrameLoopStopRef.current = null;
+    if (lastFrameObjUrlRef.current) {
+      URL.revokeObjectURL(lastFrameObjUrlRef.current);
+      lastFrameObjUrlRef.current = '';
+    }
+    setRemoteFrameUrl('');
     localStreamRef.current?.getTracks().forEach((t) => t.stop());
     localStreamRef.current = null;
     if (videoRef.current) videoRef.current.srcObject = null;
@@ -560,7 +572,14 @@ export default function App() {
         const sender = pcRef.current.getSenders().find((s) => s.track?.kind === 'video');
         if (sender && newTrack) {
           await sender.replaceTrack(newTrack);
-          localStreamRef.current?.getTracks().forEach((t) => t.stop());
+          hostFrameLoopStopRef.current?.();
+    hostFrameLoopStopRef.current = null;
+    if (lastFrameObjUrlRef.current) {
+      URL.revokeObjectURL(lastFrameObjUrlRef.current);
+      lastFrameObjUrlRef.current = '';
+    }
+    setRemoteFrameUrl('');
+    localStreamRef.current?.getTracks().forEach((t) => t.stop());
           localStreamRef.current = newStream;
           setActiveScreenIdx(evt.index);
           window.aysDesktop?.setActiveScreen(evt.index);
@@ -716,12 +735,38 @@ export default function App() {
       });
       pc.ondatachannel = (ev) => {
         dcRef.current = ev.channel;
+        ev.channel.binaryType = 'arraybuffer';
         ev.channel.onopen = () => {
           if (screens.length > 0) {
             sendControl({ type: 'screens-list', screens, activeIndex: 0 });
           }
+          // Tauri v2: DataChannel üzerinden doğrudan binary JPEG kare akışı (0 siyah ekran garantisi)
+          if (window.aysDesktop?.captureFrameBytes) {
+            let active = true;
+            hostFrameLoopStopRef.current = () => {
+              active = false;
+            };
+            const pump = async () => {
+              while (active && ev.channel.readyState === 'open') {
+                if (ev.channel.bufferedAmount < 256 * 1024) {
+                  const frame = await window.aysDesktop?.captureFrameBytes?.();
+                  if (!active || ev.channel.readyState !== 'open') break;
+                  if (frame && frame.byteLength > 0 && frame.byteLength < 220 * 1024) {
+                    try {
+                      ev.channel.send(frame.slice().buffer);
+                    } catch {
+                      // ignore
+                    }
+                  }
+                }
+                await new Promise((r) => setTimeout(r, 40));
+              }
+            };
+            pump();
+          }
         };
         ev.channel.onmessage = (m) => {
+          if (typeof m.data !== 'string') return;
           try {
             handleIncomingDataEvent(JSON.parse(m.data) as RemoteControlEvent);
           } catch {
@@ -921,8 +966,18 @@ export default function App() {
           const pc = createPc(remoteId, msg.sessionId);
           pc.addTransceiver('video', { direction: 'recvonly' });
           const dc = pc.createDataChannel('aysdesk-control');
+          dc.binaryType = 'arraybuffer';
           dcRef.current = dc;
           dc.onmessage = (m) => {
+            if (m.data instanceof ArrayBuffer || m.data instanceof Blob) {
+              const blob = m.data instanceof Blob ? m.data : new Blob([m.data], { type: 'image/jpeg' });
+              const nextUrl = URL.createObjectURL(blob);
+              if (lastFrameObjUrlRef.current) URL.revokeObjectURL(lastFrameObjUrlRef.current);
+              lastFrameObjUrlRef.current = nextUrl;
+              setRemoteFrameUrl(nextUrl);
+              return;
+            }
+            if (typeof m.data !== 'string') return;
             try {
               handleIncomingDataEvent(JSON.parse(m.data) as RemoteControlEvent);
             } catch {
@@ -1280,67 +1335,137 @@ export default function App() {
           }}
           className="flex-1 flex items-center justify-center bg-black overflow-hidden relative"
         >
-          <video
-            ref={videoRef}
-            autoPlay
-            muted
-            playsInline
-            tabIndex={0}
-            onContextMenu={(e) => e.preventDefault()}
-            onMouseMove={(e) => {
-              const now = performance.now();
-              if (now - lastMouseMoveSentRef.current < 16) return;
-              lastMouseMoveSentRef.current = now;
-              const r = e.currentTarget.getBoundingClientRect();
-              const pt = normalizeVideoPointer(e.clientX, e.clientY, r, e.currentTarget.videoWidth, e.currentTarget.videoHeight);
-              sendControl({ type: 'mouse-move', x: pt.x, y: pt.y });
-            }}
-            onMouseDown={(e) => {
-              e.currentTarget.focus();
-              const r = e.currentTarget.getBoundingClientRect();
-              const pt = normalizeVideoPointer(e.clientX, e.clientY, r, e.currentTarget.videoWidth, e.currentTarget.videoHeight);
-              sendControl({
-                type: 'mouse-down',
-                button: e.button === 2 ? 'right' : e.button === 1 ? 'middle' : 'left',
-                x: pt.x,
-                y: pt.y,
-              });
-            }}
-            onMouseUp={(e) => {
-              const r = e.currentTarget.getBoundingClientRect();
-              const pt = normalizeVideoPointer(e.clientX, e.clientY, r, e.currentTarget.videoWidth, e.currentTarget.videoHeight);
-              sendControl({
-                type: 'mouse-up',
-                button: e.button === 2 ? 'right' : e.button === 1 ? 'middle' : 'left',
-                x: pt.x,
-                y: pt.y,
-              });
-            }}
-            onWheel={(e) => {
-              const r = e.currentTarget.getBoundingClientRect();
-              const pt = normalizeVideoPointer(e.clientX, e.clientY, r, e.currentTarget.videoWidth, e.currentTarget.videoHeight);
-              sendControl({ type: 'mouse-wheel', deltaX: e.deltaX, deltaY: e.deltaY, x: pt.x, y: pt.y });
-            }}
-            onKeyDown={(e) => {
-              if (e.key === 'Escape' && document.fullscreenElement) return;
-              e.preventDefault();
-              sendControl({
-                type: 'key-down',
-                key: e.key,
-                code: e.code,
-                ctrl: e.ctrlKey,
-                alt: e.altKey,
-                shift: e.shiftKey,
-                meta: e.metaKey,
-              });
-            }}
-            onKeyUp={(e) => {
-              if (e.key === 'Escape' && document.fullscreenElement) return;
-              e.preventDefault();
-              sendControl({ type: 'key-up', key: e.key, code: e.code });
-            }}
-            className="max-w-full max-h-full object-contain cursor-none focus:outline-none"
-          />
+          {remoteFrameUrl ? (
+            <img
+              src={remoteFrameUrl}
+              alt="Uzak Ekran"
+              draggable={false}
+              tabIndex={0}
+              onLoad={(e) => {
+                const iw = e.currentTarget.naturalWidth;
+                const ih = e.currentTarget.naturalHeight;
+                if (iw && ih && (iw !== remoteFrameDims.w || ih !== remoteFrameDims.h)) {
+                  setRemoteFrameDims({ w: iw, h: ih });
+                }
+              }}
+              onContextMenu={(e) => e.preventDefault()}
+              onMouseMove={(e) => {
+                const now = performance.now();
+                if (now - lastMouseMoveSentRef.current < 16) return;
+                lastMouseMoveSentRef.current = now;
+                const r = e.currentTarget.getBoundingClientRect();
+                const pt = normalizeVideoPointer(e.clientX, e.clientY, r, remoteFrameDims.w, remoteFrameDims.h);
+                sendControl({ type: 'mouse-move', x: pt.x, y: pt.y });
+              }}
+              onMouseDown={(e) => {
+                e.currentTarget.focus();
+                const r = e.currentTarget.getBoundingClientRect();
+                const pt = normalizeVideoPointer(e.clientX, e.clientY, r, remoteFrameDims.w, remoteFrameDims.h);
+                sendControl({
+                  type: 'mouse-down',
+                  button: e.button === 2 ? 'right' : e.button === 1 ? 'middle' : 'left',
+                  x: pt.x,
+                  y: pt.y,
+                });
+              }}
+              onMouseUp={(e) => {
+                const r = e.currentTarget.getBoundingClientRect();
+                const pt = normalizeVideoPointer(e.clientX, e.clientY, r, remoteFrameDims.w, remoteFrameDims.h);
+                sendControl({
+                  type: 'mouse-up',
+                  button: e.button === 2 ? 'right' : e.button === 1 ? 'middle' : 'left',
+                  x: pt.x,
+                  y: pt.y,
+                });
+              }}
+              onWheel={(e) => {
+                const r = e.currentTarget.getBoundingClientRect();
+                const pt = normalizeVideoPointer(e.clientX, e.clientY, r, remoteFrameDims.w, remoteFrameDims.h);
+                sendControl({ type: 'mouse-wheel', deltaX: e.deltaX, deltaY: e.deltaY, x: pt.x, y: pt.y });
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape' && document.fullscreenElement) return;
+                e.preventDefault();
+                sendControl({
+                  type: 'key-down',
+                  key: e.key,
+                  code: e.code,
+                  ctrl: e.ctrlKey,
+                  alt: e.altKey,
+                  shift: e.shiftKey,
+                  meta: e.metaKey,
+                });
+              }}
+              onKeyUp={(e) => {
+                if (e.key === 'Escape' && document.fullscreenElement) return;
+                e.preventDefault();
+                sendControl({ type: 'key-up', key: e.key, code: e.code });
+              }}
+              className="max-w-full max-h-full object-contain cursor-none select-none focus:outline-none"
+            />
+          ) : (
+            <video
+              ref={videoRef}
+              autoPlay
+              muted
+              playsInline
+              tabIndex={0}
+              onContextMenu={(e) => e.preventDefault()}
+              onMouseMove={(e) => {
+                const now = performance.now();
+                if (now - lastMouseMoveSentRef.current < 16) return;
+                lastMouseMoveSentRef.current = now;
+                const r = e.currentTarget.getBoundingClientRect();
+                const pt = normalizeVideoPointer(e.clientX, e.clientY, r, e.currentTarget.videoWidth, e.currentTarget.videoHeight);
+                sendControl({ type: 'mouse-move', x: pt.x, y: pt.y });
+              }}
+              onMouseDown={(e) => {
+                e.currentTarget.focus();
+                const r = e.currentTarget.getBoundingClientRect();
+                const pt = normalizeVideoPointer(e.clientX, e.clientY, r, e.currentTarget.videoWidth, e.currentTarget.videoHeight);
+                sendControl({
+                  type: 'mouse-down',
+                  button: e.button === 2 ? 'right' : e.button === 1 ? 'middle' : 'left',
+                  x: pt.x,
+                  y: pt.y,
+                });
+              }}
+              onMouseUp={(e) => {
+                const r = e.currentTarget.getBoundingClientRect();
+                const pt = normalizeVideoPointer(e.clientX, e.clientY, r, e.currentTarget.videoWidth, e.currentTarget.videoHeight);
+                sendControl({
+                  type: 'mouse-up',
+                  button: e.button === 2 ? 'right' : e.button === 1 ? 'middle' : 'left',
+                  x: pt.x,
+                  y: pt.y,
+                });
+              }}
+              onWheel={(e) => {
+                const r = e.currentTarget.getBoundingClientRect();
+                const pt = normalizeVideoPointer(e.clientX, e.clientY, r, e.currentTarget.videoWidth, e.currentTarget.videoHeight);
+                sendControl({ type: 'mouse-wheel', deltaX: e.deltaX, deltaY: e.deltaY, x: pt.x, y: pt.y });
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape' && document.fullscreenElement) return;
+                e.preventDefault();
+                sendControl({
+                  type: 'key-down',
+                  key: e.key,
+                  code: e.code,
+                  ctrl: e.ctrlKey,
+                  alt: e.altKey,
+                  shift: e.shiftKey,
+                  meta: e.metaKey,
+                });
+              }}
+              onKeyUp={(e) => {
+                if (e.key === 'Escape' && document.fullscreenElement) return;
+                e.preventDefault();
+                sendControl({ type: 'key-up', key: e.key, code: e.code });
+              }}
+              className="max-w-full max-h-full object-contain cursor-none focus:outline-none"
+            />
+          )}
 
           {toastText && (
             <div className="absolute bottom-5 left-1/2 -translate-x-1/2 rounded-full bg-white/95 text-[#1D1D1F] px-4 py-2 text-xs font-medium shadow-xl">

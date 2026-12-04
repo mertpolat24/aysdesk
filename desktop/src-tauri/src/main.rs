@@ -11,8 +11,8 @@ use std::fs;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::{
-    ipc::Response, AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, WebviewUrl,
-    WebviewWindowBuilder,
+    ipc::Response, AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, PhysicalSize,
+    WebviewUrl, WebviewWindowBuilder,
 };
 use updater::{UpdateCheckResult, UpdateInstallResult};
 use win_input::{DisplayBounds, RemoteControlEvent, ScreenInfo};
@@ -355,6 +355,9 @@ fn main() {
             let branding = load_effective_branding();
             if let Some(w) = app.get_webview_window("main") {
                 let _ = w.set_title(&format!("{} — {}", branding.app_name, branding.powered_by_text));
+                let _ = w.unmaximize();
+                let _ = w.set_size(LogicalSize::new(780.0, 520.0));
+                let _ = w.center();
             }
             Ok(())
         })

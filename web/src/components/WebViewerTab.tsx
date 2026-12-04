@@ -127,6 +127,8 @@ export const WebViewerTab: React.FC<Props> = ({ initialTargetId = '', serverUrl 
   const [sessionRole, setSessionRole] = useState<'viewer' | 'host' | null>(null);
   const [activePeerId, setActivePeerId] = useState('');
   const [remoteStream, setRemoteStream] = useState<MediaStream | null>(null);
+  const [remoteFrameUrl, setRemoteFrameUrl] = useState<string>('');
+  const lastFrameObjUrlRef = useRef<string>('');
   const [incoming, setIncoming] = useState<IncomingReq | null>(null);
   const [pendingOutgoing, setPendingOutgoing] = useState<PendingOutgoing | null>(null);
   const [modalPassword, setModalPassword] = useState('');
@@ -411,6 +413,11 @@ export const WebViewerTab: React.FC<Props> = ({ initialTargetId = '', serverUrl 
     }
     pendingIceRef.current = [];
     fileBuffersRef.current.clear();
+    if (lastFrameObjUrlRef.current) {
+      URL.revokeObjectURL(lastFrameObjUrlRef.current);
+      lastFrameObjUrlRef.current = '';
+    }
+    setRemoteFrameUrl('');
     setRemoteStream(null);
     setRemoteScreens([]);
     setActiveScreenIdx(0);
@@ -488,8 +495,18 @@ export const WebViewerTab: React.FC<Props> = ({ initialTargetId = '', serverUrl 
   };
 
   const wireDataChannel = (dc: RTCDataChannel) => {
+    dc.binaryType = 'arraybuffer';
     dcRef.current = dc;
     dc.onmessage = (ev) => {
+      if (ev.data instanceof ArrayBuffer || ev.data instanceof Blob) {
+        const blob = ev.data instanceof Blob ? ev.data : new Blob([ev.data], { type: 'image/jpeg' });
+        const nextUrl = URL.createObjectURL(blob);
+        if (lastFrameObjUrlRef.current) URL.revokeObjectURL(lastFrameObjUrlRef.current);
+        lastFrameObjUrlRef.current = nextUrl;
+        setRemoteFrameUrl(nextUrl);
+        return;
+      }
+      if (typeof ev.data !== 'string') return;
       try {
         const evt = JSON.parse(ev.data) as RemoteControlEvent;
         if (evt.type === 'chat') {
@@ -1563,7 +1580,19 @@ export const WebViewerTab: React.FC<Props> = ({ initialTargetId = '', serverUrl 
             }`}
           />
 
-          {!remoteStream && (
+          {remoteFrameUrl && (
+            <img
+              src={remoteFrameUrl}
+              alt="Uzak Ekran"
+              draggable={false}
+              style={{ transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})` }}
+              className={`absolute inset-0 m-auto w-full object-contain pointer-events-none select-none transition-transform duration-75 ${
+                isFullscreen ? 'h-full max-h-full' : 'max-h-[75vh]'
+              }`}
+            />
+          )}
+
+          {!remoteStream && !remoteFrameUrl && (
             <div className="absolute inset-0 flex flex-col items-center justify-center pointer-events-none text-white/70 gap-3">
               <div className="h-8 w-8 rounded-full border-2 border-white/20 border-t-[#0A84FF] animate-spin" />
               <span className="text-xs font-medium">{statusText}</span>

@@ -121,7 +121,18 @@ export class AysSignalingServer {
 
   private generateNineDigitId(preferred?: string): string {
     const clean = (preferred || '').replace(/\D/g, '');
-    if (clean.length === 9 && !this.peers.has(clean)) {
+    if (clean.length === 9) {
+      // Aynı makine kapatılıp hemen yeniden bağlandıysa eski asılı soketi temizle ve aynı ID'yi koru
+      const existing = this.peers.get(clean);
+      if (existing) {
+        this.socketToId.delete(existing.socket);
+        this.peers.delete(clean);
+        try {
+          existing.socket.terminate();
+        } catch {
+          // ignore
+        }
+      }
       return clean;
     }
     for (let i = 0; i < 50; i++) {

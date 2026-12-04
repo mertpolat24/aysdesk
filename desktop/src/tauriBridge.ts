@@ -25,13 +25,14 @@ async function createNativeCaptureStream(tauri: TauriGlobal): Promise<MediaStrea
   const canvas = document.createElement('canvas');
   canvas.width = 1920;
   canvas.height = 1080;
-  // WebView2/Chromium'da captureStream'in video frame üretebilmesi için canvas DOM'da görünür olmalıdır
+  // WebView2/Chromium'da captureStream'in video frame üretebilmesi için canvas viewport içinde olmalıdır
   canvas.style.position = 'fixed';
-  canvas.style.left = '-9999px';
-  canvas.style.top = '-9999px';
+  canvas.style.left = '0px';
+  canvas.style.top = '0px';
   canvas.style.width = '2px';
   canvas.style.height = '2px';
   canvas.style.opacity = '0.01';
+  canvas.style.zIndex = '-1';
   canvas.style.pointerEvents = 'none';
   document.body.appendChild(canvas);
 
@@ -58,7 +59,7 @@ async function createNativeCaptureStream(tauri: TauriGlobal): Promise<MediaStrea
               ? new Uint8Array(raw)
               : null;
       if (bytes && bytes.byteLength > 0) {
-        const blob = new Blob([bytes.buffer as ArrayBuffer], { type: 'image/jpeg' });
+        const blob = new Blob([bytes.slice().buffer], { type: 'image/jpeg' });
         const bmp = await createImageBitmap(blob);
         if (canvas.width !== bmp.width || canvas.height !== bmp.height) {
           canvas.width = bmp.width;
@@ -179,6 +180,17 @@ export function initTauriBridge(): void {
       };
     },
     captureNativeStream: () => createNativeCaptureStream(tauri),
+    captureFrameBytes: async (): Promise<Uint8Array | null> => {
+      try {
+        const raw = await tauri.core.invoke<ArrayBuffer | number[] | Uint8Array>('capture_frame');
+        if (raw instanceof Uint8Array) return raw.byteLength > 0 ? raw : null;
+        if (raw instanceof ArrayBuffer) return raw.byteLength > 0 ? new Uint8Array(raw) : null;
+        if (Array.isArray(raw)) return raw.length > 0 ? new Uint8Array(raw) : null;
+        return null;
+      } catch {
+        return null;
+      }
+    },
     injectInput: (evt: RemoteControlEvent) => {
       tauri.core.invoke('inject_input', { evt }).catch(() => {});
     },
