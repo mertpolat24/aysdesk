@@ -8,3 +8,5 @@ data/
 server/data/
 server/templates/*.exe
 desktop/dist-electron/
+desktop/src-tauri/target/
+desktop/src-tauri/gen/

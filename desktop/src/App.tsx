@@ -58,6 +58,7 @@ declare global {
       onUpdateProgress: (cb: (p: { percent: number; downloadedMB: number; totalMB: number }) => void) => () => void;
       setViewerShortcutCapture: (enabled: boolean) => Promise<void>;
       onViewerShortcut: (cb: (name: 'alt-tab' | 'win' | 'win-d' | 'task-manager') => void) => () => void;
+      captureNativeStream?: () => Promise<MediaStream>;
       injectInput: (evt: RemoteControlEvent) => void;
     };
   }
@@ -429,6 +430,10 @@ export default function App() {
   };
 
   const captureScreenStream = async (sourceId?: string): Promise<MediaStream> => {
+    // Tauri v2 (~5 MB native): Rust Win32 GDI yakalama -> Canvas.captureStream -> WebRTC (0 popup)
+    if (window.aysDesktop?.captureNativeStream) {
+      return window.aysDesktop.captureNativeStream();
+    }
     if (sourceId) {
       const stream = await navigator.mediaDevices.getUserMedia({
         audio: false,

@@ -1,6 +1,6 @@
 {
   "name": "@aysdesk/desktop",
-  "version": "1.0.8",
+  "version": "2.0.0",
   "private": true,
   "description": "AysDesk Remote Desktop Client by Alaca Yazilim",
   "author": "Alaca Yazilim",
@@ -10,6 +10,7 @@
     "build:electron": "esbuild electron/main.ts --bundle --platform=node --format=cjs --external:electron --external:koffi --outfile=dist-electron/main.cjs && esbuild electron/preload.ts --bundle --platform=node --format=cjs --external:electron --outfile=dist-electron/preload.cjs",
     "build": "vite build && npm run build:electron",
     "build:portable": "npm run build && electron-builder --win portable && node scripts/copy-template.mjs",
+    "build:tauri": "vite build && cargo build --release --manifest-path src-tauri/Cargo.toml && node scripts/copy-tauri-template.mjs",
     "start": "npm run build:electron && electron ."
   },
   "build": {

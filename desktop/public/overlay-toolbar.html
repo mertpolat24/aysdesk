@@ -1,0 +1,147 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8" />
+<style>
+  * { box-sizing: border-box; user-select: none; -webkit-user-select: none; font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", sans-serif; }
+  html, body { margin: 0; padding: 0; background: transparent; overflow: hidden; width: 100%; height: 100%; display: flex; align-items: center; justify-content: center; }
+  .pill {
+    display: flex; align-items: center; gap: 8px; height: 46px; padding: 0 10px 0 8px;
+    border-radius: 999px; background: rgba(24, 24, 28, 0.90); color: #F5F5F7;
+    border: 1px solid rgba(255, 255, 255, 0.16); box-shadow: 0 10px 28px rgba(0,0,0,0.42);
+    backdrop-filter: blur(22px); cursor: grab;
+  }
+  .pill:active { cursor: grabbing; }
+  .logo-btn {
+    width: 30px; height: 30px; border-radius: 999px; border: 1px solid rgba(255,255,255,0.16);
+    background: rgba(255,255,255,0.95); display: flex; align-items: center; justify-content: center;
+    padding: 4px; cursor: pointer; flex-shrink: 0;
+  }
+  .logo-btn img { width: 100%; height: 100%; object-fit: contain; pointer-events: none; }
+  .dot { width: 7px; height: 7px; border-radius: 50%; background: #30D158; flex-shrink: 0; box-shadow: 0 0 8px rgba(48,209,88,0.8); }
+  .info { display: flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 500; white-space: nowrap; max-width: 150px; overflow: hidden; text-overflow: ellipsis; }
+  .timer { font-variant-numeric: tabular-nums; font-size: 11px; color: #A1A1A6; background: rgba(255,255,255,0.08); padding: 2px 7px; border-radius: 999px; flex-shrink: 0; }
+  .btn {
+    border: 0; border-radius: 999px; height: 28px; padding: 0 10px; font-size: 11px; font-weight: 600;
+    cursor: pointer; display: inline-flex; align-items: center; gap: 4px; transition: opacity .15s, background .15s;
+    color: #F5F5F7; background: rgba(255,255,255,0.12); flex-shrink: 0;
+  }
+  .btn:hover { background: rgba(255,255,255,0.22); }
+  .btn-warn { background: rgba(255,159,10,0.26); color: #FFD60A; }
+  .btn-red { background: #FF453A; color: #fff; padding: 0 12px; }
+  .btn-red:hover { background: #FF3B30; }
+  .btn-icon { width: 28px; padding: 0; justify-content: center; }
+  .mini {
+    width: 46px; height: 46px; border-radius: 999px; background: rgba(24,24,28,0.92);
+    border: 1.5px solid rgba(255,255,255,0.22); box-shadow: 0 8px 24px rgba(0,0,0,0.45);
+    display: none; align-items: center; justify-content: center; cursor: grab; position: relative;
+  }
+  .mini:active { cursor: grabbing; }
+  .mini-inner { width: 32px; height: 32px; border-radius: 999px; background: #fff; padding: 5px; display: flex; align-items: center; justify-content: center; }
+  .mini-inner img { width: 100%; height: 100%; object-fit: contain; pointer-events: none; }
+  .mini-dot { position: absolute; right: 2px; bottom: 2px; width: 10px; height: 10px; border-radius: 50%; background: #30D158; border: 2px solid #18181C; }
+</style>
+</head>
+<body>
+  <div id="pill" class="pill">
+    <div id="logoCollapse" class="logo-btn" title="İkona küçült">
+      <img id="logoImg1" src="./alaca-logo.svg" alt="logo" />
+    </div>
+    <span class="dot"></span>
+    <span id="peerName" class="info">Uzak Kullanıcı</span>
+    <span id="timer" class="timer">00:00</span>
+    <button id="btnChat" class="btn" title="Sohbet & Dosya">Sohbet</button>
+    <button id="btnCtrl" class="btn" title="Uzaktan kontrol iznini aç/kapat">Kontrol</button>
+    <button id="btnMin" class="btn btn-icon" title="Küçült">—</button>
+    <button id="btnEnd" class="btn btn-red" title="Bağlantıyı kes">Kes</button>
+  </div>
+
+  <div id="mini" class="mini" title="Toolbar'ı genişlet (sürükleyerek taşıyabilirsin)">
+    <div class="mini-inner">
+      <img id="logoImg2" src="./alaca-logo.svg" alt="logo" />
+    </div>
+    <span class="mini-dot"></span>
+  </div>
+
+  <script>
+    const invoke = (cmd, args) => window.__TAURI__?.core?.invoke(cmd, args);
+    const params = new URLSearchParams(location.search);
+    const peer = params.get('peer') || 'Uzak Kullanıcı';
+    const ctrlInit = params.get('ctrl') !== '0';
+    document.getElementById('peerName').textContent = peer;
+
+    const pill = document.getElementById('pill');
+    const mini = document.getElementById('mini');
+    const timerEl = document.getElementById('timer');
+    const btnCtrl = document.getElementById('btnCtrl');
+    let collapsed = false;
+    const startedAt = Date.now();
+
+    function applyCtrl(enabled) {
+      btnCtrl.textContent = enabled ? 'Kontrol' : 'Duraklat';
+      btnCtrl.classList.toggle('btn-warn', !enabled);
+    }
+    applyCtrl(ctrlInit);
+    window.__setControlEnabled = applyCtrl;
+    window.__setLogo = (url) => {
+      if (!url) return;
+      document.getElementById('logoImg1').src = url;
+      document.getElementById('logoImg2').src = url;
+    };
+
+    setInterval(() => {
+      const s = Math.floor((Date.now() - startedAt) / 1000);
+      const mm = String(Math.floor(s / 60)).padStart(2, '0');
+      const ss = String(s % 60).padStart(2, '0');
+      timerEl.textContent = mm + ':' + ss;
+    }, 1000);
+
+    function setCollapsed(next) {
+      collapsed = next;
+      pill.style.display = collapsed ? 'none' : 'flex';
+      mini.style.display = collapsed ? 'flex' : 'none';
+      invoke('toolbar_resize', { collapsed });
+    }
+
+    document.getElementById('btnChat').addEventListener('click', (e) => { e.stopPropagation(); invoke('toolbar_action', { action: 'toggle-chat' }); });
+    btnCtrl.addEventListener('click', (e) => { e.stopPropagation(); invoke('toolbar_action', { action: 'toggle-control' }); });
+    document.getElementById('btnMin').addEventListener('click', (e) => { e.stopPropagation(); setCollapsed(true); });
+    document.getElementById('logoCollapse').addEventListener('click', (e) => { e.stopPropagation(); setCollapsed(true); });
+    document.getElementById('btnEnd').addEventListener('click', (e) => { e.stopPropagation(); invoke('toolbar_action', { action: 'disconnect' }); });
+
+    let dragging = false;
+    let moved = false;
+    let lastX = 0, lastY = 0;
+
+    function onDown(e) {
+      if (e.target.closest('button')) return;
+      dragging = true;
+      moved = false;
+      lastX = e.screenX;
+      lastY = e.screenY;
+    }
+    function onMove(e) {
+      if (!dragging) return;
+      const dx = e.screenX - lastX;
+      const dy = e.screenY - lastY;
+      if (Math.abs(dx) > 2 || Math.abs(dy) > 2) moved = true;
+      if (dx !== 0 || dy !== 0) {
+        lastX = e.screenX;
+        lastY = e.screenY;
+        invoke('toolbar_move', { dx, dy });
+      }
+    }
+    function onUp() {
+      if (dragging && collapsed && !moved) {
+        setCollapsed(false);
+      }
+      dragging = false;
+    }
+
+    pill.addEventListener('mousedown', onDown);
+    mini.addEventListener('mousedown', onDown);
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  </script>
+</body>
+</html>

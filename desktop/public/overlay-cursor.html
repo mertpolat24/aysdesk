@@ -1,0 +1,53 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <style>
+    html, body { margin: 0; padding: 0; overflow: hidden; background: transparent; pointer-events: none; user-select: none; }
+    #cur {
+      position: fixed; left: 0; top: 0;
+      transform: translate3d(-200px, -200px, 0);
+      display: flex; align-items: flex-start; gap: 4px;
+      will-change: transform;
+    }
+    #lbl {
+      margin-top: 14px; margin-left: -4px;
+      background: rgba(10,132,255,0.92); color: #fff;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      font-size: 10.5px; font-weight: 500; letter-spacing: .01em;
+      padding: 2px 8px; border-radius: 999px; white-space: nowrap;
+      box-shadow: 0 2px 8px rgba(0,0,0,.3); border: 1px solid rgba(255,255,255,.35);
+    }
+  </style>
+</head>
+<body>
+  <div id="cur">
+    <svg width="24" height="24" viewBox="0 0 24 24" fill="none" style="filter:drop-shadow(0 2px 5px rgba(0,0,0,.45))">
+      <path d="M4 2.5L20.5 11.5L13 13.8L9.8 21L4 2.5Z" fill="#0A84FF" stroke="#FFFFFF" stroke-width="1.8" stroke-linejoin="round"/>
+    </svg>
+    <div id="lbl">Uzak Kullanıcı</div>
+  </div>
+  <script>
+    const params = new URLSearchParams(location.search);
+    const label = params.get('label');
+    if (label) document.getElementById('lbl').textContent = label;
+    const el = document.getElementById('cur');
+    let pending = null;
+    let raf = false;
+    function flush() {
+      raf = false;
+      if (!pending) return;
+      const [x, y, clicking] = pending;
+      pending = null;
+      el.style.transform = 'translate3d(' + x + 'px,' + y + 'px,0) scale(' + (clicking ? 0.88 : 1) + ')';
+    }
+    window.__moveCursor = (x, y, clicking) => {
+      pending = [x, y, clicking];
+      if (!raf) {
+        raf = true;
+        requestAnimationFrame(flush);
+      }
+    };
+  </script>
+</body>
+</html>

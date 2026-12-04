@@ -1,0 +1,377 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod capture;
+mod config;
+mod updater;
+mod win_input;
+
+use base64::Engine;
+use config::{load_effective_branding, save_user_server_settings, BrandingConfig};
+use std::fs;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
+use tauri::{
+    ipc::Response, AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, WebviewUrl,
+    WebviewWindowBuilder,
+};
+use updater::{UpdateCheckResult, UpdateInstallResult};
+use win_input::{DisplayBounds, RemoteControlEvent, ScreenInfo};
+
+static ACTIVE_SCREEN: AtomicUsize = AtomicUsize::new(0);
+
+fn get_active_bounds() -> DisplayBounds {
+    let screens = win_input::enumerate_screens();
+    let idx = ACTIVE_SCREEN.load(Ordering::Relaxed);
+    screens
+        .get(idx)
+        .or_else(|| screens.first())
+        .map(|s| s.bounds.clone())
+        .unwrap_or(DisplayBounds { x: 0, y: 0, width: 1920, height: 1080 })
+}
+
+#[tauri::command]
+fn get_branding() -> BrandingConfig {
+    load_effective_branding()
+}
+
+#[tauri::command]
+fn get_hostname() -> String {
+    hostname::get()
+        .ok()
+        .and_then(|s| s.into_string().ok())
+        .unwrap_or_else(|| "AysDesk PC".into())
+}
+
+#[tauri::command]
+fn save_server_settings(server_url: String, server_public_key: String) -> BrandingConfig {
+    save_user_server_settings(&server_url, &server_public_key)
+}
+
+#[tauri::command]
+fn get_screens() -> Vec<ScreenInfo> {
+    win_input::enumerate_screens()
+}
+
+#[tauri::command]
+fn set_active_screen(index: usize) {
+    ACTIVE_SCREEN.store(index, Ordering::Relaxed);
+}
+
+#[tauri::command]
+fn focus_window(app: AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.unminimize();
+        let _ = w.show();
+        let _ = w.set_always_on_top(true);
+        let _ = w.set_focus();
+        let app_clone = app.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(1200));
+            if let Some(mw) = app_clone.get_webview_window("main") {
+                let _ = mw.set_always_on_top(false);
+            }
+        });
+    }
+}
+
+#[tauri::command]
+fn wake_display() {
+    win_input::wake_display();
+}
+
+#[tauri::command]
+fn set_privacy_screen(app: AppHandle, enabled: bool) -> bool {
+    // Mevcut gizlilik pencerelerini kapat
+    for (label, win) in app.webview_windows() {
+        if label.starts_with("privacy-") {
+            let _ = win.destroy();
+        }
+    }
+    if !enabled {
+        return false;
+    }
+
+    let screens = win_input::enumerate_screens();
+    for s in screens {
+        let label = format!("privacy-{}", s.index);
+        if let Ok(win) = WebviewWindowBuilder::new(
+            &app,
+            &label,
+            WebviewUrl::App("overlay-privacy.html".into()),
+        )
+        .decorations(false)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .resizable(false)
+        .focused(false)
+        .build()
+        {
+            let _ = win.set_position(PhysicalPosition::new(s.bounds.x, s.bounds.y));
+            let _ = win.set_size(PhysicalSize::new(s.bounds.width as u32, s.bounds.height as u32));
+            let _ = win.set_ignore_cursor_events(true);
+            #[cfg(windows)]
+            if let Ok(hwnd) = win.hwnd() {
+                win_input::exclude_hwnd_from_capture(hwnd.0 as isize);
+            }
+        }
+    }
+    true
+}
+
+#[tauri::command]
+fn start_remote_cursor(app: AppHandle, label: String) {
+    if let Some(old) = app.get_webview_window("remote-cursor") {
+        let _ = old.destroy();
+    }
+    let bounds = get_active_bounds();
+    let safe_label = label
+        .chars()
+        .filter(|c| !matches!(c, '<' | '>' | '&' | '"' | '\'' | '?' | '#'))
+        .take(32)
+        .collect::<String>();
+    let url = format!("overlay-cursor.html?label={}", safe_label);
+
+    if let Ok(win) = WebviewWindowBuilder::new(&app, "remote-cursor", WebviewUrl::App(url.into()))
+        .decorations(false)
+        .transparent(true)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .resizable(false)
+        .focused(false)
+        .shadow(false)
+        .build()
+    {
+        let _ = win.set_position(PhysicalPosition::new(bounds.x, bounds.y));
+        let _ = win.set_size(PhysicalSize::new(bounds.width as u32, bounds.height as u32));
+        let _ = win.set_ignore_cursor_events(true);
+    }
+}
+
+#[tauri::command]
+fn stop_remote_cursor(app: AppHandle) {
+    win_input::reset_input_state();
+    if let Some(old) = app.get_webview_window("remote-cursor") {
+        let _ = old.destroy();
+    }
+}
+
+#[tauri::command]
+fn open_host_toolbar(app: AppHandle, peer_label: String, control_enabled: bool) {
+    if let Some(old) = app.get_webview_window("host-toolbar") {
+        let _ = old.destroy();
+    }
+    let safe_peer = peer_label
+        .chars()
+        .filter(|c| !matches!(c, '<' | '>' | '&' | '"' | '\'' | '?' | '#'))
+        .take(26)
+        .collect::<String>();
+    let url = format!(
+        "overlay-toolbar.html?peer={}&ctrl={}",
+        safe_peer,
+        if control_enabled { "1" } else { "0" }
+    );
+
+    if let Ok(win) = WebviewWindowBuilder::new(&app, "host-toolbar", WebviewUrl::App(url.into()))
+        .inner_size(448.0, 54.0)
+        .decorations(false)
+        .transparent(true)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .resizable(false)
+        .shadow(false)
+        .build()
+    {
+        if let Ok(Some(mon)) = win.primary_monitor() {
+            let sf = mon.scale_factor();
+            let mon_w = mon.size().width as f64 / sf;
+            let x = ((mon_w - 448.0) / 2.0).max(12.0) * sf;
+            let y = 12.0 * sf;
+            let _ = win.set_position(PhysicalPosition::new(x.round() as i32, y.round() as i32));
+        }
+        #[cfg(windows)]
+        if let Ok(hwnd) = win.hwnd() {
+            win_input::exclude_hwnd_from_capture(hwnd.0 as isize);
+        }
+        let branding = load_effective_branding();
+        if let Some(logo) = branding.logo_data_url {
+            let escaped = serde_json::to_string(&logo).unwrap_or_else(|_| "\"\"".into());
+            let _ = win.eval(&format!("window.__setLogo && window.__setLogo({});", escaped));
+        }
+    }
+}
+
+#[tauri::command]
+fn update_host_toolbar(app: AppHandle, control_enabled: bool) {
+    if let Some(win) = app.get_webview_window("host-toolbar") {
+        let _ = win.eval(&format!(
+            "window.__setControlEnabled && window.__setControlEnabled({});",
+            if control_enabled { "true" } else { "false" }
+        ));
+    }
+}
+
+#[tauri::command]
+fn close_host_toolbar(app: AppHandle) {
+    if let Some(old) = app.get_webview_window("host-toolbar") {
+        let _ = old.destroy();
+    }
+}
+
+#[tauri::command]
+fn toolbar_move(app: AppHandle, dx: i32, dy: i32) {
+    if let Some(win) = app.get_webview_window("host-toolbar") {
+        if let Ok(pos) = win.outer_position() {
+            let _ = win.set_position(PhysicalPosition::new(pos.x + dx, pos.y + dy));
+        }
+    }
+}
+
+#[tauri::command]
+fn toolbar_resize(app: AppHandle, collapsed: bool) {
+    if let Some(win) = app.get_webview_window("host-toolbar") {
+        let sf = win.scale_factor().unwrap_or(1.0);
+        let next_w = ((if collapsed { 54.0 } else { 448.0 }) * sf).round() as u32;
+        let next_h = (54.0 * sf).round() as u32;
+        if let (Ok(pos), Ok(size)) = (win.outer_position(), win.outer_size()) {
+            let next_x = pos.x + ((size.width as i32 - next_w as i32) / 2);
+            let _ = win.set_position(PhysicalPosition::new(next_x, pos.y));
+        }
+        let _ = win.set_size(PhysicalSize::new(next_w, next_h));
+    }
+}
+
+#[tauri::command]
+fn toolbar_action(app: AppHandle, action: String) {
+    if action == "toggle-chat" {
+        focus_window(app.clone());
+    }
+    let _ = app.emit("ays:host-toolbar-action", action);
+}
+
+#[tauri::command]
+fn save_received_file(file_name: String, data_base64: String) -> Result<String, String> {
+    let safe_name: String = std::path::Path::new(&file_name)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("dosya.bin")
+        .chars()
+        .map(|c| match c {
+            '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' => '_',
+            _ => c,
+        })
+        .collect();
+    let dir = dirs::download_dir()
+        .unwrap_or_else(std::env::temp_dir)
+        .join("AysDesk");
+    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let ts = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let target = dir.join(format!("{}-{}", ts, safe_name));
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(data_base64)
+        .map_err(|e| e.to_string())?;
+    fs::write(&target, bytes).map_err(|e| e.to_string())?;
+    Ok(target.to_string_lossy().to_string())
+}
+
+#[tauri::command]
+async fn check_update(app: AppHandle) -> UpdateCheckResult {
+    let current = app.package_info().version.to_string();
+    updater::check_update(&current).await
+}
+
+#[tauri::command]
+async fn install_update(app: AppHandle, download_url: String) -> UpdateInstallResult {
+    updater::install_update(&app, &download_url).await
+}
+
+#[tauri::command]
+fn capture_frame() -> Response {
+    let bounds = get_active_bounds();
+    match capture::capture_monitor_jpeg(&bounds, 65) {
+        Some(jpeg) => Response::new(jpeg),
+        None => Response::new(Vec::new()),
+    }
+}
+
+#[tauri::command]
+fn inject_input(app: AppHandle, evt: RemoteControlEvent) {
+    let bounds = get_active_bounds();
+
+    if let Some(cur) = app.get_webview_window("remote-cursor") {
+        let sf = cur.scale_factor().unwrap_or(1.0);
+        let logical_w = (bounds.width as f64 / sf).max(1.0);
+        let logical_h = (bounds.height as f64 / sf).max(1.0);
+        match &evt {
+            RemoteControlEvent::MouseMove { x, y } => {
+                let px = (x.clamp(0.0, 1.0) * (logical_w - 1.0)).round() as i32 - 4;
+                let py = (y.clamp(0.0, 1.0) * (logical_h - 1.0)).round() as i32 - 2;
+                let _ = cur.eval(&format!("window.__moveCursor&&window.__moveCursor({},{},false)", px, py));
+            }
+            RemoteControlEvent::MouseDown { x, y, .. } => {
+                let px = (x.clamp(0.0, 1.0) * (logical_w - 1.0)).round() as i32 - 4;
+                let py = (y.clamp(0.0, 1.0) * (logical_h - 1.0)).round() as i32 - 2;
+                let _ = cur.eval(&format!("window.__moveCursor&&window.__moveCursor({},{},true)", px, py));
+            }
+            RemoteControlEvent::MouseUp { x, y, .. } => {
+                let px = (x.clamp(0.0, 1.0) * (logical_w - 1.0)).round() as i32 - 4;
+                let py = (y.clamp(0.0, 1.0) * (logical_h - 1.0)).round() as i32 - 2;
+                let _ = cur.eval(&format!("window.__moveCursor&&window.__moveCursor({},{},false)", px, py));
+            }
+            _ => {}
+        }
+    }
+
+    win_input::inject(&evt, &bounds);
+}
+
+fn main() {
+    tauri::Builder::default()
+        .setup(|app| {
+            let branding = load_effective_branding();
+            if let Some(w) = app.get_webview_window("main") {
+                let _ = w.set_title(&format!("{} — {}", branding.app_name, branding.powered_by_text));
+            }
+            Ok(())
+        })
+        .on_window_event(|win, event| {
+            if win.label() == "main" {
+                if let tauri::WindowEvent::CloseRequested { .. } = event {
+                    win_input::reset_input_state();
+                    let app = win.app_handle();
+                    for (label, w) in app.webview_windows() {
+                        if label != "main" {
+                            let _ = w.destroy();
+                        }
+                    }
+                }
+            }
+        })
+        .invoke_handler(tauri::generate_handler![
+            get_branding,
+            get_hostname,
+            save_server_settings,
+            get_screens,
+            set_active_screen,
+            focus_window,
+            wake_display,
+            set_privacy_screen,
+            start_remote_cursor,
+            stop_remote_cursor,
+            open_host_toolbar,
+            update_host_toolbar,
+            close_host_toolbar,
+            toolbar_move,
+            toolbar_resize,
+            toolbar_action,
+            save_received_file,
+            check_update,
+            install_update,
+            capture_frame,
+            inject_input,
+        ])
+        .run(tauri::generate_context!())
+        .expect("AysDesk başlatılamadı");
+}

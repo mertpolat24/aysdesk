@@ -16,9 +16,10 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+      - uses: dtolnay/rust-toolchain@stable
       - run: npm install
       - run: npm run build:all
-      - run: npm run build:template-exe
+      - run: npm run build:template-tauri
       - name: Authenticode Sign (when SIGN_PFX_BASE64 secret is configured)
         shell: pwsh
         env:

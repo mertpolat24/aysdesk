@@ -18,6 +18,7 @@
     "build:desktop": "npm --workspace=desktop run build",
     "build:all": "npm run build:server && npm run build:web && npm run build:desktop",
     "build:template-exe": "npm --workspace=desktop run build:portable",
+    "build:template-tauri": "npm --workspace=desktop run build:tauri",
     "test": "tsx --test tests/aysdesk.test.ts",
     "start": "npm --workspace=server run start"
   }
