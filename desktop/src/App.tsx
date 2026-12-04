@@ -575,29 +575,24 @@ export default function App() {
       const targetScreen = hostScreensRef.current[evt.index];
       if (!targetScreen || !pcRef.current) return;
       try {
-        const newStream = await captureScreenStream(targetScreen.id);
-        const newTrack = newStream.getVideoTracks()[0];
-        const sender = pcRef.current.getSenders().find((s) => s.track?.kind === 'video');
-        if (sender && newTrack) {
-          await sender.replaceTrack(newTrack);
-          hostFrameLoopStopRef.current?.();
-    hostFrameLoopStopRef.current = null;
-    frameAssemblerRef.current.reset();
-    if (lastFrameObjUrlRef.current) {
-      URL.revokeObjectURL(lastFrameObjUrlRef.current);
-      lastFrameObjUrlRef.current = '';
-    }
-    setRemoteFrameUrl('');
-    localStreamRef.current?.getTracks().forEach((t) => t.stop());
-          localStreamRef.current = newStream;
-          setActiveScreenIdx(evt.index);
-          window.aysDesktop?.setActiveScreen(evt.index);
-          sendControl({
-            type: 'screens-list',
-            screens: hostScreensRef.current,
-            activeIndex: evt.index,
-          });
+        await window.aysDesktop?.setActiveScreen(evt.index);
+        setActiveScreenIdx(evt.index);
+        // Tauri native DataChannel JPEG akışı zaten ACTIVE_SCREEN üzerinden anında yeni monitöre geçer
+        if (!window.aysDesktop?.captureFrameBytes) {
+          const newStream = await captureScreenStream(targetScreen.id);
+          const newTrack = newStream.getVideoTracks()[0];
+          const sender = pcRef.current.getSenders().find((s) => s.track?.kind === 'video');
+          if (sender && newTrack) {
+            await sender.replaceTrack(newTrack);
+            localStreamRef.current?.getTracks().forEach((t) => t.stop());
+            localStreamRef.current = newStream;
+          }
         }
+        sendControl({
+          type: 'screens-list',
+          screens: hostScreensRef.current,
+          activeIndex: evt.index,
+        });
       } catch {
         // ignore
       }
@@ -1424,7 +1419,7 @@ export default function App() {
                 e.preventDefault();
                 sendControl({ type: 'key-up', key: e.key, code: e.code });
               }}
-              className="max-w-full max-h-full object-contain cursor-none select-none focus:outline-none"
+              className="w-full h-full object-contain cursor-none select-none focus:outline-none"
             />
           ) : (
             <video
@@ -1486,7 +1481,7 @@ export default function App() {
                 e.preventDefault();
                 sendControl({ type: 'key-up', key: e.key, code: e.code });
               }}
-              className="max-w-full max-h-full object-contain cursor-none focus:outline-none"
+              className="w-full h-full object-contain cursor-none focus:outline-none"
             />
           )}
 

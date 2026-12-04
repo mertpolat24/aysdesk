@@ -73,8 +73,13 @@ fn get_screens() -> Vec<ScreenInfo> {
 }
 
 #[tauri::command]
-fn set_active_screen(index: usize) {
+fn set_active_screen(app: AppHandle, index: usize) {
     ACTIVE_SCREEN.store(index, Ordering::Relaxed);
+    let bounds = get_active_bounds();
+    if let Some(win) = app.get_webview_window("remote-cursor") {
+        let _ = win.set_position(PhysicalPosition::new(bounds.x, bounds.y));
+        let _ = win.set_size(PhysicalSize::new(bounds.width as u32, bounds.height as u32));
+    }
 }
 
 #[tauri::command]
