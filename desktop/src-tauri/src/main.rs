@@ -22,6 +22,19 @@ use win_input::{ClipboardPollResult, DisplayBounds, RemoteControlEvent, ScreenIn
 
 static ACTIVE_SCREEN: AtomicUsize = AtomicUsize::new(0);
 static QUITTING: AtomicBool = AtomicBool::new(false);
+static SINGLE_INSTANCE_HANDLE: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+
+pub fn release_single_instance() {
+    #[cfg(windows)]
+    {
+        let h = SINGLE_INSTANCE_HANDLE.swap(0, Ordering::SeqCst);
+        if h != 0 {
+            unsafe {
+                windows_sys::Win32::Foundation::CloseHandle(h as *mut _);
+            }
+        }
+    }
+}
 
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -563,8 +576,7 @@ fn ensure_single_instance() -> bool {
             CloseHandle(h);
             return false;
         }
-        // Handle bilinçli olarak açık bırakılır; süreç kapandığında Windows otomatik serbest bırakır
-        let _ = h;
+        SINGLE_INSTANCE_HANDLE.store(h as isize, Ordering::SeqCst);
     }
     true
 }
@@ -668,6 +680,7 @@ fn main() {
             let _ = tray_builder.build(app)?;
             #[cfg(windows)]
             start_show_window_listener(app.handle().clone());
+            updater::cleanup_old_update_binary();
             Ok(())
         })
         .on_window_event(|win, event| {

@@ -33,6 +33,33 @@ pub struct UpdateProgressPayload {
     pub total_mb: f64,
 }
 
+pub fn cleanup_old_update_binary() {
+    std::thread::spawn(|| {
+        let Ok(current) = std::env::current_exe() else {
+            return;
+        };
+        let Some(fname) = current.file_name().and_then(|s| s.to_str()) else {
+            return;
+        };
+        let mut old_exe = current.clone();
+        old_exe.set_file_name(format!("{}.old", fname));
+        let mut new_exe = current.clone();
+        new_exe.set_file_name(format!("{}.new", fname));
+        for _ in 0..10 {
+            if !old_exe.exists() && !new_exe.exists() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(400));
+            if old_exe.exists() {
+                let _ = fs::remove_file(&old_exe);
+            }
+            if new_exe.exists() {
+                let _ = fs::remove_file(&new_exe);
+            }
+        }
+    });
+}
+
 pub async fn check_update(current_version: &str) -> UpdateCheckResult {
     let client = match reqwest::Client::builder().user_agent("AysDesk-Updater").build() {
         Ok(c) => c,
@@ -263,76 +290,49 @@ pub async fn install_update(app: &AppHandle, download_url: &str, silent_backgrou
         }
     }
 
-    // Penceresiz VBS güncelleyici (UTF-16 LE BOM -> sıfır konsol, Türkçe yol destekli)
-    let escape_vbs = |s: &str| s.replace('"', "\"\"");
-    let target_str = target_exe.to_string_lossy().to_string();
-    let new_str = new_exe.to_string_lossy().to_string();
-    let relaunch_arg = if silent_background { " --background" } else { "" };
-    let vbs = format!(
-        concat!(
-            "Option Explicit\r\n",
-            "Dim fso, shell, targetExe, newExe, i, replaced\r\n",
-            "Set fso = CreateObject(\"Scripting.FileSystemObject\")\r\n",
-            "Set shell = CreateObject(\"WScript.Shell\")\r\n",
-            "targetExe = \"{}\"\r\n",
-            "newExe = \"{}\"\r\n",
-            "replaced = False\r\n",
-            "For i = 1 To 30\r\n",
-            "  WScript.Sleep 300\r\n",
-            "  On Error Resume Next\r\n",
-            "  Err.Clear\r\n",
-            "  If fso.FileExists(targetExe) Then fso.DeleteFile targetExe, True\r\n",
-            "  If Err.Number = 0 Then\r\n",
-            "    fso.MoveFile newExe, targetExe\r\n",
-            "    If Err.Number = 0 Then\r\n",
-            "      replaced = True\r\n",
-            "      Exit For\r\n",
-            "    End If\r\n",
-            "  End If\r\n",
-            "  On Error GoTo 0\r\n",
-            "Next\r\n",
-            "On Error Resume Next\r\n",
-            "If replaced Then\r\n",
-            "  shell.Run \"\"\"\" & targetExe & \"\"\"\" & \"{}\", 1, False\r\n",
-            "ElseIf fso.FileExists(targetExe) Then\r\n",
-            "  If fso.FileExists(newExe) Then fso.DeleteFile newExe, True\r\n",
-            "  shell.Run \"\"\"\" & targetExe & \"\"\"\" & \"{}\", 1, False\r\n",
-            "End If\r\n",
-            "fso.DeleteFile WScript.ScriptFullName, True\r\n"
-        ),
-        escape_vbs(&target_str),
-        escape_vbs(&new_str),
-        relaunch_arg,
-        relaunch_arg
-    );
+    // Saf native Windows güncelleme (sıfır .vbs / wscript / cmd / PowerShell):
+    // Çalışan .exe'nin adı .old yapılır, yeni dosya doğrudan yerine taşınır ve başlatılır.
+    let fname = target_exe
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("AysDesk.exe");
+    let mut old_exe = target_exe.clone();
+    old_exe.set_file_name(format!("{}.old", fname));
 
-    let vbs_path = std::env::temp_dir().join(format!(
-        "aysdesk-update-{}.vbs",
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_millis())
-            .unwrap_or(0)
-    ));
-    let mut utf16_bytes = Vec::with_capacity(2 + vbs.len() * 2);
-    utf16_bytes.extend_from_slice(&[0xff, 0xfe]);
-    for u in vbs.encode_utf16() {
-        utf16_bytes.extend_from_slice(&u.to_le_bytes());
+    if old_exe.exists() {
+        let _ = fs::remove_file(&old_exe);
     }
-    if let Err(e) = fs::write(&vbs_path, utf16_bytes) {
+
+    if let Err(e) = fs::rename(&target_exe, &old_exe) {
+        let _ = fs::remove_file(&new_exe);
         return UpdateInstallResult {
             ok: false,
-            reason: Some(format!("Güncelleme betiği oluşturulamadı: {}", e)),
+            reason: Some(format!("Mevcut uygulama yeniden adlandırılamadı: {}", e)),
         };
     }
 
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x08000000;
-        let _ = Command::new("wscript.exe")
-            .args(["//B", "//Nologo", &vbs_path.to_string_lossy()])
-            .creation_flags(CREATE_NO_WINDOW)
-            .spawn();
+    if let Err(e) = fs::rename(&new_exe, &target_exe) {
+        // Atomic rollback: eski dosyayı geri yerine al
+        let _ = fs::rename(&old_exe, &target_exe);
+        let _ = fs::remove_file(&new_exe);
+        return UpdateInstallResult {
+            ok: false,
+            reason: Some(format!("Yeni sürüm yerleştirilemedi: {}", e)),
+        };
+    }
+
+    // Tek-örnek kilidini serbest bırak ki yeni başlayan süreç anında devralsın
+    crate::release_single_instance();
+
+    let mut cmd = Command::new(&target_exe);
+    if silent_background {
+        cmd.arg("--background");
+    }
+    if let Err(e) = cmd.spawn() {
+        return UpdateInstallResult {
+            ok: false,
+            reason: Some(format!("Güncellenen uygulama başlatılamadı: {}", e)),
+        };
     }
 
     app.exit(0);

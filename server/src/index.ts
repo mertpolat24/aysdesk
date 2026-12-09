@@ -106,6 +106,19 @@ function startMainSignalingAndPortal(cfg: ServerRuntimeConfig) {
   });
 
   app.get('/api/download/standard', (req, res) => {
+    // Standart AysDesk.exe: Authenticode dijital imzasını bozmamak için şablon binary'yi yamasız doğrudan sun
+    const templatePath = getMasterTemplateExePath();
+    if (fs.existsSync(templatePath)) {
+      const stat = fs.statSync(templatePath);
+      res.setHeader('Content-Type', 'application/octet-stream');
+      res.setHeader('Content-Length', String(stat.size));
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Content-Disposition', 'attachment; filename="AysDesk.exe"');
+      res.setHeader('Cache-Control', 'no-cache');
+      fs.createReadStream(templatePath).pipe(res);
+      return;
+    }
+
     const host = (req.headers['x-forwarded-host'] as string | undefined) || req.headers.host || `localhost:${cfg.port}`;
     const isHttps = req.protocol === 'https' || req.headers['x-forwarded-proto'] === 'https';
     const wsProto = isHttps ? 'wss' : 'ws';
@@ -121,15 +134,6 @@ function startMainSignalingAndPortal(cfg: ServerRuntimeConfig) {
       },
       identity.publicKey,
     );
-
-    const patched = buildPatchedExe(config);
-    if (patched) {
-      res.setHeader('Content-Type', 'application/octet-stream');
-      res.setHeader('X-Content-Type-Options', 'nosniff');
-      res.setHeader('Content-Disposition', 'attachment; filename="AysDesk.exe"');
-      res.send(patched);
-      return;
-    }
 
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
     res.setHeader('Content-Disposition', 'attachment; filename="aysdesk.config.json"');

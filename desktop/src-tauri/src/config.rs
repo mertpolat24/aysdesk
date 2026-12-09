@@ -77,7 +77,7 @@ impl Default for BrandingConfig {
             server_public_key: String::new(),
             bootstrap_url: Some("https://aysdesk.com/api/client-bootstrap".into()),
             is_custom_client: false,
-            lock_server_config: false,
+            lock_server_config: true,
             allow_unattended: true,
             default_permissions: SessionPermissions::default(),
             ip_whitelist: Vec::new(),
