@@ -13,6 +13,7 @@ interface Props {
     publicKey: string;
     githubRepoUrl: string;
     hasTemplateExe: boolean;
+    latestVersion?: string;
   } | null;
   onGoCustomBuilder: () => void;
 }
@@ -63,6 +64,7 @@ export const DownloadSelfHostTab: React.FC<Props> = ({ serverStatus, onGoCustomB
             >
               <Download className="w-4 h-4" />
               {serverStatus?.hasTemplateExe ? 'AysDesk.exe İndir' : 'AysDesk Paketi İndir'}
+              {serverStatus?.latestVersion ? ` (v${serverStatus.latestVersion})` : ''}
             </a>
             <p className="text-[11px] text-center text-[#8E8E93]">
               Windows 10/11 · Kurulumsuz (Portable) + Servis Modu

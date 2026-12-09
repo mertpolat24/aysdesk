@@ -16,6 +16,7 @@ import {
   MessageSquare,
   Minimize2,
   Monitor,
+  Moon,
   Paperclip,
   Pencil,
   PhoneOff,
@@ -24,6 +25,7 @@ import {
   Settings,
   ShieldCheck,
   Star,
+  Sun,
   Trash2,
   User,
   Wifi,
@@ -181,6 +183,9 @@ export default function App() {
   const [branding, setBranding] = useState<BrandingConfig>(DEFAULT_BRANDING);
   const [hostname, setHostname] = useState('AysDesk PC');
   const [appVersion, setAppVersion] = useState('');
+  const [theme, setTheme] = useState<'light' | 'dark'>(() =>
+    localStorage.getItem('aysdesk_desktop_theme') === 'dark' ? 'dark' : 'light',
+  );
   const [nickname, setNickname] = useState(() => localStorage.getItem('aysdesk_nickname') || '');
   const [avatarDataUrl, setAvatarDataUrl] = useState(() => localStorage.getItem('aysdesk_avatar') || '');
   const [wsConnected, setWsConnected] = useState(false);
@@ -325,6 +330,11 @@ export default function App() {
   const inFlightFrameRef = useRef<number>(0);
   const inFlightSentAtRef = useRef<number>(0);
   const frameRttMsRef = useRef<number>(45);
+
+  useEffect(() => {
+    document.documentElement.classList.toggle('dark', theme === 'dark');
+    localStorage.setItem('aysdesk_desktop_theme', theme);
+  }, [theme]);
 
   useEffect(() => {
     permsRef.current = perms;
@@ -1961,15 +1971,15 @@ export default function App() {
   }
 
   return (
-    <div className="h-screen overflow-hidden flex flex-col bg-[#F5F5F7] text-[#1D1D1F]">
+    <div className="h-screen overflow-hidden flex flex-col bg-[#F5F5F7] dark:bg-[#0D0D10] text-[#1D1D1F] dark:text-[#F5F5F7] transition-colors duration-150">
       {/* Üst Çubuk */}
-      <header className="px-4 h-12 shrink-0 bg-white/80 backdrop-blur-xl border-b border-black/[0.06] flex items-center justify-between">
+      <header className="px-4 h-12 shrink-0 bg-white/80 dark:bg-[#16161B]/90 backdrop-blur-xl border-b border-black/[0.06] dark:border-white/[0.08] flex items-center justify-between">
         <div className="flex items-center gap-3">
           {branding.logoDataUrl ? (
             <img src={branding.logoDataUrl} alt="logo" className="h-9 w-9 rounded-xl object-contain" />
           ) : (
-            <div className="h-9 w-9 rounded-xl bg-white border border-black/10 flex items-center justify-center p-1.5 shadow-sm">
-              <img src="./alaca-logo.svg" alt="Alaca Yazılım" className="h-full w-full object-contain" />
+            <div className="h-9 w-9 rounded-xl bg-white dark:bg-white/[0.08] border border-black/10 dark:border-white/15 flex items-center justify-center p-1.5 shadow-sm">
+              <img src="./alaca-logo.svg" alt="Alaca Yazılım" className="alaca-logo-adaptive h-full w-full object-contain" />
             </div>
           )}
           <div>
@@ -1980,7 +1990,7 @@ export default function App() {
           </div>
         </div>
 
-        <div className="flex items-center gap-2.5">
+        <div className="flex items-center gap-2">
           {updateInfo && (
             <button
               disabled={updating}
@@ -1994,11 +2004,11 @@ export default function App() {
                   showToast(r.reason || 'Güncelleme başarısız');
                 }
               }}
-              className="inline-flex items-center gap-1.5 rounded-full bg-[#1D1D1F] hover:bg-[#333336] text-white px-3.5 py-1.5 text-xs font-medium shadow-sm transition tabular-nums"
+              className="inline-flex items-center gap-1.5 rounded-full bg-[#1D1D1F] dark:bg-[#0A84FF] hover:bg-[#333336] dark:hover:bg-[#1E8FFF] text-white px-3.5 py-1.5 text-xs font-medium shadow-sm transition tabular-nums"
             >
               <Download className="w-3.5 h-3.5" />
               {updating
-                ? updateProgress && updateProgress.totalMB > 0
+                ? updateProgress
                   ? updateProgress.totalMB > 0
                     ? `Güncelleniyor %${updateProgress.percent} (${updateProgress.downloadedMB}/${updateProgress.totalMB} MB)`
                     : `Güncelleniyor %${updateProgress.percent} (${updateProgress.downloadedMB} MB)`
@@ -2012,6 +2022,18 @@ export default function App() {
             />
             {statusText}
           </span>
+          <button
+            type="button"
+            onClick={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
+            title={theme === 'dark' ? 'Aydınlık temaya geç' : 'Karanlık temaya geç'}
+            className="inline-flex items-center justify-center rounded-full bg-[#F5F5F7] hover:bg-[#E8E8ED] p-1.5 text-xs font-medium transition"
+          >
+            {theme === 'dark' ? (
+              <Sun className="w-3.5 h-3.5 text-[#FFD60A]" />
+            ) : (
+              <Moon className="w-3.5 h-3.5 text-[#5856D6]" />
+            )}
+          </button>
           <button
             onClick={() => setSettingsOpen(true)}
             className="inline-flex items-center gap-1.5 rounded-full bg-[#F5F5F7] hover:bg-[#E8E8ED] px-3.5 py-1.5 text-xs font-medium transition"
@@ -2703,10 +2725,10 @@ export default function App() {
       )}
 
       {/* Sabit Zarif AysDesk / Alaca Yazılım İmzası */}
-      <footer className="px-5 py-2.5 shrink-0 border-t border-black/[0.06] bg-white/60 flex items-center justify-between text-[11px] text-[#86868B]">
+      <footer className="px-5 py-2.5 shrink-0 border-t border-black/[0.06] dark:border-white/[0.08] bg-white/60 dark:bg-[#16161B]/85 flex items-center justify-between text-[11px] text-[#86868B]">
         <span>{hostname}</span>
         <span className="inline-flex items-center gap-1.5 font-medium text-[#6E6E73]">
-          <img src="./alaca-logo.svg" alt="Alaca" className="h-3.5 w-3.5 object-contain" />
+          <img src="./alaca-logo.svg" alt="Alaca" className="alaca-logo-adaptive h-3.5 w-3.5 object-contain" />
           {branding.poweredByText}
         </span>
       </footer>

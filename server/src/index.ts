@@ -61,11 +61,35 @@ function startMainSignalingAndPortal(cfg: ServerRuntimeConfig) {
   const httpServer = http.createServer(app);
   signaling = new AysSignalingServer(httpServer, identity, () => securitySettings);
 
-  app.get('/api/status', (_req, res) => {
+  let cachedLatestVersion = '2.1.7';
+  let cachedLatestFetchedAt = 0;
+  const refreshLatestVersion = async () => {
+    const now = Date.now();
+    if (now - cachedLatestFetchedAt < 5 * 60_000) return cachedLatestVersion;
+    cachedLatestFetchedAt = now;
+    try {
+      const r = await fetch('https://api.github.com/repos/mertpolat24/aysdesk/releases/latest', {
+        headers: { 'User-Agent': 'AysDesk-Server' },
+      });
+      if (r.ok) {
+        const data = (await r.json()) as { tag_name?: string };
+        const clean = (data.tag_name || '').replace(/^v/i, '').trim();
+        if (clean) cachedLatestVersion = clean;
+      }
+    } catch {
+      // keep cached fallback
+    }
+    return cachedLatestVersion;
+  };
+  void refreshLatestVersion();
+
+  app.get('/api/status', async (_req, res) => {
+    const latestVersion = await refreshLatestVersion();
     res.json({
       name: 'AysDesk Server',
       poweredBy: DEFAULT_BRANDING.poweredByText,
       version: '1.0.2',
+      latestVersion,
       publicKey: identity.publicKey,
       hasTemplateExe: hasMasterTemplateExe(),
       githubRepoUrl: securitySettings.githubRepoUrl,

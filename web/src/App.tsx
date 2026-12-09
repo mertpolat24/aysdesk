@@ -10,6 +10,7 @@ interface ServerStatus {
   publicKey: string;
   githubRepoUrl: string;
   hasTemplateExe: boolean;
+  latestVersion?: string;
   adminPort?: number;
 }
 
@@ -103,10 +104,12 @@ export default function App() {
           <div className="sm:order-3 sm:justify-self-end flex items-center gap-2">
             <a
               href="/api/download/standard"
-              className="inline-flex items-center gap-1.5 rounded-full bg-[#0A84FF] hover:bg-[#1E8FFF] text-white px-3.5 py-1.5 text-xs font-medium shadow-sm transition active:scale-95"
+              className="inline-flex items-center gap-1.5 rounded-full bg-[#0A84FF] hover:bg-[#1E8FFF] text-white px-3.5 py-1.5 text-xs font-medium shadow-sm transition active:scale-95 tabular-nums"
             >
               <Download className="w-3.5 h-3.5" />
-              <span>AysDesk İndir</span>
+              <span>
+                AysDesk İndir{serverStatus?.latestVersion ? ` (v${serverStatus.latestVersion})` : ''}
+              </span>
             </a>
             <button
               onClick={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
