@@ -5,19 +5,15 @@ import {
   Clock,
   Copy,
   Download,
-  EyeOff,
   FileText,
   FileUp,
   Folder,
   FolderPlus,
   KeyRound,
   Lock,
-  Maximize2,
   MessageSquare,
-  Minimize2,
   Monitor,
   Moon,
-  Paperclip,
   Pencil,
   PhoneOff,
   Plus,
@@ -32,6 +28,7 @@ import {
   X,
 } from 'lucide-react';
 import { ProWorkspacePage } from './components/ProWorkspacePage';
+import { ViewerSessionView, type ViewerTabHandle } from './components/ViewerSessionView';
 import type {
   BrandingConfig,
   RemoteControlEvent,
@@ -41,10 +38,8 @@ import type {
   SignalMessage,
 } from '@aysdesk/shared';
 import {
-  BinaryFrameAssembler,
   DEFAULT_BRANDING,
   formatAysId,
-  normalizeVideoPointer,
   packFrameChunks,
 } from '@aysdesk/shared';
 
@@ -106,13 +101,15 @@ interface IncomingReq {
   verifiedProAdmin?: boolean;
 }
 
-interface PendingOutgoing {
+interface ViewerTabEntry {
+  tabId: string;
   targetId: string;
+  label: string;
+  password?: string;
+  proToken?: string;
   sessionId: string;
-  targetName: string;
-  targetAvatar?: string;
-  targetHasPassword: boolean;
-  autoConnecting?: boolean;
+  status: 'pending' | 'active';
+  unreadChat: number;
 }
 
 function resizeAvatarFile(file: File): Promise<string> {
@@ -156,8 +153,6 @@ interface ChatItem {
 }
 
 const CHUNK_SIZE = 32 * 1024;
-// Birebir AnyDesk: kontrol host'tayken soluk imleç + üzerinde yuvarlak kullanılamaz ikonu
-const BLOCKED_CURSOR_CSS = `url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='32' height='32' viewBox='0 0 32 32'%3E%3Cpath d='M3 2L17 12.5L10.5 14L7.5 20.5L3 2Z' fill='%238E8E93' fill-opacity='0.48' stroke='%23FFFFFF' stroke-opacity='0.7' stroke-width='1.4' stroke-linejoin='round'/%3E%3Ccircle cx='21' cy='21' r='7.5' fill='%23FFFFFF' stroke='%23FF3B30' stroke-width='2.4'/%3E%3Cline x1='16' y1='16' x2='26' y2='26' stroke='%23FF3B30' stroke-width='2.4' stroke-linecap='round'/%3E%3C/svg%3E") 3 2, not-allowed`;
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -203,8 +198,6 @@ export default function App() {
   const [copied, setCopied] = useState(false);
 
   const [targetId, setTargetId] = useState('');
-  const [modalPassword, setModalPassword] = useState('');
-  const [modalPasswordErr, setModalPasswordErr] = useState('');
   const [unattendedPass, setUnattendedPass] = useState('');
   const [unattendedEnabled, setUnattendedEnabled] = useState(
     () => localStorage.getItem('aysdesk_unattended_enabled') !== 'false',
@@ -300,21 +293,11 @@ export default function App() {
   } | null>(null);
 
   const [incoming, setIncoming] = useState<IncomingReq | null>(null);
-  const [pendingOutgoing, setPendingOutgoing] = useState<PendingOutgoing | null>(null);
+  const [viewerTabs, setViewerTabs] = useState<ViewerTabEntry[]>([]);
+  const [activeTabId, setActiveTabId] = useState<'home' | string>('home');
   const [perms, setPerms] = useState<SessionPermissions>(DEFAULT_BRANDING.defaultPermissions);
   const [sessionRole, setSessionRole] = useState<'host' | 'viewer' | null>(null);
   const [activePeerId, setActivePeerId] = useState('');
-  const [remoteStream, setRemoteStream] = useState<MediaStream | null>(null);
-  const [remoteFrameUrl, setRemoteFrameUrl] = useState<string>('');
-  const [remoteFrameDims, setRemoteFrameDims] = useState<{ w: number; h: number }>({ w: 1920, h: 1080 });
-  const [cursorOwner, setCursorOwner] = useState<'remote' | 'host'>('remote');
-  const [cursorBlocked, setCursorBlocked] = useState(false);
-
-  const [remoteScreens, setRemoteScreens] = useState<ScreenInfo[]>([]);
-  const [activeScreenIdx, setActiveScreenIdx] = useState(0);
-  const [privacyEnabled, setPrivacyEnabled] = useState(false);
-  const [canUsePrivacy, setCanUsePrivacy] = useState(false);
-  const [isFullscreen, setIsFullscreen] = useState(false);
   const [chatOpen, setChatOpen] = useState(false);
   const [unreadChat, setUnreadChat] = useState(0);
   const [chatInput, setChatInput] = useState('');
@@ -323,21 +306,18 @@ export default function App() {
   const wsRef = useRef<WebSocket | null>(null);
   const pingSentAtRef = useRef<number | null>(null);
   const pingSamplesRef = useRef<number[]>([]);
-  const lastMouseMoveSentRef = useRef<number>(0);
+  const viewerTabsRef = useRef<ViewerTabEntry[]>([]);
+  const activeTabIdRef = useRef<'home' | string>('home');
+  const viewerHandlesRef = useRef<Map<string, ViewerTabHandle>>(new Map());
+  const proModeRef = useRef<boolean>(window.location.search.includes('pro=1'));
   const pcRef = useRef<RTCPeerConnection | null>(null);
   const dcRef = useRef<RTCDataChannel | null>(null);
   const framesDcRef = useRef<RTCDataChannel | null>(null);
-  const videoRef = useRef<HTMLVideoElement | null>(null);
-  const stageRef = useRef<HTMLDivElement | null>(null);
   const localStreamRef = useRef<MediaStream | null>(null);
   const hostFrameLoopStopRef = useRef<(() => void) | null>(null);
-  const lastFrameObjUrlRef = useRef<string>('');
-  const frameAssemblerRef = useRef<BinaryFrameAssembler>(new BinaryFrameAssembler());
   const hostScreensRef = useRef<ScreenInfo[]>([]);
   const sessionIdRef = useRef('');
   const peerIdRef = useRef('');
-  const pendingTargetIdRef = useRef('');
-  const pendingPasswordRef = useRef('');
   const chatOpenRef = useRef(false);
   const localDisconnectRef = useRef(false);
   const wasInSessionRef = useRef(false);
@@ -416,16 +396,20 @@ export default function App() {
   }, [chatOpen]);
 
   useEffect(() => {
-    const vid = videoRef.current;
-    if (vid && remoteStream) {
-      vid.srcObject = remoteStream;
-      vid.play().catch(() => {});
-    }
-  }, [remoteStream, sessionRole]);
+    viewerTabsRef.current = viewerTabs;
+  }, [viewerTabs]);
 
   useEffect(() => {
-    const onFs = () => setIsFullscreen(Boolean(document.fullscreenElement));
+    activeTabIdRef.current = activeTabId;
+  }, [activeTabId]);
+
+  useEffect(() => {
+    proModeRef.current = proMode;
+  }, [proMode]);
+
+  useEffect(() => {
     const onUnload = () => {
+      viewerHandlesRef.current.forEach((h) => h.disconnect());
       if (sessionIdRef.current && wsRef.current?.readyState === WebSocket.OPEN) {
         wsRef.current.send(
           JSON.stringify({
@@ -439,16 +423,17 @@ export default function App() {
       }
     };
     const onBlur = () => {
-      if (dcRef.current?.readyState === 'open') {
+      const aid = activeTabIdRef.current;
+      if (aid !== 'home') {
+        viewerHandlesRef.current.get(aid)?.sendControl({ type: 'release-modifiers' });
+      } else if (dcRef.current?.readyState === 'open') {
         dcRef.current.send(JSON.stringify({ type: 'release-modifiers' }));
       }
     };
-    document.addEventListener('fullscreenchange', onFs);
     window.addEventListener('blur', onBlur);
     window.addEventListener('beforeunload', onUnload);
     window.addEventListener('pagehide', onUnload);
     return () => {
-      document.removeEventListener('fullscreenchange', onFs);
       window.removeEventListener('blur', onBlur);
       window.removeEventListener('beforeunload', onUnload);
       window.removeEventListener('pagehide', onUnload);
@@ -630,27 +615,59 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [wsConnected, proMode]);
 
+  const registerViewerHandle = (tabId: string, api: ViewerTabHandle | null) => {
+    if (api) viewerHandlesRef.current.set(tabId, api);
+    else viewerHandlesRef.current.delete(tabId);
+  };
+
+  const activeViewerTab = viewerTabs.find((t) => t.tabId === activeTabId);
+  const isViewingActiveTab = Boolean(activeViewerTab && activeViewerTab.status === 'active');
+  const hasActiveViewerTab = viewerTabs.some((t) => t.status === 'active');
+
   useEffect(() => {
     sessionRoleRef.current = sessionRole;
-    window.aysDesktop?.setViewerShortcutCapture(sessionRole === 'viewer');
-    if (sessionRole === 'viewer') {
-      // Bağlantı açıldığında pencereyi en ön plana getir ve çalışma alanını genişlet
-      window.aysDesktop?.focusSessionWindow?.();
-    }
-    if (sessionRole !== 'viewer' || !window.aysDesktop?.onViewerShortcut) return;
-    return window.aysDesktop.onViewerShortcut((name) => {
-      sendControl({ type: 'shortcut', name });
-    });
   }, [sessionRole]);
 
-  // Çift yönlü pano senkronizasyonu (Metin + Dosya, hem Viewer hem Host tarafında)
   useEffect(() => {
-    if (!sessionRole || !window.aysDesktop?.pollClipboard) return;
+    window.aysDesktop?.setViewerShortcutCapture(isViewingActiveTab);
+    if (!isViewingActiveTab || !window.aysDesktop?.onViewerShortcut) return;
+    return window.aysDesktop.onViewerShortcut((name) => {
+      const aid = activeTabIdRef.current;
+      if (aid !== 'home') {
+        viewerHandlesRef.current.get(aid)?.sendControl({ type: 'shortcut', name });
+      }
+    });
+  }, [isViewingActiveTab, activeTabId]);
+
+  // Çift yönlü pano senkronizasyonu (Metin + Dosya, Host ve aktif Viewer sekmesi tarafında)
+  useEffect(() => {
+    if ((!sessionRole && !hasActiveViewerTab) || !window.aysDesktop?.pollClipboard) return;
     window.aysDesktop.syncClipboardSeq?.();
     let busy = false;
+    const dispatchClipboard = (evt: RemoteControlEvent) => {
+      if (
+        sessionRoleRef.current === 'host' &&
+        permsRef.current.clipboard &&
+        (dcRef.current?.readyState === 'open' || (relayModeRef.current && sessionIdRef.current))
+      ) {
+        sendControl(evt);
+      }
+      const aid = activeTabIdRef.current;
+      if (aid !== 'home') {
+        const vh = viewerHandlesRef.current.get(aid);
+        if (vh?.canSendClipboard()) vh.sendControl(evt);
+      }
+    };
     const timer = window.setInterval(async () => {
-      if (busy || !permsRef.current.clipboard) return;
-      if (dcRef.current?.readyState !== 'open' && !relayModeRef.current) return;
+      if (busy) return;
+      const hostCan =
+        sessionRoleRef.current === 'host' &&
+        permsRef.current.clipboard &&
+        (dcRef.current?.readyState === 'open' || Boolean(relayModeRef.current && sessionIdRef.current));
+      const activeHandle =
+        activeTabIdRef.current !== 'home' ? viewerHandlesRef.current.get(activeTabIdRef.current) : undefined;
+      const viewerCan = Boolean(activeHandle?.canSendClipboard());
+      if (!hostCan && !viewerCan) return;
       busy = true;
       try {
         const res = await window.aysDesktop?.pollClipboard?.(false);
@@ -663,7 +680,7 @@ export default function App() {
               const b64 = filePayload.dataBase64;
               const chunkChars = 32 * 1024;
               const total = Math.max(1, Math.ceil(b64.length / chunkChars));
-              sendControl({
+              dispatchClipboard({
                 type: 'clipboard-file-start',
                 batchId,
                 fileIndex: fi,
@@ -675,7 +692,7 @@ export default function App() {
                 while (dcRef.current && dcRef.current.bufferedAmount > 1024 * 1024) {
                   await new Promise((r) => setTimeout(r, 15));
                 }
-                sendControl({
+                dispatchClipboard({
                   type: 'clipboard-file-chunk',
                   batchId,
                   fileIndex: fi,
@@ -684,13 +701,13 @@ export default function App() {
                   dataBase64: b64.slice(i * chunkChars, (i + 1) * chunkChars),
                 });
               }
-              sendControl({ type: 'clipboard-file-end', batchId, fileIndex: fi });
+              dispatchClipboard({ type: 'clipboard-file-end', batchId, fileIndex: fi });
             } catch {
               // ignore unreadable/oversized file
             }
           }
         } else if (typeof res.text === 'string' && res.text.length > 0) {
-          sendControl({ type: 'clipboard-sync', text: res.text });
+          dispatchClipboard({ type: 'clipboard-sync', text: res.text });
         }
       } catch {
         // ignore transient clipboard lock
@@ -699,27 +716,7 @@ export default function App() {
       }
     }, 450);
     return () => window.clearInterval(timer);
-  }, [sessionRole]);
-
-  // 2 dakikalık (120 sn) sessiz bağlantı isteği zaman aşımı (ekranda geri sayım gösterilmez)
-  useEffect(() => {
-    if (!pendingOutgoing) return;
-    const target = pendingOutgoing.targetId;
-    const timer = window.setTimeout(() => {
-      sendSignal({
-        type: 'connect-cancel',
-        targetId: target,
-        reason: 'Bağlantı isteği zaman aşımına uğradı.',
-      });
-      pendingTargetIdRef.current = '';
-      setPendingOutgoing(null);
-      setPreChatLogs([]);
-      setModalPassword('');
-      setModalPasswordErr('');
-      setErrorText('Karşı taraftan 2 dakika içinde yanıt alınamadı.');
-    }, 120_000);
-    return () => window.clearTimeout(timer);
-  }, [pendingOutgoing?.targetId, pendingOutgoing?.sessionId]);
+  }, [sessionRole, hasActiveViewerTab]);
 
   const showToast = (msg: string) => {
     setToastText(msg);
@@ -810,7 +807,7 @@ export default function App() {
             if (u?.hasUpdate && u.latestVersion && u.downloadUrl) {
               setUpdateInfo({ version: u.latestVersion, url: u.downloadUrl });
               const hidden = (await window.aysDesktop?.isWindowHidden?.()) || document.hidden;
-              const idle = !sessionRoleRef.current && !incomingRef.current && !pendingTargetIdRef.current;
+              const idle = !sessionRoleRef.current && !incomingRef.current && viewerTabsRef.current.length === 0;
               if (hidden && idle && !autoUpdatingRef.current) {
                 autoUpdatingRef.current = true;
                 const r = await window.aysDesktop?.installUpdate(u.downloadUrl, true);
@@ -868,11 +865,10 @@ export default function App() {
       window.clearTimeout(relayFallbackTimerRef.current);
       relayFallbackTimerRef.current = null;
     }
-    if (document.fullscreenElement) {
-      document.exitFullscreen().catch(() => {});
+    if (disconnectGraceRef.current) {
+      window.clearTimeout(disconnectGraceRef.current);
+      disconnectGraceRef.current = null;
     }
-    window.aysDesktop?.setFullscreen?.(false).catch(() => {});
-    setIsFullscreen(false);
     clipboardFileBatchesRef.current.clear();
     if (framesDcRef.current) {
       framesDcRef.current.onclose = null;
@@ -892,20 +888,11 @@ export default function App() {
     }
     hostFrameLoopStopRef.current?.();
     hostFrameLoopStopRef.current = null;
-    frameAssemblerRef.current.reset();
-    if (lastFrameObjUrlRef.current) {
-      URL.revokeObjectURL(lastFrameObjUrlRef.current);
-      lastFrameObjUrlRef.current = '';
-    }
-    setRemoteFrameUrl('');
-    setCursorOwner('remote');
-    setCursorBlocked(false);
     inFlightFrameRef.current = 0;
     inFlightSentAtRef.current = 0;
     frameRttMsRef.current = 45;
     localStreamRef.current?.getTracks().forEach((t) => t.stop());
     localStreamRef.current = null;
-    if (videoRef.current) videoRef.current.srcObject = null;
     pendingIceRef.current = [];
     fileBuffersRef.current.clear();
     window.aysDesktop?.setPrivacyScreen(false);
@@ -917,12 +904,7 @@ export default function App() {
         window.aysDesktop?.closeHostToolbar?.();
       }
     }, 250);
-    setRemoteStream(null);
-    setPrivacyEnabled(false);
-    setCanUsePrivacy(false);
     sessionAuthByPasswordRef.current = false;
-    setRemoteScreens([]);
-    setActiveScreenIdx(0);
     setSessionRole(null);
     setActivePeerId('');
     setChatOpen(false);
@@ -995,8 +977,6 @@ export default function App() {
       return;
     }
     if (evt.type === 'screens-list') {
-      setRemoteScreens(evt.screens);
-      setActiveScreenIdx(evt.activeIndex);
       return;
     }
     if (evt.type === 'switch-screen') {
@@ -1004,7 +984,6 @@ export default function App() {
       if (!targetScreen || !pcRef.current) return;
       try {
         await window.aysDesktop?.setActiveScreen(evt.index);
-        setActiveScreenIdx(evt.index);
         // Tauri native DataChannel JPEG akışı zaten ACTIVE_SCREEN üzerinden anında yeni monitöre geçer
         if (!window.aysDesktop?.captureFrameBytes) {
           const newStream = await captureScreenStream(targetScreen.id);
@@ -1128,12 +1107,7 @@ export default function App() {
       }
       return;
     }
-    if (evt.type === 'cursor-owner') {
-      setCursorOwner(evt.owner);
-      return;
-    }
-    if (evt.type === 'cursor-blocked') {
-      setCursorBlocked(evt.blocked);
+    if (evt.type === 'cursor-owner' || evt.type === 'cursor-blocked') {
       return;
     }
     if (evt.type === 'frame-ack') {
@@ -1148,7 +1122,6 @@ export default function App() {
       // Gizlilik modu yalnızca gözetimsiz şifreyle bağlanan oturumlarda aktif edilebilir
       if (!sessionAuthByPasswordRef.current) return;
       window.aysDesktop?.setPrivacyScreen(evt.enabled);
-      setPrivacyEnabled(evt.enabled);
       return;
     }
     if (!permsRef.current.controlInput) return;
@@ -1165,9 +1138,8 @@ export default function App() {
       }
     };
 
-    pc.ontrack = (e) => {
-      const stream = e.streams[0] || new MediaStream([e.track]);
-      setRemoteStream(stream);
+    pc.ontrack = () => {
+      // Host yalnızca giden görüntü akışı üretir
     };
 
     pc.onconnectionstatechange = () => {
@@ -1475,7 +1447,13 @@ export default function App() {
         setPingMs(null);
         pingSentAtRef.current = null;
         pingSamplesRef.current = [];
-        setPendingOutgoing(null);
+        setViewerTabs((prev) => {
+          const remaining = prev.filter((t) => t.status === 'active');
+          if (!remaining.some((t) => t.tabId === activeTabIdRef.current)) {
+            setActiveTabId('home');
+          }
+          return remaining;
+        });
         if (heartbeatTimer) {
           window.clearInterval(heartbeatTimer);
           heartbeatTimer = null;
@@ -1484,6 +1462,25 @@ export default function App() {
           if (!wasInSessionRef.current) setStatusText('Sunucuya yeniden bağlanılıyor...');
           reconnectTimer = window.setTimeout(connectWs, 2000);
         }
+      };
+
+      const findViewerHandleForSignal = (m: SignalMessage): ViewerTabHandle | undefined => {
+        const handles = Array.from(viewerHandlesRef.current.values());
+        if ('sessionId' in m && m.sessionId) {
+          const bySid = handles.find((h) => h.getSessionId() === m.sessionId);
+          if (bySid) return bySid;
+        }
+        if (m.type === 'session-pending') {
+          return handles.find((h) => !h.getSessionId() && h.getTargetId() === m.targetId);
+        }
+        if (m.type === 'connect-response') {
+          return handles.find(
+            (h) =>
+              h.getStatus() === 'pending' &&
+              ((m.targetId && h.getTargetId() === m.targetId) || !m.targetId),
+          );
+        }
+        return undefined;
       };
 
       ws.onmessage = async (event) => {
@@ -1526,7 +1523,7 @@ export default function App() {
           void (async () => {
             try {
               const hidden = (await window.aysDesktop?.isWindowHidden?.()) || document.hidden;
-              const idle = !sessionRoleRef.current && !incomingRef.current && !pendingTargetIdRef.current;
+              const idle = !sessionRoleRef.current && !incomingRef.current && viewerTabsRef.current.length === 0;
               if (hidden && idle && !autoUpdatingRef.current) {
                 autoUpdatingRef.current = true;
                 const r = await window.aysDesktop?.installUpdate(msg.downloadUrl, true);
@@ -1543,40 +1540,44 @@ export default function App() {
           localStorage.setItem('aysdesk_desktop_id', msg.id);
           if (msg.iceServers?.length) iceRef.current = msg.iceServers;
         } else if (msg.type === 'error') {
-          setPendingOutgoing(null);
-          setPreChatLogs([]);
-          setModalPassword('');
-          setModalPasswordErr('');
+          const pendingUnassigned = viewerTabsRef.current.find((t) => t.status === 'pending' && !t.sessionId);
+          if (pendingUnassigned) {
+            setViewerTabs((prev) => prev.filter((t) => t.tabId !== pendingUnassigned.tabId));
+            if (activeTabIdRef.current === pendingUnassigned.tabId) setActiveTabId('home');
+          }
           setErrorText(msg.message);
         } else if (msg.type === 'session-pending') {
-          setPendingOutgoing({
-            targetId: msg.targetId,
-            sessionId: msg.sessionId,
-            targetName: msg.targetName,
-            targetAvatar: msg.targetAvatar,
-            targetHasPassword: msg.targetHasPassword,
-            autoConnecting: Boolean(msg.passwordValid),
-          });
+          findViewerHandleForSignal(msg)?.handleSignal(msg);
         } else if (msg.type === 'password-result') {
-          if (!msg.valid) {
-            setModalPasswordErr(msg.message || 'Şifre hatalı.');
-          } else if (msg.fromId && incomingRef.current && incomingRef.current.sessionId === msg.sessionId) {
+          const vh = findViewerHandleForSignal(msg);
+          if (vh) {
+            vh.handleSignal(msg);
+            return;
+          }
+          if (msg.fromId && incomingRef.current && incomingRef.current.sessionId === msg.sessionId) {
             // Karşı taraf bekleme ekranında doğru şifreyi girdi -> otomatik kabul et
             const req = { ...incomingRef.current, passwordValid: true };
             setIncoming(null);
             acceptSessionAsHost(req);
           }
         } else if (msg.type === 'pre-chat') {
-          setPreChatLogs((prev) => [
-            ...prev,
-            {
-              id: `${Date.now()}-${Math.random()}`,
-              sender: msg.sender,
-              isMe: false,
-              text: msg.text,
-              timestamp: msg.timestamp,
-            },
-          ]);
+          const vh = findViewerHandleForSignal(msg);
+          if (vh) {
+            vh.handleSignal(msg);
+            return;
+          }
+          if (incomingRef.current && incomingRef.current.sessionId === msg.sessionId) {
+            setPreChatLogs((prev) => [
+              ...prev,
+              {
+                id: `${Date.now()}-${Math.random()}`,
+                sender: msg.sender,
+                isMe: false,
+                text: msg.text,
+                timestamp: msg.timestamp,
+              },
+            ]);
+          }
         } else if (msg.type === 'connect-cancel') {
           setIncoming((curr) => (curr && (!msg.sessionId || curr.sessionId === msg.sessionId) ? null : curr));
           setConfirmBlockReq(null);
@@ -1611,63 +1612,13 @@ export default function App() {
             setIncoming(msg);
           }
         } else if (msg.type === 'connect-response') {
-          setPendingOutgoing(null);
-          setModalPassword('');
-          setModalPasswordErr('');
-          if (!msg.accepted) {
-            setPreChatLogs([]);
-            setErrorText(msg.reason || 'Bağlantı reddedildi.');
+          findViewerHandleForSignal(msg)?.handleSignal(msg);
+        } else if (msg.type === 'webrtc-offer') {
+          const vh = findViewerHandleForSignal(msg);
+          if (vh) {
+            vh.handleSignal(msg);
             return;
           }
-          // Bekleme ekranındaki sohbeti oturum sohbetine aktar
-          setPreChatLogs((prevPre) => {
-            if (prevPre.length > 0) setChatLogs((c) => [...c, ...prevPre]);
-            return [];
-          });
-          const remoteId = msg.targetId || pendingTargetIdRef.current;
-          rememberDevice(remoteId, pendingPasswordRef.current);
-          sessionIdRef.current = msg.sessionId;
-          peerIdRef.current = remoteId;
-          wasInSessionRef.current = true;
-          localDisconnectRef.current = false;
-          setDisconnectAlert('');
-          setCanUsePrivacy(Boolean(msg.authenticatedByPassword));
-          setActivePeerId(remoteId);
-          setSessionRole('viewer');
-
-          const pc = createPc(remoteId, msg.sessionId);
-          pc.addTransceiver('video', { direction: 'recvonly' });
-          const dc = pc.createDataChannel('aysdesk-control');
-          dc.binaryType = 'arraybuffer';
-          dcRef.current = dc;
-          const handleFramePacket = async (data: ArrayBuffer | Blob) => {
-            const buf = data instanceof ArrayBuffer ? data : await data.arrayBuffer();
-            const assembled = frameAssemblerRef.current.push(buf);
-            if (assembled) {
-              const nextUrl = URL.createObjectURL(assembled);
-              if (lastFrameObjUrlRef.current) URL.revokeObjectURL(lastFrameObjUrlRef.current);
-              lastFrameObjUrlRef.current = nextUrl;
-              setRemoteFrameUrl(nextUrl);
-              sendControl({ type: 'frame-ack', seq: 0 });
-            }
-          };
-          dc.onmessage = async (m) => {
-            if (m.data instanceof ArrayBuffer || m.data instanceof Blob) {
-              await handleFramePacket(m.data);
-              return;
-            }
-            if (typeof m.data !== 'string') return;
-            try {
-              handleIncomingDataEvent(JSON.parse(m.data) as RemoteControlEvent);
-            } catch {
-              // ignore
-            }
-          };
-
-          const offer = await pc.createOffer();
-          await pc.setLocalDescription(offer);
-          sendSignal({ type: 'webrtc-offer', sessionId: msg.sessionId, targetId: remoteId, sdp: offer });
-        } else if (msg.type === 'webrtc-offer') {
           const pc = pcRef.current;
           if (!pc) return;
           await pc.setRemoteDescription(new RTCSessionDescription(msg.sdp as RTCSessionDescriptionInit));
@@ -1676,11 +1627,21 @@ export default function App() {
           await pc.setLocalDescription(answer);
           sendSignal({ type: 'webrtc-answer', sessionId: msg.sessionId, targetId: msg.targetId, sdp: answer });
         } else if (msg.type === 'webrtc-answer') {
+          const vh = findViewerHandleForSignal(msg);
+          if (vh) {
+            vh.handleSignal(msg);
+            return;
+          }
           const pc = pcRef.current;
           if (!pc) return;
           await pc.setRemoteDescription(new RTCSessionDescription(msg.sdp as RTCSessionDescriptionInit));
           await flushPendingIce(pc);
         } else if (msg.type === 'webrtc-ice') {
+          const vh = findViewerHandleForSignal(msg);
+          if (vh) {
+            vh.handleSignal(msg);
+            return;
+          }
           const pc = pcRef.current;
           if (pc && msg.candidate) {
             const cand = msg.candidate as RTCIceCandidateInit;
@@ -1691,28 +1652,26 @@ export default function App() {
             }
           }
         } else if (msg.type === 'relay-control') {
+          const vh = findViewerHandleForSignal(msg);
+          if (vh) {
+            vh.handleSignal(msg);
+            return;
+          }
           if (msg.sessionId === sessionIdRef.current) {
             handleIncomingDataEvent(msg.event);
           }
         } else if (msg.type === 'relay-frame') {
-          if (msg.sessionId === sessionIdRef.current && msg.dataBase64) {
-            try {
-              const bin = atob(msg.dataBase64);
-              const bytes = new Uint8Array(bin.length);
-              for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-              const blob = new Blob([bytes], { type: 'image/jpeg' });
-              const nextUrl = URL.createObjectURL(blob);
-              if (lastFrameObjUrlRef.current) URL.revokeObjectURL(lastFrameObjUrlRef.current);
-              lastFrameObjUrlRef.current = nextUrl;
-              setRemoteFrameUrl(nextUrl);
-              sendControl({ type: 'frame-ack', seq: 0 });
-            } catch {
-              // ignore malformed frame
-            }
-          }
+          findViewerHandleForSignal(msg)?.handleSignal(msg);
         } else if (msg.type === 'session-end') {
-          cleanupPeer(msg.reason || 'Karşı taraf bağlantıyı kapattı.');
-          setStatusText('Çevrimiçi · Bağlantıya hazır');
+          const vh = findViewerHandleForSignal(msg);
+          if (vh) {
+            vh.handleSignal(msg);
+            return;
+          }
+          if (!msg.sessionId || msg.sessionId === sessionIdRef.current) {
+            cleanupPeer(msg.reason || 'Karşı taraf bağlantıyı kapattı.');
+            setStatusText('Çevrimiçi · Bağlantıya hazır');
+          }
         }
       };
     };
@@ -1728,7 +1687,12 @@ export default function App() {
     };
   }, [brandingLoaded, branding.serverUrl, hostname]);
 
-  const handleConnect = (e?: React.FormEvent, overrideId?: string, overridePass?: string) => {
+  const handleConnect = (
+    e?: React.FormEvent,
+    overrideId?: string,
+    overridePass?: string,
+    overrideLabel?: string,
+  ) => {
     e?.preventDefault();
     setErrorText('');
     const clean = (overrideId || targetId).replace(/\D/g, '');
@@ -1736,22 +1700,15 @@ export default function App() {
       setErrorText('9 haneli geçerli bir adres girin.');
       return;
     }
-    const usePass = overridePass || '';
-    pendingTargetIdRef.current = clean;
-    pendingPasswordRef.current = usePass;
-    if (overrideId) setTargetId(formatAysId(clean));
-    setPreChatLogs([]);
-    setModalPassword('');
-    setModalPasswordErr('');
-    setPendingOutgoing({
-      targetId: clean,
-      sessionId: '',
-      targetName: formatAysId(clean),
-      targetHasPassword: false,
-      autoConnecting: Boolean(usePass),
-    });
+    const existing = viewerTabsRef.current.find((t) => t.targetId === clean);
+    if (existing) {
+      setActiveTabId(existing.tabId);
+      window.aysDesktop?.focusSessionWindow?.();
+      return;
+    }
+    if (!overrideId) setTargetId('');
     let proToken: string | undefined;
-    if (proMode) {
+    if (proModeRef.current) {
       try {
         const rawPro = localStorage.getItem('aysdesk_pro_session_v1');
         if (rawPro) proToken = (JSON.parse(rawPro) as { token?: string })?.token;
@@ -1759,27 +1716,20 @@ export default function App() {
         // ignore
       }
     }
-    sendSignal({
-      type: 'connect-request',
+    const tabId = `vtab-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const newTab: ViewerTabEntry = {
+      tabId,
       targetId: clean,
-      requesterName: effectiveDisplayName,
-      requesterAvatar: avatarDataUrl || undefined,
-      password: usePass || undefined,
+      label: overrideLabel?.trim() || formatAysId(clean),
+      password: overridePass || undefined,
       proToken,
-    });
-  };
-
-  const handleSubmitModalPassword = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!pendingOutgoing?.sessionId || !modalPassword) return;
-    setModalPasswordErr('');
-    pendingPasswordRef.current = modalPassword;
-    sendSignal({
-      type: 'submit-password',
-      sessionId: pendingOutgoing.sessionId,
-      targetId: pendingOutgoing.targetId,
-      password: modalPassword,
-    });
+      sessionId: '',
+      status: 'pending',
+      unreadChat: 0,
+    };
+    setViewerTabs((prev) => [...prev, newTab]);
+    setActiveTabId(tabId);
+    window.aysDesktop?.focusSessionWindow?.();
   };
 
   const sendPreChat = (e: React.FormEvent, sessionId: string, toId: string) => {
@@ -1800,22 +1750,6 @@ export default function App() {
       timestamp,
     });
     setPreChatInput('');
-  };
-
-  const handleCancelOutgoing = () => {
-    if (!pendingOutgoing) return;
-    sendSignal({
-      type: 'connect-cancel',
-      targetId: pendingOutgoing.targetId,
-      sessionId: pendingOutgoing.sessionId || undefined,
-      reason: 'İstek gönderen kişi bağlantıyı iptal etti.',
-    });
-    setPendingOutgoing(null);
-    setPreChatLogs([]);
-    setModalPassword('');
-    setModalPasswordErr('');
-    pendingTargetIdRef.current = '';
-    setStatusText('Çevrimiçi · Bağlantıya hazır');
   };
 
   const sendFile = async (file: File, delivery: 'chat' | 'direct') => {
@@ -2018,343 +1952,13 @@ export default function App() {
     setChatInput('');
   };
 
-  const toggleFullscreen = async () => {
-    try {
-      if (window.aysDesktop?.setFullscreen) {
-        const next = await window.aysDesktop.setFullscreen(!isFullscreen);
-        setIsFullscreen(next);
-        return;
-      }
-      if (document.fullscreenElement) await document.exitFullscreen();
-      else await stageRef.current?.requestFullscreen();
-    } catch {
-      // ignore
-    }
-  };
-
-  // Aktif Viewer Ekranı
-  if (sessionRole === 'viewer') {
-    return (
-      <div ref={stageRef} className="h-screen w-screen overflow-hidden flex flex-col bg-[#111113] text-white relative">
-        <div className="shrink-0 relative z-30 cursor-default flex items-center justify-between px-4 py-2 bg-[#1D1D1F] border-b border-white/10 gap-2 flex-wrap">
-          <div className="flex items-center gap-2.5 text-sm">
-            <span className="h-2.5 w-2.5 rounded-full bg-[#34C759]" />
-            <span className="font-medium tabular-nums">{formatAysId(activePeerId)}</span>
-            {remoteScreens.length > 1 && (
-              <div className="flex items-center gap-1 ml-2 bg-white/10 rounded-full p-0.5">
-                {remoteScreens.map((sc) => (
-                  <button
-                    key={sc.id}
-                    onClick={() => {
-                      setActiveScreenIdx(sc.index);
-                      sendControl({ type: 'switch-screen', index: sc.index });
-                    }}
-                    className={`px-2.5 py-0.5 rounded-full text-[11px] transition ${
-                      activeScreenIdx === sc.index ? 'bg-white text-black font-medium' : 'text-white/70'
-                    }`}
-                  >
-                    Ekran {sc.index + 1}
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
-
-          <div className="flex items-center gap-2">
-            <label className="cursor-pointer inline-flex items-center gap-1.5 rounded-full bg-white/10 hover:bg-white/20 px-3 py-1.5 text-xs">
-              <FileUp className="w-3.5 h-3.5" /> Sohbete Dosya Yükle
-              <input
-                type="file"
-                onChange={(e) => {
-                  const f = e.target.files?.[0];
-                  if (f) {
-                    sendFile(f, 'chat');
-                    setChatOpen(true);
-                  }
-                  e.target.value = '';
-                }}
-                className="hidden"
-              />
-            </label>
-            <button
-              disabled={!canUsePrivacy}
-              onClick={() => {
-                if (!canUsePrivacy) return;
-                const next = !privacyEnabled;
-                setPrivacyEnabled(next);
-                sendControl({ type: 'privacy-toggle', enabled: next });
-              }}
-              title={
-                canUsePrivacy
-                  ? 'Gizlilik Modu (Karşı monitörü karartır)'
-                  : 'Gizlilik modu yalnızca gözetimsiz şifreyle bağlanıldığında aktiftir'
-              }
-              className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs transition disabled:opacity-35 disabled:cursor-not-allowed ${
-                privacyEnabled ? 'bg-[#FF9500] text-black font-medium' : 'bg-white/10 hover:bg-white/20'
-              }`}
-            >
-              <EyeOff className="w-3.5 h-3.5" /> Gizlilik
-            </button>
-            <button
-              onClick={() => setChatOpen((v) => !v)}
-              className="inline-flex items-center gap-1.5 rounded-full bg-white/10 hover:bg-white/20 px-3 py-1.5 text-xs"
-            >
-              <MessageSquare className="w-3.5 h-3.5" /> Sohbet
-              {unreadChat > 0 && (
-                <span className="h-4 min-w-4 px-1 rounded-full bg-[#0A84FF] text-[10px] font-bold">
-                  {unreadChat}
-                </span>
-              )}
-            </button>
-            <button
-              onClick={toggleFullscreen}
-              className="inline-flex items-center gap-1.5 rounded-full bg-white/10 hover:bg-white/20 px-3 py-1.5 text-xs"
-            >
-              {isFullscreen ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
-            </button>
-            <button
-              onClick={handleDisconnect}
-              className="inline-flex items-center gap-1.5 rounded-full bg-[#FF3B30] px-3.5 py-1.5 text-xs font-medium"
-            >
-              <PhoneOff className="w-3.5 h-3.5" /> Kapat
-            </button>
-          </div>
-        </div>
-
-        <div
-          onDragOver={(e) => e.preventDefault()}
-          onDrop={(e) => {
-            e.preventDefault();
-            const f = e.dataTransfer.files?.[0];
-            if (f) sendFile(f, 'direct');
-          }}
-          className="flex-1 min-h-0 w-full flex items-center justify-center bg-black overflow-hidden relative"
-        >
-          {remoteFrameUrl ? (
-            <img
-              src={remoteFrameUrl}
-              alt="Uzak Ekran"
-              draggable={false}
-              tabIndex={0}
-              onLoad={(e) => {
-                const iw = e.currentTarget.naturalWidth;
-                const ih = e.currentTarget.naturalHeight;
-                if (iw && ih && (iw !== remoteFrameDims.w || ih !== remoteFrameDims.h)) {
-                  setRemoteFrameDims({ w: iw, h: ih });
-                }
-              }}
-              onContextMenu={(e) => e.preventDefault()}
-              onMouseMove={(e) => {
-                if (cursorOwner === 'host') return;
-                const now = performance.now();
-                if (now - lastMouseMoveSentRef.current < 8) return;
-                lastMouseMoveSentRef.current = now;
-                const r = e.currentTarget.getBoundingClientRect();
-                const pt = normalizeVideoPointer(e.clientX, e.clientY, r, remoteFrameDims.w, remoteFrameDims.h);
-                sendControl({ type: 'mouse-move', x: pt.x, y: pt.y });
-              }}
-              onMouseDown={(e) => {
-                e.currentTarget.focus();
-                if (cursorOwner === 'host') setCursorOwner('remote');
-                const r = e.currentTarget.getBoundingClientRect();
-                const pt = normalizeVideoPointer(e.clientX, e.clientY, r, remoteFrameDims.w, remoteFrameDims.h);
-                sendControl({
-                  type: 'mouse-down',
-                  button: e.button === 2 ? 'right' : e.button === 1 ? 'middle' : 'left',
-                  x: pt.x,
-                  y: pt.y,
-                });
-              }}
-              onMouseUp={(e) => {
-                const r = e.currentTarget.getBoundingClientRect();
-                const pt = normalizeVideoPointer(e.clientX, e.clientY, r, remoteFrameDims.w, remoteFrameDims.h);
-                sendControl({
-                  type: 'mouse-up',
-                  button: e.button === 2 ? 'right' : e.button === 1 ? 'middle' : 'left',
-                  x: pt.x,
-                  y: pt.y,
-                });
-              }}
-              onWheel={(e) => {
-                const r = e.currentTarget.getBoundingClientRect();
-                const pt = normalizeVideoPointer(e.clientX, e.clientY, r, remoteFrameDims.w, remoteFrameDims.h);
-                sendControl({ type: 'mouse-wheel', deltaX: e.deltaX, deltaY: e.deltaY, x: pt.x, y: pt.y });
-              }}
-              onKeyDown={(e) => {
-                if (e.key === 'Escape' && document.fullscreenElement) return;
-                e.preventDefault();
-                sendControl({
-                  type: 'key-down',
-                  key: e.key,
-                  code: e.code,
-                  ctrl: e.ctrlKey,
-                  alt: e.altKey,
-                  shift: e.shiftKey,
-                  meta: e.metaKey,
-                });
-              }}
-              onKeyUp={(e) => {
-                if (e.key === 'Escape' && document.fullscreenElement) return;
-                e.preventDefault();
-                sendControl({ type: 'key-up', key: e.key, code: e.code });
-              }}
-              style={{ cursor: cursorOwner === 'host' || cursorBlocked ? BLOCKED_CURSOR_CSS : 'default' }}
-              className="w-full h-full object-contain select-none focus:outline-none"
-            />
-          ) : (
-            <video
-              ref={videoRef}
-              autoPlay
-              muted
-              playsInline
-              tabIndex={0}
-              onContextMenu={(e) => e.preventDefault()}
-              onMouseMove={(e) => {
-                const now = performance.now();
-                if (now - lastMouseMoveSentRef.current < 16) return;
-                lastMouseMoveSentRef.current = now;
-                const r = e.currentTarget.getBoundingClientRect();
-                const pt = normalizeVideoPointer(e.clientX, e.clientY, r, e.currentTarget.videoWidth, e.currentTarget.videoHeight);
-                sendControl({ type: 'mouse-move', x: pt.x, y: pt.y });
-              }}
-              onMouseDown={(e) => {
-                e.currentTarget.focus();
-                const r = e.currentTarget.getBoundingClientRect();
-                const pt = normalizeVideoPointer(e.clientX, e.clientY, r, e.currentTarget.videoWidth, e.currentTarget.videoHeight);
-                sendControl({
-                  type: 'mouse-down',
-                  button: e.button === 2 ? 'right' : e.button === 1 ? 'middle' : 'left',
-                  x: pt.x,
-                  y: pt.y,
-                });
-              }}
-              onMouseUp={(e) => {
-                const r = e.currentTarget.getBoundingClientRect();
-                const pt = normalizeVideoPointer(e.clientX, e.clientY, r, e.currentTarget.videoWidth, e.currentTarget.videoHeight);
-                sendControl({
-                  type: 'mouse-up',
-                  button: e.button === 2 ? 'right' : e.button === 1 ? 'middle' : 'left',
-                  x: pt.x,
-                  y: pt.y,
-                });
-              }}
-              onWheel={(e) => {
-                const r = e.currentTarget.getBoundingClientRect();
-                const pt = normalizeVideoPointer(e.clientX, e.clientY, r, e.currentTarget.videoWidth, e.currentTarget.videoHeight);
-                sendControl({ type: 'mouse-wheel', deltaX: e.deltaX, deltaY: e.deltaY, x: pt.x, y: pt.y });
-              }}
-              onKeyDown={(e) => {
-                if (e.key === 'Escape' && document.fullscreenElement) return;
-                e.preventDefault();
-                sendControl({
-                  type: 'key-down',
-                  key: e.key,
-                  code: e.code,
-                  ctrl: e.ctrlKey,
-                  alt: e.altKey,
-                  shift: e.shiftKey,
-                  meta: e.metaKey,
-                });
-              }}
-              onKeyUp={(e) => {
-                if (e.key === 'Escape' && document.fullscreenElement) return;
-                e.preventDefault();
-                sendControl({ type: 'key-up', key: e.key, code: e.code });
-              }}
-              className="w-full h-full object-contain cursor-default focus:outline-none"
-            />
-          )}
-
-          {toastText && (
-            <div className="absolute bottom-5 left-1/2 -translate-x-1/2 rounded-full bg-white/95 text-[#1D1D1F] px-4 py-2 text-xs font-medium shadow-xl">
-              {toastText}
-            </div>
-          )}
-
-          {chatOpen && (
-            <div className="absolute right-4 top-4 bottom-4 w-80 rounded-2xl bg-white/95 text-[#1D1D1F] shadow-2xl flex flex-col overflow-hidden">
-              <div className="px-4 py-3 border-b border-black/5 flex items-center justify-between text-xs font-semibold">
-                <span>Sohbet & Dosyalar</span>
-                <button onClick={() => setChatOpen(false)}>
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
-              <div className="flex-1 overflow-y-auto p-3.5 space-y-3 text-xs">
-                {chatLogs.map((c) => (
-                  <div key={c.id} className={`flex flex-col ${c.isMe ? 'items-end' : 'items-start'}`}>
-                    <div className="flex items-center gap-1.5 text-[10px] text-[#86868B] mb-1 px-1">
-                      <span className="font-medium">{c.sender}</span>
-                      <span>·</span>
-                      <span>{c.timestamp}</span>
-                    </div>
-                    <div
-                      style={c.isMe ? { backgroundColor: branding.accentColor } : undefined}
-                      className={`max-w-[88%] px-3.5 py-2 shadow-sm ${
-                        c.isMe
-                          ? 'text-white rounded-[18px] rounded-br-[5px]'
-                          : 'bg-[#E9E9EB] text-[#1D1D1F] rounded-[18px] rounded-bl-[5px]'
-                      }`}
-                    >
-                      {c.text && <p className="text-[13px] leading-snug break-words">{c.text}</p>}
-                      {c.file && (
-                        <div className={`mt-1 flex items-center justify-between gap-2 rounded-xl p-2 ${c.isMe ? 'bg-black/20' : 'bg-white border border-black/5'}`}>
-                          <div className="flex items-center gap-1.5 min-w-0">
-                            <FileText className={`w-3.5 h-3.5 shrink-0 ${c.isMe ? 'text-white' : 'text-[#0071E3]'}`} />
-                            <div className="min-w-0">
-                              <div className="font-medium truncate">{c.file.name}</div>
-                              <div className={`text-[10px] ${c.isMe ? 'text-white/75' : 'text-[#86868B]'}`}>{formatBytes(c.file.size)}</div>
-                            </div>
-                          </div>
-                          <button
-                            onClick={() => downloadChatFile(c.file!)}
-                            className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[10px] font-semibold shrink-0 ${c.isMe ? 'bg-white text-[#1D1D1F]' : 'bg-[#0071E3] text-white'}`}
-                          >
-                            <Download className="w-3 h-3" /> İndir
-                          </button>
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                ))}
-              </div>
-              <form onSubmit={sendChat} className="p-2 border-t border-black/5 flex items-center gap-1.5">
-                <label className="cursor-pointer rounded-xl bg-[#F5F5F7] p-2 text-[#6E6E73] hover:text-black">
-                  <Paperclip className="w-3.5 h-3.5" />
-                  <input
-                    type="file"
-                    onChange={(e) => {
-                      const f = e.target.files?.[0];
-                      if (f) sendFile(f, 'chat');
-                      e.target.value = '';
-                    }}
-                    className="hidden"
-                  />
-                </label>
-                <input
-                  value={chatInput}
-                  onChange={(e) => setChatInput(e.target.value)}
-                  placeholder="Mesaj..."
-                  className="flex-1 apple-input px-3 py-1.5 text-xs"
-                />
-                <button
-                  type="submit"
-                  style={{ backgroundColor: branding.accentColor }}
-                  className="rounded-xl text-white px-2.5 py-1.5"
-                >
-                  <Send className="w-3.5 h-3.5" />
-                </button>
-              </form>
-            </div>
-          )}
-        </div>
-      </div>
-    );
-  }
-
   return (
     <div className="h-screen overflow-hidden flex flex-col bg-[#F5F5F7] dark:bg-[#0D0D10] text-[#1D1D1F] dark:text-[#F5F5F7] transition-colors duration-150">
-      {/* Üst Çubuk */}
-      <header className="px-4 h-12 shrink-0 bg-white/80 dark:bg-[#16161B]/90 backdrop-blur-xl border-b border-black/[0.06] dark:border-white/[0.08] flex items-center justify-between">
+      {/* Üst Çubuk (yalnızca Ana Ekran / Müşteriler sekmesi açıkken tam gösterilir) */}
+      <header
+        style={{ display: activeTabId === 'home' ? 'flex' : 'none' }}
+        className="px-4 h-12 shrink-0 bg-white/80 dark:bg-[#16161B]/90 backdrop-blur-xl border-b border-black/[0.06] dark:border-white/[0.08] items-center justify-between"
+      >
         <div className="flex items-center gap-3">
           {proMode ? (
             <div className="h-8 w-8 rounded-xl bg-[#141524] border border-white/15 flex items-center justify-center p-1.5 shadow-sm">
@@ -2437,9 +2041,82 @@ export default function App() {
         </div>
       </header>
 
+      {/* Çoklu Sekme Çubuğu (Normal ve Professional Mod) */}
+      {viewerTabs.length > 0 && (
+        <div className="shrink-0 h-9 px-3 bg-[#EBEBF0] dark:bg-[#101015] border-b border-black/[0.08] dark:border-white/[0.08] flex items-center gap-1.5 overflow-x-auto">
+          <button
+            type="button"
+            onClick={() => setActiveTabId('home')}
+            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1 text-xs font-medium shrink-0 transition ${
+              activeTabId === 'home'
+                ? 'bg-white dark:bg-[#1E1E26] text-[#1D1D1F] dark:text-white shadow-sm'
+                : 'text-[#6E6E73] dark:text-[#A1A1A6] hover:bg-black/5 dark:hover:bg-white/5'
+            }`}
+          >
+            <Monitor className="w-3.5 h-3.5" />
+            <span>{proMode ? 'Müşteriler & Cihazlar' : 'Ana Ekran'}</span>
+          </button>
+
+          {viewerTabs.map((tab) => {
+            const isTabActive = activeTabId === tab.tabId;
+            return (
+              <div
+                key={tab.tabId}
+                onClick={() => setActiveTabId(tab.tabId)}
+                className={`group inline-flex items-center gap-2 rounded-lg pl-2.5 pr-1.5 py-1 text-xs font-medium max-w-[230px] shrink-0 cursor-pointer transition select-none ${
+                  isTabActive
+                    ? 'bg-white dark:bg-[#1E1E26] text-[#1D1D1F] dark:text-white shadow-sm'
+                    : 'text-[#6E6E73] dark:text-[#A1A1A6] hover:bg-black/5 dark:hover:bg-white/5'
+                }`}
+              >
+                <span
+                  className={`h-2 w-2 rounded-full shrink-0 ${
+                    tab.status === 'active'
+                      ? 'bg-[#34C759]'
+                      : 'bg-[#FF9500] animate-pulse'
+                  }`}
+                />
+                <span className="truncate">{tab.label}</span>
+                {tab.unreadChat > 0 && (
+                  <span className="rounded-full bg-[#0071E3] text-white px-1.5 text-[10px] leading-tight">
+                    {tab.unreadChat}
+                  </span>
+                )}
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    const h = viewerHandlesRef.current.get(tab.tabId);
+                    if (h) h.disconnect();
+                    else {
+                      setViewerTabs((prev) => prev.filter((x) => x.tabId !== tab.tabId));
+                      if (activeTabIdRef.current === tab.tabId) setActiveTabId('home');
+                    }
+                  }}
+                  title="Sekmeyi kapat"
+                  className="rounded-md p-0.5 text-[#86868B] hover:bg-black/10 dark:hover:bg-white/10 hover:text-[#FF3B30] transition"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              </div>
+            );
+          })}
+
+          <button
+            type="button"
+            onClick={() => setActiveTabId('home')}
+            title="Yeni bağlantı sekmesi aç"
+            className="inline-flex items-center justify-center rounded-lg p-1 text-[#6E6E73] dark:text-[#A1A1A6] hover:bg-black/5 dark:hover:bg-white/10 transition shrink-0"
+          >
+            <Plus className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
       {/* Ana İçerik */}
       <main
-        className={`flex-1 min-h-0 w-full mx-auto px-3 py-3 flex flex-col gap-3 overflow-y-auto ${
+        style={{ display: activeTabId === 'home' ? 'flex' : 'none' }}
+        className={`flex-1 min-h-0 w-full mx-auto px-3 py-3 flex-col gap-3 overflow-y-auto ${
           proMode ? 'max-w-none' : 'max-w-6xl'
         }`}
       >
@@ -2459,9 +2136,9 @@ export default function App() {
             <ProWorkspacePage
               apiBaseUrl={branding.serverUrl || 'https://aysdesk.com'}
               isDesktopPro={true}
-              onConnect={(id, pass) => {
+              onConnect={(id, pass, label) => {
                 setTargetId(formatAysId(id));
-                handleConnect(undefined, id, pass);
+                handleConnect(undefined, id, pass, label);
               }}
             />
           ) : (
@@ -2605,11 +2282,11 @@ export default function App() {
 
             <button
               type="submit"
-              disabled={!wsConnected || Boolean(pendingOutgoing)}
+              disabled={!wsConnected}
               style={{ backgroundColor: branding.accentColor }}
               className="mt-4 w-full rounded-full text-white py-2.5 text-sm font-medium shadow-sm hover:opacity-95 disabled:opacity-50 transition"
             >
-              {pendingOutgoing ? 'Bağlantı İsteği Gönderildi...' : 'Bağlan'}
+              Bağlan
             </button>
           </form>
         </div>
@@ -2884,7 +2561,7 @@ export default function App() {
                             onClick={() => {
                               setTargetId(formatAysId(d.id));
                             }}
-                            onDoubleClick={() => handleConnect(undefined, d.id, d.password)}
+                            onDoubleClick={() => handleConnect(undefined, d.id, d.password, d.alias)}
                             title="Bağlanmak için çift tıklayın"
                             className="text-left min-w-0 flex-1 select-none"
                           >
@@ -3084,7 +2761,42 @@ export default function App() {
         )}
       </main>
 
-      {toastText && (
+      {viewerTabs.map((tab) => (
+        <ViewerSessionView
+          key={tab.tabId}
+          tabId={tab.tabId}
+          targetId={tab.targetId}
+          initialLabel={tab.label !== formatAysId(tab.targetId) ? tab.label : undefined}
+          initialPassword={tab.password}
+          isActive={activeTabId === tab.tabId}
+          branding={branding}
+          effectiveDisplayName={effectiveDisplayName}
+          avatarDataUrl={avatarDataUrl}
+          proToken={tab.proToken}
+          wsConnected={wsConnected}
+          iceServers={iceRef.current}
+          hostname={hostname}
+          sendSignal={sendSignal}
+          onRememberDevice={rememberDevice}
+          onTabMetaChange={(tid, patch) => {
+            setViewerTabs((prev) =>
+              prev.map((x) => (x.tabId === tid ? { ...x, ...patch } : x)),
+            );
+          }}
+          onClosed={(tid, reason) => {
+            const remaining = viewerTabsRef.current.filter((x) => x.tabId !== tid);
+            setViewerTabs(remaining);
+            if (activeTabIdRef.current === tid) {
+              setActiveTabId(remaining.length > 0 ? remaining[remaining.length - 1].tabId : 'home');
+            }
+            if (reason) setDisconnectAlert(reason);
+          }}
+          showToast={showToast}
+          registerHandle={registerViewerHandle}
+        />
+      ))}
+
+      {toastText && activeTabId === 'home' && (
         <div className="fixed bottom-14 left-1/2 -translate-x-1/2 rounded-full bg-[#1D1D1F] text-white px-4 py-2 text-xs font-medium shadow-xl">
           {toastText}
         </div>
@@ -3424,116 +3136,6 @@ export default function App() {
               </div>
             </div>
           </form>
-        </div>
-      )}
-
-      {/* Giden Bağlantı İsteği — Onay Bekleniyor + Şifre + Ön Sohbet Modalı */}
-      {pendingOutgoing && (
-        <div className="fixed inset-0 z-50 bg-black/35 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="w-full max-w-md rounded-[26px] bg-white p-6 shadow-2xl space-y-4">
-            <div className="flex items-center gap-3">
-              {pendingOutgoing.targetAvatar ? (
-                <img src={pendingOutgoing.targetAvatar} alt="" className="h-11 w-11 rounded-full object-cover border border-black/10" />
-              ) : (
-                <div className="h-11 w-11 rounded-full bg-[#0071E3]/12 flex items-center justify-center">
-                  <div className="h-5 w-5 rounded-full border-2 border-[#0071E3] border-t-transparent animate-spin" />
-                </div>
-              )}
-              <div className="min-w-0 flex-1">
-                <h3 className="text-base font-semibold truncate">
-                  {pendingOutgoing.autoConnecting ? 'Bağlantı Kuruluyor...' : 'Onay Bekleniyor...'}
-                </h3>
-                <p className="text-xs text-[#6E6E73] truncate">
-                  {pendingOutgoing.targetName} ({formatAysId(pendingOutgoing.targetId)})
-                </p>
-              </div>
-            </div>
-
-            {pendingOutgoing.autoConnecting ? (
-              <div className="rounded-2xl bg-[#F5F5F7] px-4 py-3 text-xs text-[#6E6E73]">
-                Kayıtlı erişim şifresi ile güvenli uzak masaüstü oturumu başlatılıyor...
-              </div>
-            ) : (
-            <>
-            <form onSubmit={handleSubmitModalPassword} className="rounded-2xl bg-[#F5F5F7] p-3.5 space-y-2">
-              <label className="block text-[11px] font-medium text-[#6E6E73]">
-                Şifre ile hemen bağlan (varsa gözetimsiz şifreyi girin):
-              </label>
-              <div className="flex items-center gap-2">
-                <input
-                  type="password"
-                  value={modalPassword}
-                  onChange={(e) => setModalPassword(e.target.value)}
-                  placeholder="Gözetimsiz şifre..."
-                  className="flex-1 apple-input bg-white px-3 py-1.5 text-xs"
-                />
-                <button
-                  type="submit"
-                  disabled={!pendingOutgoing.sessionId || !modalPassword}
-                  style={{ backgroundColor: branding.accentColor }}
-                  className="rounded-full text-white px-3.5 py-1.5 text-xs font-medium shrink-0 disabled:opacity-50"
-                >
-                  Şifreyle Gir
-                </button>
-              </div>
-              {modalPasswordErr && <p className="text-[11px] text-[#D70015]">{modalPasswordErr}</p>}
-            </form>
-
-            {/* Bekleme Sırasında Canlı Sohbet */}
-            <div className="rounded-2xl bg-[#F5F5F7] p-3 space-y-2">
-              <div className="text-[11px] font-semibold text-[#6E6E73] flex items-center gap-1.5">
-                <MessageSquare className="w-3.5 h-3.5 text-[#0071E3]" /> Sohbet
-              </div>
-              <div className="max-h-32 overflow-y-auto space-y-1.5 text-xs">
-                {preChatLogs.length === 0 ? (
-                  <p className="text-[11px] text-[#86868B] text-center py-2">
-                    Onay beklerken karşı tarafa mesaj yazabilirsiniz.
-                  </p>
-                ) : (
-                  preChatLogs.map((c) => (
-                    <div key={c.id} className={`flex flex-col ${c.isMe ? 'items-end' : 'items-start'}`}>
-                      <div
-                        className={`max-w-[85%] px-3 py-1.5 rounded-2xl text-xs ${
-                          c.isMe ? 'bg-[#0071E3] text-white' : 'bg-white text-[#1D1D1F] border border-black/5'
-                        }`}
-                      >
-                        {c.text}
-                      </div>
-                    </div>
-                  ))
-                )}
-              </div>
-              <form
-                onSubmit={(e) => sendPreChat(e, pendingOutgoing.sessionId, pendingOutgoing.targetId)}
-                className="flex items-center gap-1.5"
-              >
-                <input
-                  value={preChatInput}
-                  onChange={(e) => setPreChatInput(e.target.value)}
-                  placeholder="Mesaj yaz..."
-                  className="flex-1 apple-input bg-white px-3 py-1.5 text-xs"
-                />
-                <button
-                  type="submit"
-                  disabled={!pendingOutgoing.sessionId}
-                  style={{ backgroundColor: branding.accentColor }}
-                  className="rounded-full text-white p-1.5 disabled:opacity-40"
-                >
-                  <Send className="w-3.5 h-3.5" />
-                </button>
-              </form>
-            </div>
-            </>
-            )}
-
-            <button
-              type="button"
-              onClick={handleCancelOutgoing}
-              className="w-full rounded-full bg-[#FF3B30]/12 hover:bg-[#FF3B30]/20 text-[#D70015] py-2.5 text-xs font-semibold transition"
-            >
-              İsteği İptal Et
-            </button>
-          </div>
         </div>
       )}
 
