@@ -1189,8 +1189,18 @@ export default function App() {
       setIncoming(null);
       setStatusText(`Aktif oturum · ${req.requesterName} (${formatAysId(req.fromId)}) bağlı`);
       const peerLabel = req.requesterName || formatAysId(req.fromId);
-      window.aysDesktop?.startRemoteCursor(peerLabel);
-      window.aysDesktop?.openHostToolbar(peerLabel, permsRef.current.controlInput);
+      // İki WebView2 overlay penceresini aynı anda değil sırayla aç (WebView2 COM STA deadlock koruması)
+      void (async () => {
+        try {
+          await window.aysDesktop?.startRemoteCursor(peerLabel);
+          await new Promise((r) => setTimeout(r, 120));
+          if (sessionIdRef.current === req.sessionId) {
+            await window.aysDesktop?.openHostToolbar(peerLabel, permsRef.current.controlInput);
+          }
+        } catch {
+          // ignore overlay errors
+        }
+      })();
 
       const pc = createPc(req.fromId, req.sessionId);
       if (stream) {

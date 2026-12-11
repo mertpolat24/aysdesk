@@ -303,8 +303,9 @@ mod win {
 
     pub fn wake_display() {
         unsafe {
+            // SendMessageW(HWND_BROADCAST, ...) ana UI thread'inde deadlock'a yol açtığı için kullanılmaz.
+            // SetThreadExecutionState + minimal mouse_event ekranı uyandırmak için yeterlidir ve asla kilitlemez.
             SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED);
-            SendMessageW(0xffff as *mut _, 0x0112, 0xf170, -1);
             mouse_event(MOUSEEVENTF_MOVE, 1, 0, 0, 0);
             mouse_event(MOUSEEVENTF_MOVE, -1, 0, 0, 0);
         }

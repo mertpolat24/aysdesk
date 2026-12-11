@@ -400,8 +400,8 @@ fn save_clipboard_file(batch_id: String, file_name: String, data_base64: String)
 }
 
 #[tauri::command]
-fn wake_display() {
-    win_input::wake_display();
+async fn wake_display() {
+    let _ = tokio::task::spawn_blocking(win_input::wake_display).await;
 }
 
 #[tauri::command]
