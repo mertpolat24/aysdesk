@@ -43,7 +43,9 @@ jobs:
             cd /opt/aysdesk/repo
             git fetch origin main
             git reset --hard origin/main
-            docker compose -f /opt/aysdesk/docker-compose.yml up -d --build
+            IMG_NAME="$(docker compose -f /opt/aysdesk/docker-compose.yml config --images | head -n 1)"
+            docker build --network=host -f /opt/aysdesk/repo/deploy/Dockerfile.server -t "$IMG_NAME" /opt/aysdesk/repo
+            docker compose -f /opt/aysdesk/docker-compose.yml up -d --no-build --force-recreate
             docker image prune -f
             docker builder prune -f --keep-storage=2GB || true
             sleep 2
