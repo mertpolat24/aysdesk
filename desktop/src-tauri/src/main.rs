@@ -150,7 +150,58 @@ fn pending_uri_file_path() -> Option<std::path::PathBuf> {
     let base = dirs::data_local_dir()?;
     let dir = base.join("AysDesk");
     let _ = fs::create_dir_all(&dir);
-    Some(dir.join("pending_uri.txt"))
+    let name = if detect_pro_mode() {
+        "pending_uri_pro.txt"
+    } else {
+        "pending_uri.txt"
+    };
+    Some(dir.join(name))
+}
+
+fn build_pro_icon() -> tauri::image::Image<'static> {
+    const SIZE: u32 = 32;
+    let mut rgba = vec![0u8; (SIZE * SIZE * 4) as usize];
+    for y in 0..SIZE {
+        for x in 0..SIZE {
+            let idx = ((y * SIZE + x) * 4) as usize;
+            // Yuvarlak köşeli kare (#5856D6 -> #3B37B8 dikey degrade)
+            let dx = if x < 6 { 6 - x } else if x > 25 { x - 25 } else { 0 };
+            let dy = if y < 6 { 6 - y } else if y > 25 { y - 25 } else { 0 };
+            if dx * dx + dy * dy > 36 {
+                continue;
+            }
+            let r = (88u32.saturating_sub(y)).min(255) as u8;
+            let g = (86u32.saturating_sub(y)).min(255) as u8;
+            let b = (218u32.saturating_sub(y / 2)).min(255) as u8;
+            rgba[idx] = r;
+            rgba[idx + 1] = g;
+            rgba[idx + 2] = b;
+            rgba[idx + 3] = 255;
+
+            // Beyaz keskin "P" harfi
+            let in_stem = (9..=12).contains(&x) && (7..=24).contains(&y);
+            let in_top = (12..=20).contains(&x) && (7..=10).contains(&y);
+            let in_mid = (12..=20).contains(&x) && (14..=17).contains(&y);
+            let in_arc = (19..=22).contains(&x) && (8..=16).contains(&y);
+            if in_stem || in_top || in_mid || in_arc {
+                rgba[idx] = 255;
+                rgba[idx + 1] = 255;
+                rgba[idx + 2] = 255;
+                rgba[idx + 3] = 255;
+            }
+
+            // Sağ alt köşede parlak zümrüt yeşili Pro rozeti
+            let bx = x as i32 - 24;
+            let by = y as i32 - 24;
+            if bx * bx + by * by <= 16 {
+                rgba[idx] = 16;
+                rgba[idx + 1] = 185;
+                rgba[idx + 2] = 129;
+                rgba[idx + 3] = 255;
+            }
+        }
+    }
+    tauri::image::Image::new_owned(rgba, SIZE, SIZE)
 }
 
 #[cfg(windows)]
@@ -691,8 +742,13 @@ fn ensure_single_instance() -> bool {
         CreateMutexW, OpenEventW, SetEvent, EVENT_MODIFY_STATE,
     };
 
-    let mutex_name: Vec<u16> = "Local\\AysDesk_SingleInstance_Mutex\0".encode_utf16().collect();
-    let event_name: Vec<u16> = "Local\\AysDesk_ShowWindow_Event\0".encode_utf16().collect();
+    let (mutex_str, event_str) = if detect_pro_mode() {
+        ("Local\\AysDeskPro_SingleInstance_Mutex\0", "Local\\AysDeskPro_ShowWindow_Event\0")
+    } else {
+        ("Local\\AysDesk_SingleInstance_Mutex\0", "Local\\AysDesk_ShowWindow_Event\0")
+    };
+    let mutex_name: Vec<u16> = mutex_str.encode_utf16().collect();
+    let event_name: Vec<u16> = event_str.encode_utf16().collect();
     unsafe {
         let h = CreateMutexW(null_mut(), 0, mutex_name.as_ptr());
         if !h.is_null() && GetLastError() == ERROR_ALREADY_EXISTS {
@@ -720,7 +776,12 @@ fn start_show_window_listener(app: AppHandle) {
     use windows_sys::Win32::System::Threading::{CreateEventW, WaitForSingleObject, INFINITE};
 
     std::thread::spawn(move || {
-        let event_name: Vec<u16> = "Local\\AysDesk_ShowWindow_Event\0".encode_utf16().collect();
+        let event_str = if detect_pro_mode() {
+            "Local\\AysDeskPro_ShowWindow_Event\0"
+        } else {
+            "Local\\AysDesk_ShowWindow_Event\0"
+        };
+        let event_name: Vec<u16> = event_str.encode_utf16().collect();
         unsafe {
             let ev = CreateEventW(null_mut(), 0, 0, event_name.as_ptr());
             if ev.is_null() {
@@ -758,18 +819,22 @@ fn main() {
         .setup(|app| {
             let branding = load_effective_branding();
             let start_bg = std::env::args().any(|a| a == "--background");
+            let pro_mode = detect_pro_mode();
+            let pro_icon = if pro_mode { Some(build_pro_icon()) } else { None };
             if let Some(w) = app.get_webview_window("main") {
                 #[cfg(windows)]
                 if let Ok(hwnd) = w.hwnd() {
                     win_input::set_main_app_hwnd(hwnd.0 as isize);
                 }
-                let pro_mode = detect_pro_mode();
                 let title = if pro_mode {
                     format!("AysDesk Professional — {}", branding.powered_by_text)
                 } else {
                     format!("{} — {}", branding.app_name, branding.powered_by_text)
                 };
                 let _ = w.set_title(&title);
+                if let Some(ref ic) = pro_icon {
+                    let _ = w.set_icon(ic.clone());
+                }
                 let _ = w.unmaximize();
                 if pro_mode {
                     let _ = w.set_size(LogicalSize::new(1040.0, 680.0));
@@ -782,13 +847,24 @@ fn main() {
                 }
             }
 
-            // Sistem tepsisi (sağ alt bildirim alanı / arka plan servisi)
-            let show_item = MenuItem::with_id(app, "show", "AysDesk'i Göster", true, None::<&str>)?;
+            // Sistem tepsisi (sağ alt bildirim alanı / arka plan servisi — Standart ve Pro ayrı)
+            let show_label = if pro_mode {
+                "AysDesk Professional'ı Göster"
+            } else {
+                "AysDesk'i Göster"
+            };
+            let tray_id = if pro_mode { "aysdesk-pro-tray" } else { "aysdesk-tray" };
+            let tray_tooltip = if pro_mode {
+                format!("AysDesk Professional — {}", branding.powered_by_text)
+            } else {
+                format!("{} — {}", branding.app_name, branding.powered_by_text)
+            };
+            let show_item = MenuItem::with_id(app, "show", show_label, true, None::<&str>)?;
             let quit_item = MenuItem::with_id(app, "quit", "Çıkış", true, None::<&str>)?;
             let tray_menu = Menu::with_items(app, &[&show_item, &quit_item])?;
 
-            let mut tray_builder = TrayIconBuilder::with_id("aysdesk-tray")
-                .tooltip(format!("{} — {}", branding.app_name, branding.powered_by_text))
+            let mut tray_builder = TrayIconBuilder::with_id(tray_id)
+                .tooltip(tray_tooltip)
                 .menu(&tray_menu)
                 .show_menu_on_left_click(false)
                 .on_menu_event(|app, event| match event.id.as_ref() {
@@ -826,7 +902,9 @@ fn main() {
                         }
                     }
                 });
-            if let Some(icon) = app.default_window_icon() {
+            if let Some(ic) = pro_icon {
+                tray_builder = tray_builder.icon(ic);
+            } else if let Some(icon) = app.default_window_icon() {
                 tray_builder = tray_builder.icon(icon.clone());
             }
             let _ = tray_builder.build(app)?;
