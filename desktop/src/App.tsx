@@ -258,12 +258,13 @@ export default function App() {
     fullName: string;
     email: string;
     orgName: string;
+    role?: string;
   } | null>(() => {
     try {
       const raw = localStorage.getItem('aysdesk_pro_session_v1');
       if (!raw) return null;
       const p = JSON.parse(raw) as {
-        user?: { fullName?: string; email?: string };
+        user?: { fullName?: string; email?: string; role?: string };
         organization?: { name?: string };
       };
       if (p?.user?.email) {
@@ -271,6 +272,7 @@ export default function App() {
           fullName: p.user.fullName || p.user.email,
           email: p.user.email,
           orgName: p.organization?.name || '',
+          role: p.user.role,
         };
       }
     } catch {
@@ -459,12 +461,13 @@ export default function App() {
       if (v) setProMode(true);
     });
     const onProSession = (ev: Event) => {
-      const detail = (ev as CustomEvent<{ user?: { fullName?: string; email?: string }; organization?: { name?: string } } | null>).detail;
+      const detail = (ev as CustomEvent<{ user?: { fullName?: string; email?: string; role?: string }; organization?: { name?: string } } | null>).detail;
       if (detail?.user?.email) {
         setProUserBanner({
           fullName: detail.user.fullName || detail.user.email,
           email: detail.user.email,
           orgName: detail.organization?.name || '',
+          role: detail.user.role,
         });
       } else {
         setProUserBanner(null);
@@ -2917,7 +2920,65 @@ export default function App() {
       </footer>
 
       {/* Ayarlar Modalı */}
-      {settingsOpen && (
+      {settingsOpen && proMode && (
+        <div className="fixed inset-0 z-50 bg-black/30 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="w-full max-w-md rounded-[24px] bg-white dark:bg-[#1C1C24] p-6 shadow-2xl space-y-4 border border-black/10 dark:border-white/10">
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-semibold">AysDesk Professional Profili</h3>
+              <button type="button" onClick={() => setSettingsOpen(false)}>
+                <X className="w-4 h-4 text-[#86868B]" />
+              </button>
+            </div>
+
+            {proUserBanner ? (
+              <div className="rounded-2xl bg-[#F5F5F7] dark:bg-white/[0.05] p-4 space-y-2.5 text-xs">
+                <div className="flex items-center gap-3">
+                  <div className="h-11 w-11 rounded-full bg-[#5856D6] text-white flex items-center justify-center font-bold text-base shrink-0">
+                    {proUserBanner.fullName.charAt(0).toUpperCase()}
+                  </div>
+                  <div className="min-w-0">
+                    <div className="text-sm font-bold truncate">{proUserBanner.fullName}</div>
+                    <div className="text-[#6E6E73] dark:text-[#A1A1A6] truncate">{proUserBanner.email}</div>
+                  </div>
+                </div>
+                <div className="pt-2 border-t border-black/10 dark:border-white/10 grid grid-cols-2 gap-2">
+                  <div>
+                    <div className="text-[10px] text-[#86868B]">Organizasyon</div>
+                    <div className="font-semibold">{proUserBanner.orgName || '-'}</div>
+                  </div>
+                  <div>
+                    <div className="text-[10px] text-[#86868B]">Rol</div>
+                    <div className="font-semibold">
+                      {proUserBanner.role === 'owner'
+                        ? 'Sahip (Owner)'
+                        : proUserBanner.role === 'admin'
+                          ? 'Yönetici (Admin)'
+                          : 'Destek Uzmanı'}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <div className="rounded-2xl bg-[#F5F5F7] dark:bg-white/[0.05] p-4 text-xs text-[#6E6E73] dark:text-[#A1A1A6]">
+                Henüz oturum açılmadı. Giriş ekranından kurumsal hesabınızla oturum açabilirsiniz.
+              </div>
+            )}
+
+            <div className="flex items-center justify-between pt-2">
+              <span className="text-[11px] text-[#8E8E93]">v{appVersion || '2.2.5'}</span>
+              <button
+                type="button"
+                onClick={() => setSettingsOpen(false)}
+                className="rounded-full bg-[#5856D6] text-white px-4 py-1.5 text-xs font-semibold"
+              >
+                Kapat
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {settingsOpen && !proMode && (
         <div className="fixed inset-0 z-50 bg-black/30 backdrop-blur-sm flex items-center justify-center p-4">
           <form
             onSubmit={saveSettings}

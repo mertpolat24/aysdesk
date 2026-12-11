@@ -588,6 +588,30 @@ export function registerProAndIntegrationRoutes(app: Express, deps: ProRoutesDep
     res.json({ ok: true, deleted });
   });
 
+  app.get('/api/v1/integration/enroll-links/:code', requireIntegrationKey, (req: IntegrationRequest, res) => {
+    const code = String(req.params.code || '').trim().toUpperCase();
+    const links = listOrganizationEnrollLinks(req.integrationOrg!.id, 200);
+    const link = links.find((l) => l.code === code);
+    if (!link) {
+      res.status(404).json({ found: false });
+      return;
+    }
+    const devices = listOrganizationDevices(req.integrationOrg!.id);
+    const device = link.enrolledAysDeskId
+      ? devices.find((d) => d.aysDeskId === link.enrolledAysDeskId)
+      : undefined;
+    res.json({
+      found: true,
+      code: link.code,
+      usedAt: link.usedAt || null,
+      enrolledAysDeskId: link.enrolledAysDeskId || null,
+      machineAlias: device?.machineAlias || link.machineAlias,
+      machineName: device?.machineName || null,
+      windowsUser: device?.windowsUser || null,
+      appVersion: device?.appVersion || null,
+    });
+  });
+
   const handlePeersStatus = (req: IntegrationRequest, res: Response) => {
     const ids = Array.isArray((req.body as { ids?: unknown })?.ids)
       ? (req.body as { ids: unknown[] }).ids.map((x) => normalizeAysId(String(x || ''))).filter(Boolean)
