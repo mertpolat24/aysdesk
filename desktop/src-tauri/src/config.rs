@@ -288,3 +288,16 @@ pub fn get_stable_device_id() -> String {
     let _ = fs::write(&id_file, &generated);
     generated
 }
+
+/// AysDesk Professional için aynı bilgisayarda Standart AysDesk ile ID çakışmasını önleyen ayrı kalıcı 9 haneli ID.
+pub fn get_pro_device_id() -> String {
+    #[cfg(windows)]
+    if let Some(guid) = read_windows_machine_guid() {
+        return fnv1a_nine_digit(&format!("AYSDESK-PRO-V2-{}", guid));
+    }
+    let host = hostname::get()
+        .ok()
+        .and_then(|s| s.into_string().ok())
+        .unwrap_or_else(|| "aysdesk-pro".into());
+    fnv1a_nine_digit(&format!("AYSDESK-PRO-HOST-{}", host))
+}

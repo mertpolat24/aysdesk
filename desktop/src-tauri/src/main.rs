@@ -61,7 +61,11 @@ fn get_branding() -> BrandingConfig {
 
 #[tauri::command]
 fn get_device_id() -> String {
-    config::get_stable_device_id()
+    if detect_pro_mode() {
+        config::get_pro_device_id()
+    } else {
+        config::get_stable_device_id()
+    }
 }
 
 #[tauri::command]
