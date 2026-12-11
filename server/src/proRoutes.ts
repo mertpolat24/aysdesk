@@ -7,6 +7,7 @@ import {
   deleteOrganizationDevice,
   deleteOrganizationFolder,
   deleteOrganizationUser,
+  deleteProEnrollLink,
   ensureBootstrapOrganization,
   ensureFolder,
   findOrganizationByApiKey,
@@ -234,7 +235,7 @@ export function registerProAndIntegrationRoutes(app: Express, deps: ProRoutesDep
     res.json(folder);
   });
 
-  app.delete('/api/pro/folders/:id', requireProAuth, requireAdmin, (req: AuthedProRequest, res) => {
+  app.delete('/api/pro/folders/:id', requireProAuth, (req: AuthedProRequest, res) => {
     const ok = deleteOrganizationFolder(req.proOrg!.id, String(req.params.id || ''));
     if (!ok) {
       res.status(404).json({ error: 'Klasör bulunamadı.' });
@@ -326,6 +327,15 @@ export function registerProAndIntegrationRoutes(app: Express, deps: ProRoutesDep
     });
   });
 
+  app.delete('/api/pro/enroll-links/:code', requireProAuth, (req: AuthedProRequest, res) => {
+    const ok = deleteProEnrollLink(req.proOrg!.id, String(req.params.code || ''));
+    if (!ok) {
+      res.status(404).json({ error: 'İndirme linki bulunamadı.' });
+      return;
+    }
+    res.json({ ok: true });
+  });
+
   // Ekip / Kullanıcı Yönetimi (Admin & Owner)
   app.get('/api/pro/users', requireProAuth, requireAdmin, (req: AuthedProRequest, res) => {
     const users = listOrganizationUsers(req.proOrg!.id).map(sanitizeUser);
@@ -407,6 +417,71 @@ export function registerProAndIntegrationRoutes(app: Express, deps: ProRoutesDep
       webhookUrl: updated.webhookUrl,
       webhookSecret: updated.webhookSecret,
     });
+  });
+
+  app.post('/api/pro/org/integration/test', requireProAuth, requireAdmin, async (req: AuthedProRequest, res) => {
+    const org = getOrganizationById(req.proOrg!.id)!;
+    const body = req.body as { webhookUrl?: string; webhookSecret?: string };
+    const targetUrl = (body?.webhookUrl ?? org.webhookUrl ?? '').trim();
+    const secret = (body?.webhookSecret ?? org.webhookSecret ?? org.apiKey ?? '').trim();
+
+    if (!targetUrl) {
+      res.status(400).json({ ok: false, message: 'Test etmek için önce geçerli bir Webhook URL girin.' });
+      return;
+    }
+
+    const started = Date.now();
+    try {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (secret) {
+        headers['X-AysDesk-Integration-Key'] = secret;
+      }
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 8000);
+      const upstream = await fetch(targetUrl, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ ping: true }),
+        signal: controller.signal,
+      });
+      clearTimeout(timeout);
+      const latencyMs = Date.now() - started;
+      const text = await upstream.text();
+      let parsedMsg = '';
+      try {
+        const j = JSON.parse(text) as { message?: string; error?: string };
+        parsedMsg = j.message || j.error || '';
+      } catch {
+        parsedMsg = text.slice(0, 180);
+      }
+
+      if (upstream.ok) {
+        res.json({
+          ok: true,
+          status: upstream.status,
+          latencyMs,
+          message: parsedMsg || `Bağlantı başarılı (HTTP ${upstream.status}, ${latencyMs} ms).`,
+        });
+      } else {
+        res.json({
+          ok: false,
+          status: upstream.status,
+          latencyMs,
+          message: parsedMsg || `Hedef sunucu hata döndü (HTTP ${upstream.status}).`,
+        });
+      }
+    } catch (err) {
+      const latencyMs = Date.now() - started;
+      res.json({
+        ok: false,
+        status: 0,
+        latencyMs,
+        message:
+          err instanceof Error && err.name === 'AbortError'
+            ? 'Bağlantı zaman aşımına uğradı (8 sn).'
+            : 'Webhook adresine ulaşılamadı. Adresin sunucudan erişilebilir olduğunu kontrol edin.',
+      });
+    }
   });
 
   // =========================================================================

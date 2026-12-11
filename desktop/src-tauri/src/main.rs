@@ -158,50 +158,10 @@ fn pending_uri_file_path() -> Option<std::path::PathBuf> {
     Some(dir.join(name))
 }
 
-fn build_pro_icon() -> tauri::image::Image<'static> {
-    const SIZE: u32 = 32;
-    let mut rgba = vec![0u8; (SIZE * SIZE * 4) as usize];
-    for y in 0..SIZE {
-        for x in 0..SIZE {
-            let idx = ((y * SIZE + x) * 4) as usize;
-            // Yuvarlak köşeli kare (#5856D6 -> #3B37B8 dikey degrade)
-            let dx = if x < 6 { 6 - x } else if x > 25 { x - 25 } else { 0 };
-            let dy = if y < 6 { 6 - y } else if y > 25 { y - 25 } else { 0 };
-            if dx * dx + dy * dy > 36 {
-                continue;
-            }
-            let r = (88u32.saturating_sub(y)).min(255) as u8;
-            let g = (86u32.saturating_sub(y)).min(255) as u8;
-            let b = (218u32.saturating_sub(y / 2)).min(255) as u8;
-            rgba[idx] = r;
-            rgba[idx + 1] = g;
-            rgba[idx + 2] = b;
-            rgba[idx + 3] = 255;
-
-            // Beyaz keskin "P" harfi
-            let in_stem = (9..=12).contains(&x) && (7..=24).contains(&y);
-            let in_top = (12..=20).contains(&x) && (7..=10).contains(&y);
-            let in_mid = (12..=20).contains(&x) && (14..=17).contains(&y);
-            let in_arc = (19..=22).contains(&x) && (8..=16).contains(&y);
-            if in_stem || in_top || in_mid || in_arc {
-                rgba[idx] = 255;
-                rgba[idx + 1] = 255;
-                rgba[idx + 2] = 255;
-                rgba[idx + 3] = 255;
-            }
-
-            // Sağ alt köşede parlak zümrüt yeşili Pro rozeti
-            let bx = x as i32 - 24;
-            let by = y as i32 - 24;
-            if bx * bx + by * by <= 16 {
-                rgba[idx] = 16;
-                rgba[idx + 1] = 185;
-                rgba[idx + 2] = 129;
-                rgba[idx + 3] = 255;
-            }
-        }
-    }
-    tauri::image::Image::new_owned(rgba, SIZE, SIZE)
+fn build_pro_icon() -> Option<tauri::image::Image<'static>> {
+    tauri::image::Image::from_bytes(include_bytes!("../icons/icon-pro.png"))
+        .ok()
+        .map(|img| img.to_owned())
 }
 
 #[cfg(windows)]
@@ -820,7 +780,7 @@ fn main() {
             let branding = load_effective_branding();
             let start_bg = std::env::args().any(|a| a == "--background");
             let pro_mode = detect_pro_mode();
-            let pro_icon = if pro_mode { Some(build_pro_icon()) } else { None };
+            let pro_icon = if pro_mode { build_pro_icon() } else { None };
             if let Some(w) = app.get_webview_window("main") {
                 #[cfg(windows)]
                 if let Ok(hwnd) = w.hwnd() {

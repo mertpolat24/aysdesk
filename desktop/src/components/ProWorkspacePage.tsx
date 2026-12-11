@@ -170,11 +170,15 @@ export const ProWorkspacePage: React.FC<ProWorkspacePageProps> = ({
   const [newUserPass, setNewUserPass] = useState('');
   const [newUserRole, setNewUserRole] = useState<'agent' | 'admin'>('agent');
   const [teamError, setTeamError] = useState<string | null>(null);
+  const [resetPassUserId, setResetPassUserId] = useState<string | null>(null);
+  const [resetPassValue, setResetPassValue] = useState('');
 
   // Entegrasyon
   const [integration, setIntegration] = useState<ProIntegrationInfo | null>(null);
   const [editWebhookUrl, setEditWebhookUrl] = useState('');
   const [editWebhookSecret, setEditWebhookSecret] = useState('');
+  const [testingIntegration, setTestingIntegration] = useState(false);
+  const [testResult, setTestResult] = useState<{ ok: boolean; message: string; status?: number; latencyMs?: number } | null>(null);
 
   const isAdmin = session?.user.role === 'owner' || session?.user.role === 'admin';
 
@@ -336,8 +340,25 @@ export const ProWorkspacePage: React.FC<ProWorkspacePageProps> = ({
     }
   };
 
+  const handleDeleteFolder = async (folder: ProFolderItem) => {
+    if (!session) return;
+    if (!window.confirm(`"${folder.name}" klasörünü ve içindeki ${folder.devices.length} cihazı silmek istediğinize emin misiniz?`)) {
+      return;
+    }
+    const res = await fetch(`${api}/api/pro/folders/${folder.id}`, {
+      method: 'DELETE',
+      headers: authHeaders(),
+    });
+    if (res.ok) {
+      if (selectedFolderId === folder.id) setSelectedFolderId(null);
+      await loadWorkspace(session);
+      notify('Klasör silindi.');
+    }
+  };
+
   const handleDeleteDevice = async (deviceId: string) => {
     if (!session) return;
+    if (!window.confirm('Bu cihaz bağlantısını silmek istediğinize emin misiniz?')) return;
     const res = await fetch(`${api}/api/pro/devices/${deviceId}`, {
       method: 'DELETE',
       headers: authHeaders(),
@@ -345,6 +366,72 @@ export const ProWorkspacePage: React.FC<ProWorkspacePageProps> = ({
     if (res.ok) {
       await loadWorkspace(session);
       notify('Cihaz silindi.');
+    }
+  };
+
+  const handleDeleteLink = async (code: string) => {
+    if (!session) return;
+    const res = await fetch(`${api}/api/pro/enroll-links/${encodeURIComponent(code)}`, {
+      method: 'DELETE',
+      headers: authHeaders(),
+    });
+    if (res.ok) {
+      await loadWorkspace(session);
+      notify('İndirme linki silindi.');
+    }
+  };
+
+  const handleChangeUserPassword = async (userId: string) => {
+    if (!session) return;
+    if (resetPassValue.trim().length < 6) {
+      setTeamError('Yeni şifre en az 6 karakter olmalıdır.');
+      return;
+    }
+    setTeamError(null);
+    const res = await fetch(`${api}/api/pro/users/${userId}`, {
+      method: 'PATCH',
+      headers: authHeaders(),
+      body: JSON.stringify({ password: resetPassValue.trim() }),
+    });
+    if (res.ok) {
+      setResetPassUserId(null);
+      setResetPassValue('');
+      notify('Kullanıcı şifresi güncellendi.');
+    } else {
+      const d = (await res.json().catch(() => ({}))) as { error?: string };
+      setTeamError(d.error || 'Şifre güncellenemedi.');
+    }
+  };
+
+  const handleTestIntegration = async () => {
+    if (!session) return;
+    setTestingIntegration(true);
+    setTestResult(null);
+    try {
+      const res = await fetch(`${api}/api/pro/org/integration/test`, {
+        method: 'POST',
+        headers: authHeaders(),
+        body: JSON.stringify({
+          webhookUrl: editWebhookUrl,
+          webhookSecret: editWebhookSecret,
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        message?: string;
+        status?: number;
+        latencyMs?: number;
+      };
+      setTestResult({
+        ok: Boolean(data.ok),
+        message: data.message || (res.ok ? 'Bağlantı başarılı.' : 'Bağlantı testi başarısız.'),
+        status: data.status,
+        latencyMs: data.latencyMs,
+      });
+    } catch {
+      setTestResult({ ok: false, message: 'AysDesk sunucusuna ulaşılamadı.' });
+    } finally {
+      setTestingIntegration(false);
     }
   };
 
@@ -587,8 +674,12 @@ export const ProWorkspacePage: React.FC<ProWorkspacePageProps> = ({
       {/* Üst Profesyonel Konsol Şeridi */}
       <div className="rounded-2xl bg-gradient-to-r from-[#1A1B2E] via-[#20233D] to-[#1A1B2E] text-white p-4 sm:p-5 flex flex-wrap items-center justify-between gap-3 border border-white/10 shadow-lg">
         <div className="flex items-center gap-3">
-          <div className="h-10 w-10 rounded-xl bg-[#5856D6] flex items-center justify-center shadow">
-            <ShieldCheck className="w-5 h-5 text-white" />
+          <div className="h-10 w-10 rounded-xl bg-white/10 border border-white/15 flex items-center justify-center p-2 shadow">
+            <img
+              src="/alaca-logo.svg"
+              alt="Alaca Yazılım"
+              className="h-full w-full object-contain brightness-0 invert"
+            />
           </div>
           <div>
             <div className="flex items-center gap-2">
@@ -733,25 +824,42 @@ export const ProWorkspacePage: React.FC<ProWorkspacePageProps> = ({
                   const active = activeFolder?.id === f.id;
                   const onCount = f.devices.filter((d) => d.online).length;
                   return (
-                    <button
+                    <div
                       key={f.id}
-                      type="button"
-                      onClick={() => setSelectedFolderId(f.id)}
-                      className={`w-full flex items-center justify-between gap-2 rounded-xl px-3 py-2 text-xs text-left transition ${
+                      className={`w-full flex items-center justify-between gap-1 rounded-xl px-2.5 py-1.5 text-xs transition ${
                         active
                           ? 'bg-[#5856D6] text-white font-semibold'
                           : 'hover:bg-black/[0.05] dark:hover:bg-white/[0.06] text-[#1D1D1F] dark:text-[#F5F5F7]'
                       }`}
                     >
-                      <span className="flex items-center gap-2 min-w-0">
+                      <button
+                        type="button"
+                        onClick={() => setSelectedFolderId(f.id)}
+                        className="flex items-center gap-2 min-w-0 flex-1 text-left py-0.5"
+                      >
                         <Folder className="w-3.5 h-3.5 shrink-0" />
                         <span className="truncate">{f.name}</span>
-                      </span>
+                      </button>
                       <span className={`text-[11px] shrink-0 ${active ? 'text-white/80' : 'text-[#8E8E93]'}`}>
                         {onCount > 0 ? `${onCount}/` : ''}
                         {f.devices.length}
                       </span>
-                    </button>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleDeleteFolder(f);
+                        }}
+                        title="Klasörü Sil"
+                        className={`p-1 rounded-lg transition shrink-0 ${
+                          active
+                            ? 'text-white/75 hover:text-white hover:bg-white/15'
+                            : 'text-[#8E8E93] hover:text-red-500'
+                        }`}
+                      >
+                        <Trash2 className="w-3 h-3" />
+                      </button>
+                    </div>
                   );
                 })
               )}
@@ -1008,14 +1116,24 @@ export const ProWorkspacePage: React.FC<ProWorkspacePageProps> = ({
                       )}
                     </td>
                     <td className="py-2 text-right">
-                      <button
-                        type="button"
-                        onClick={() => copyText(l.code, l.downloadUrl)}
-                        className="inline-flex items-center gap-1 rounded-lg border border-black/10 dark:border-white/15 px-2.5 py-1 text-[11px]"
-                      >
-                        <Copy className="w-3 h-3" />
-                        <span>Kopyala</span>
-                      </button>
+                      <div className="inline-flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => copyText(l.code, l.downloadUrl)}
+                          className="inline-flex items-center gap-1 rounded-lg border border-black/10 dark:border-white/15 px-2.5 py-1 text-[11px]"
+                        >
+                          <Copy className="w-3 h-3" />
+                          <span>Kopyala</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteLink(l.code)}
+                          title="Linki Sil"
+                          className="inline-flex items-center gap-1 rounded-lg border border-red-500/30 text-red-500 hover:bg-red-500/10 px-2 py-1 text-[11px]"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                        </button>
+                      </div>
                     </td>
                   </tr>
                 ))}
@@ -1104,24 +1222,66 @@ export const ProWorkspacePage: React.FC<ProWorkspacePageProps> = ({
                   <div className="text-[11px] text-[#8E8E93]">{u.email}</div>
                 </div>
 
-                {u.role !== 'owner' && (
-                  <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  {resetPassUserId === u.id ? (
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="password"
+                        minLength={6}
+                        value={resetPassValue}
+                        onChange={(e) => setResetPassValue(e.target.value)}
+                        placeholder="Yeni şifre (6+)"
+                        className="rounded-lg border border-black/15 dark:border-white/20 bg-white dark:bg-[#1C1C24] px-2.5 py-1 text-[11px] w-36"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => handleChangeUserPassword(u.id)}
+                        className="rounded-lg bg-[#5856D6] text-white px-2.5 py-1 text-[11px] font-semibold"
+                      >
+                        Kaydet
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setResetPassUserId(null);
+                          setResetPassValue('');
+                        }}
+                        className="rounded-lg px-2 py-1 text-[11px] text-[#8E8E93]"
+                      >
+                        İptal
+                      </button>
+                    </div>
+                  ) : (
                     <button
                       type="button"
-                      onClick={() => handleToggleUserActive(u)}
+                      onClick={() => {
+                        setResetPassUserId(u.id);
+                        setResetPassValue('');
+                      }}
                       className="rounded-lg border border-black/10 dark:border-white/15 px-2.5 py-1 text-[11px]"
                     >
-                      {u.isActive ? 'Pasife Al' : 'Aktifleştir'}
+                      Şifre Değiştir
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => handleDeleteUser(u)}
-                      className="rounded-lg border border-red-500/30 text-red-500 px-2.5 py-1 text-[11px]"
-                    >
-                      Sil
-                    </button>
-                  </div>
-                )}
+                  )}
+                  {u.role !== 'owner' && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => handleToggleUserActive(u)}
+                        className="rounded-lg border border-black/10 dark:border-white/15 px-2.5 py-1 text-[11px]"
+                      >
+                        {u.isActive ? 'Pasife Al' : 'Aktifleştir'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteUser(u)}
+                        className="rounded-lg border border-red-500/30 text-red-500 px-2.5 py-1 text-[11px]"
+                      >
+                        Sil
+                      </button>
+                    </>
+                  )}
+                </div>
               </div>
             ))}
           </div>
@@ -1200,13 +1360,38 @@ export const ProWorkspacePage: React.FC<ProWorkspacePageProps> = ({
               </div>
             </div>
 
-            <button
-              type="button"
-              onClick={() => handleSaveIntegration(false)}
-              className="rounded-xl bg-[#5856D6] hover:bg-[#4947C6] text-white px-4 py-2 text-xs font-semibold"
-            >
-              Entegrasyon Ayarlarını Kaydet
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => handleSaveIntegration(false)}
+                className="rounded-xl bg-[#5856D6] hover:bg-[#4947C6] text-white px-4 py-2 text-xs font-semibold"
+              >
+                Entegrasyon Ayarlarını Kaydet
+              </button>
+              <button
+                type="button"
+                onClick={handleTestIntegration}
+                disabled={testingIntegration}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-[#5856D6]/40 text-[#5856D6] dark:text-[#A5A4FF] hover:bg-[#5856D6]/10 px-4 py-2 text-xs font-semibold disabled:opacity-60"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${testingIntegration ? 'animate-spin' : ''}`} />
+                <span>{testingIntegration ? 'Test ediliyor...' : 'Bağlantıyı Test Et'}</span>
+              </button>
+            </div>
+
+            {testResult && (
+              <div
+                className={`rounded-xl border px-3.5 py-2.5 text-xs ${
+                  testResult.ok
+                    ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-700 dark:text-emerald-300'
+                    : 'bg-red-500/10 border-red-500/30 text-red-600 dark:text-red-400'
+                }`}
+              >
+                <strong>{testResult.ok ? 'Bağlantı Başarılı: ' : 'Bağlantı Hatası: '}</strong>
+                {testResult.message}
+                {typeof testResult.latencyMs === 'number' ? ` (${testResult.latencyMs} ms)` : ''}
+              </div>
+            )}
           </div>
         </div>
       )}

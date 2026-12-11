@@ -733,3 +733,13 @@ export function listOrganizationEnrollLinks(orgId: string, limit = 30): ProEnrol
     .enrollLinks.filter((l) => l.organizationId === orgId)
     .slice(0, limit);
 }
+
+export function deleteProEnrollLink(orgId: string, code: string): boolean {
+  const db = loadDb();
+  const normalized = (code || '').trim().toUpperCase();
+  const idx = db.enrollLinks.findIndex((l) => l.organizationId === orgId && l.code === normalized);
+  if (idx < 0) return false;
+  db.enrollLinks.splice(idx, 1);
+  saveDb();
+  return true;
+}
