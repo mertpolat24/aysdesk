@@ -21,6 +21,14 @@ jobs:
   deploy:
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
+
+      - name: Build server Docker image on runner
+        run: |
+          docker build -f deploy/Dockerfile.server -t aysdesk-server:deploy .
+          docker save aysdesk-server:deploy | gzip > /tmp/aysdesk-server.tar.gz
+          ls -lh /tmp/aysdesk-server.tar.gz
+
       - name: Deploy AysDesk Server via SSH
         env:
           DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
@@ -38,16 +46,18 @@ jobs:
           printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/deploy_key
           chmod 600 ~/.ssh/deploy_key
           ssh-keyscan -p "$SSH_PORT" -H "$DEPLOY_HOST" >> ~/.ssh/known_hosts
+          scp -o ServerAliveInterval=15 -o ServerAliveCountMax=8 -i ~/.ssh/deploy_key -P "$SSH_PORT" /tmp/aysdesk-server.tar.gz "${SSH_USER}@${DEPLOY_HOST}:/tmp/aysdesk-server.tar.gz"
           ssh -o ServerAliveInterval=15 -o ServerAliveCountMax=8 -i ~/.ssh/deploy_key -p "$SSH_PORT" "${SSH_USER}@${DEPLOY_HOST}" << 'EOF'
             set -euo pipefail
             cd /opt/aysdesk/repo
             git fetch origin main
             git reset --hard origin/main
             IMG_NAME="$(docker compose -f /opt/aysdesk/docker-compose.yml config --images | head -n 1)"
-            docker build --network=host -f /opt/aysdesk/repo/deploy/Dockerfile.server -t "$IMG_NAME" /opt/aysdesk/repo
+            docker load -i /tmp/aysdesk-server.tar.gz
+            rm -f /tmp/aysdesk-server.tar.gz
+            docker tag aysdesk-server:deploy "$IMG_NAME"
             docker compose -f /opt/aysdesk/docker-compose.yml up -d --no-build --force-recreate
             docker image prune -f
-            docker builder prune -f --keep-storage=2GB || true
             sleep 2
             curl -fsS http://127.0.0.1:8787/api/status >/dev/null && echo "API OK"
             echo "=== DISK ==="
@@ -58,6 +68,4 @@ jobs:
             docker system df
             echo "=== LISTEN PORTS ==="
             ss -tulpn | grep LISTEN || true
-            echo "=== UFW ==="
-            ufw status || true
           EOF
