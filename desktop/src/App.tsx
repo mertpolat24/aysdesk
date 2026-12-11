@@ -446,7 +446,10 @@ export default function App() {
       const doneKey = `aysdesk_enrolled_${code}`;
       if (localStorage.getItem(doneKey) === myId) return;
       try {
-        const apiBase = branding.serverUrl.replace(/\/+$/, '');
+        const apiBase = branding.serverUrl
+          .replace(/^wss:\/\//i, 'https://')
+          .replace(/^ws:\/\//i, 'http://')
+          .replace(/\/+$/, '');
         const winUser = (await window.aysDesktop?.getWindowsUsername?.()) || '';
         const appVer = (await window.aysDesktop?.getAppVersion?.()) || '2.2.0';
         const res = await fetch(`${apiBase}/api/integration/enroll-device`, {

@@ -248,20 +248,6 @@ mod win {
         restore_at: None,
     });
 
-    fn is_popup_menu_open() -> bool {
-        // Standart Windows sağ tık menü pencere sınıfı: "#32768"
-        const MENU_CLASS: [u16; 7] = [
-            b'#' as u16,
-            b'3' as u16,
-            b'2' as u16,
-            b'7' as u16,
-            b'6' as u16,
-            b'8' as u16,
-            0,
-        ];
-        unsafe { !FindWindowW(MENU_CLASS.as_ptr(), null()).is_null() }
-    }
-
     unsafe extern "system" fn monitor_enum_proc(
         _hmon: HMONITOR,
         _hdc: HDC,
@@ -706,83 +692,6 @@ mod win {
                 UnhookWindowsHookEx(hook);
             });
         }
-    }
-
-    pub fn get_host_display_cursor() -> Option<(i32, i32)> {
-        // Uzak tıklama/sürükleme anında yakalanan görüntüde yerel imleci ışınlanmış göstermek yerine
-        // yerel kullanıcının gerçek kayıtlı konumunu döndür
-        if let Ok(st) = CURSOR_STATE.lock() {
-            if let Some((sx, sy)) = st.saved {
-                return Some((sx, sy));
-            }
-        }
-        let mut pt = POINT { x: 0, y: 0 };
-        if unsafe { GetCursorPos(&mut pt) } != 0 {
-            Some((pt.x, pt.y))
-        } else {
-            None
-        }
-    }
-
-    fn restore_cursor_immediately() {
-        if let Ok(mut st) = CURSOR_STATE.lock() {
-            st.restore_at = None;
-            st.last_injected = None;
-            if let Some((rx, ry)) = st.saved.take() {
-                unsafe {
-                    SetCursorPos(rx, ry);
-                }
-            }
-        }
-    }
-
-    fn capture_local_cursor_if_idle() {
-        if let Ok(mut st) = CURSOR_STATE.lock() {
-            st.restore_at = None;
-            if st.saved.is_none() {
-                let mut pt = POINT { x: 0, y: 0 };
-                if unsafe { GetCursorPos(&mut pt) } != 0 {
-                    st.saved = Some((pt.x, pt.y));
-                }
-            }
-        }
-    }
-
-    fn schedule_restore_cursor() {
-        let target_time = Instant::now() + Duration::from_millis(35);
-        if let Ok(mut st) = CURSOR_STATE.lock() {
-            st.restore_at = Some(target_time);
-        }
-        std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(38));
-            if let Ok(mut st) = CURSOR_STATE.lock() {
-                if st.dragging {
-                    return;
-                }
-                if let Some(at) = st.restore_at {
-                    if Instant::now() < at {
-                        return;
-                    }
-                } else {
-                    return;
-                }
-                st.restore_at = None;
-                let expected = st.last_injected.take();
-                if let Some((rx, ry)) = st.saved.take() {
-                    let mut curr = POINT { x: 0, y: 0 };
-                    if let Some((ex, ey)) = expected {
-                        if unsafe { GetCursorPos(&mut curr) } != 0
-                            && ((curr.x - ex).abs() > 8 || (curr.y - ey).abs() > 8)
-                        {
-                            return;
-                        }
-                    }
-                    unsafe {
-                        SetCursorPos(rx, ry);
-                    }
-                }
-            }
-        });
     }
 
     pub fn inject(evt: &RemoteControlEvent, bounds: &DisplayBounds) {

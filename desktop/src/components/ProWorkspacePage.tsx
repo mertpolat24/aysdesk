@@ -130,7 +130,10 @@ export const ProWorkspacePage: React.FC<ProWorkspacePageProps> = ({
   isDesktopPro = false,
   onConnect,
 }) => {
-  const api = apiBaseUrl.replace(/\/+$/, '');
+  const api = apiBaseUrl
+    .replace(/^wss:\/\//i, 'https://')
+    .replace(/^ws:\/\//i, 'http://')
+    .replace(/\/+$/, '');
   const [session, setSession] = useState<ProSession | null>(() => loadProSession());
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
