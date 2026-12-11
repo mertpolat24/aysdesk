@@ -1,0 +1,1212 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  Check,
+  Copy,
+  Download,
+  Folder,
+  FolderPlus,
+  KeyRound,
+  Link2,
+  LogOut,
+  Monitor,
+  Plus,
+  RefreshCw,
+  Search,
+  ShieldCheck,
+  Trash2,
+  UserPlus,
+  Users,
+  Webhook,
+} from 'lucide-react';
+
+interface ProUserInfo {
+  id: string;
+  organizationId: string;
+  email: string;
+  fullName: string;
+  role: 'owner' | 'admin' | 'agent';
+  isActive: boolean;
+  createdAt: string;
+  lastLoginAt?: string | null;
+}
+
+interface ProOrgInfo {
+  id: string;
+  name: string;
+  slug: string;
+}
+
+interface ProDeviceItem {
+  id: string;
+  folderId: string;
+  aysDeskId: string;
+  machineAlias: string;
+  machineName?: string | null;
+  windowsUser?: string | null;
+  appVersion?: string | null;
+  unattendedPassword?: string | null;
+  notes?: string | null;
+  online: boolean;
+  lastEnrolledAt?: string | null;
+  lastConnectedAt?: string | null;
+}
+
+interface ProFolderItem {
+  id: string;
+  name: string;
+  externalId?: string | null;
+  externalCode?: string | null;
+  devices: ProDeviceItem[];
+}
+
+interface ProEnrollLinkItem {
+  code: string;
+  folderId: string;
+  customerName: string;
+  machineAlias: string;
+  downloadUrl: string;
+  expiresAt: string;
+  usedAt?: string | null;
+  enrolledAysDeskId?: string | null;
+  createdAt: string;
+}
+
+interface ProIntegrationInfo {
+  organizationId: string;
+  name: string;
+  apiKey: string;
+  webhookUrl: string;
+  webhookSecret: string;
+}
+
+interface ProSession {
+  token: string;
+  user: ProUserInfo;
+  organization: ProOrgInfo;
+}
+
+const SESSION_KEY = 'aysdesk_pro_session_v1';
+
+function loadProSession(): ProSession | null {
+  try {
+    const raw = localStorage.getItem(SESSION_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<ProSession>;
+    if (parsed?.token && parsed?.user && parsed?.organization) {
+      return parsed as ProSession;
+    }
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
+function saveProSession(s: ProSession | null): void {
+  try {
+    if (!s) localStorage.removeItem(SESSION_KEY);
+    else localStorage.setItem(SESSION_KEY, JSON.stringify(s));
+  } catch {
+    // ignore
+  }
+}
+
+function formatCode(id: string): string {
+  const d = (id || '').replace(/\D/g, '');
+  return d.length === 9 ? `${d.slice(0, 3)} ${d.slice(3, 6)} ${d.slice(6, 9)}` : id;
+}
+
+interface ProWorkspacePageProps {
+  apiBaseUrl?: string;
+  latestVersion?: string;
+  isDesktopPro?: boolean;
+  onConnect: (aysDeskId: string, password?: string, label?: string) => void;
+}
+
+type ProSection = 'devices' | 'links' | 'team' | 'integration';
+
+export const ProWorkspacePage: React.FC<ProWorkspacePageProps> = ({
+  apiBaseUrl = '',
+  latestVersion,
+  isDesktopPro = false,
+  onConnect,
+}) => {
+  const api = apiBaseUrl.replace(/\/+$/, '');
+  const [session, setSession] = useState<ProSession | null>(() => loadProSession());
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [loginLoading, setLoginLoading] = useState(false);
+  const [loginError, setLoginError] = useState<string | null>(null);
+
+  const [section, setSection] = useState<ProSection>('devices');
+  const [folders, setFolders] = useState<ProFolderItem[]>([]);
+  const [recentLinks, setRecentLinks] = useState<ProEnrollLinkItem[]>([]);
+  const [selectedFolderId, setSelectedFolderId] = useState<string | null>(null);
+  const [search, setSearch] = useState('');
+  const [loadingWs, setLoadingWs] = useState(false);
+  const [toast, setToast] = useState<string | null>(null);
+
+  // Yeni klasör / cihaz / link formları
+  const [newFolderName, setNewFolderName] = useState('');
+  const [showAddDevice, setShowAddDevice] = useState(false);
+  const [devAysId, setDevAysId] = useState('');
+  const [devAlias, setDevAlias] = useState('');
+  const [devPass, setDevPass] = useState('');
+  const [devNotes, setDevNotes] = useState('');
+
+  const [linkCustomerName, setLinkCustomerName] = useState('');
+  const [linkFolderId, setLinkFolderId] = useState('');
+  const [linkAlias, setLinkAlias] = useState('');
+  const [linkPass, setLinkPass] = useState('');
+  const [createdLinkUrl, setCreatedLinkUrl] = useState<string | null>(null);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+
+  // Ekip yönetimi
+  const [users, setUsers] = useState<ProUserInfo[]>([]);
+  const [newUserEmail, setNewUserEmail] = useState('');
+  const [newUserName, setNewUserName] = useState('');
+  const [newUserPass, setNewUserPass] = useState('');
+  const [newUserRole, setNewUserRole] = useState<'agent' | 'admin'>('agent');
+  const [teamError, setTeamError] = useState<string | null>(null);
+
+  // Entegrasyon
+  const [integration, setIntegration] = useState<ProIntegrationInfo | null>(null);
+  const [editWebhookUrl, setEditWebhookUrl] = useState('');
+  const [editWebhookSecret, setEditWebhookSecret] = useState('');
+
+  const isAdmin = session?.user.role === 'owner' || session?.user.role === 'admin';
+
+  const notify = (msg: string) => {
+    setToast(msg);
+    window.setTimeout(() => setToast((cur) => (cur === msg ? null : cur)), 3200);
+  };
+
+  const copyText = async (key: string, text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedKey(key);
+      notify('Panoya kopyalandı.');
+      window.setTimeout(() => setCopiedKey(null), 1800);
+    } catch {
+      // ignore
+    }
+  };
+
+  const authHeaders = (tok?: string): Record<string, string> => ({
+    Authorization: `Bearer ${tok || session?.token || ''}`,
+    'Content-Type': 'application/json',
+  });
+
+  const loadWorkspace = async (active: ProSession) => {
+    setLoadingWs(true);
+    try {
+      const res = await fetch(`${api}/api/pro/workspace`, { headers: authHeaders(active.token) });
+      if (res.status === 401) {
+        saveProSession(null);
+        setSession(null);
+        return;
+      }
+      if (!res.ok) return;
+      const data = (await res.json()) as {
+        folders: ProFolderItem[];
+        recentLinks: ProEnrollLinkItem[];
+      };
+      setFolders(data.folders || []);
+      setRecentLinks(data.recentLinks || []);
+      if ((data.folders || []).length > 0 && !selectedFolderId) {
+        setSelectedFolderId(data.folders[0].id);
+      }
+    } finally {
+      setLoadingWs(false);
+    }
+  };
+
+  const loadTeam = async (active: ProSession) => {
+    const res = await fetch(`${api}/api/pro/users`, { headers: authHeaders(active.token) });
+    if (res.ok) {
+      const data = (await res.json()) as { users: ProUserInfo[] };
+      setUsers(data.users || []);
+    }
+  };
+
+  const loadIntegration = async (active: ProSession) => {
+    const res = await fetch(`${api}/api/pro/org/integration`, { headers: authHeaders(active.token) });
+    if (res.ok) {
+      const data = (await res.json()) as ProIntegrationInfo;
+      setIntegration(data);
+      setEditWebhookUrl(data.webhookUrl || '');
+      setEditWebhookSecret(data.webhookSecret || '');
+    }
+  };
+
+  useEffect(() => {
+    if (!session) return;
+    loadWorkspace(session);
+    if (isAdmin) {
+      loadTeam(session);
+      loadIntegration(session);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [session?.token]);
+
+  const handleLogin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setLoginError(null);
+    if (!email.trim() || !password) {
+      setLoginError('E-posta ve şifre zorunludur.');
+      return;
+    }
+    setLoginLoading(true);
+    try {
+      const res = await fetch(`${api}/api/pro/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: email.trim(), password }),
+      });
+      const data = (await res.json().catch(() => ({}))) as Partial<ProSession> & { error?: string };
+      if (!res.ok || !data.token || !data.user || !data.organization) {
+        setLoginError(data.error || 'Giriş başarısız.');
+        return;
+      }
+      const next: ProSession = {
+        token: data.token,
+        user: data.user,
+        organization: data.organization,
+      };
+      saveProSession(next);
+      setSession(next);
+      setPassword('');
+    } catch {
+      setLoginError('AysDesk Professional sunucusuna ulaşılamadı.');
+    } finally {
+      setLoginLoading(false);
+    }
+  };
+
+  const handleLogout = () => {
+    saveProSession(null);
+    setSession(null);
+    setFolders([]);
+    setRecentLinks([]);
+    setUsers([]);
+    setIntegration(null);
+  };
+
+  const handleCreateFolder = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!session || !newFolderName.trim()) return;
+    const res = await fetch(`${api}/api/pro/folders`, {
+      method: 'POST',
+      headers: authHeaders(),
+      body: JSON.stringify({ name: newFolderName.trim() }),
+    });
+    if (res.ok) {
+      const created = (await res.json()) as { id: string };
+      setNewFolderName('');
+      await loadWorkspace(session);
+      setSelectedFolderId(created.id);
+      notify('Müşteri klasörü eklendi.');
+    }
+  };
+
+  const handleAddDevice = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!session || !selectedFolderId) return;
+    const res = await fetch(`${api}/api/pro/devices`, {
+      method: 'POST',
+      headers: authHeaders(),
+      body: JSON.stringify({
+        folderId: selectedFolderId,
+        aysDeskId: devAysId,
+        machineAlias: devAlias,
+        unattendedPassword: devPass || undefined,
+        notes: devNotes || undefined,
+      }),
+    });
+    if (res.ok) {
+      setDevAysId('');
+      setDevAlias('');
+      setDevPass('');
+      setDevNotes('');
+      setShowAddDevice(false);
+      await loadWorkspace(session);
+      notify('Cihaz kaydedildi.');
+    }
+  };
+
+  const handleDeleteDevice = async (deviceId: string) => {
+    if (!session) return;
+    const res = await fetch(`${api}/api/pro/devices/${deviceId}`, {
+      method: 'DELETE',
+      headers: authHeaders(),
+    });
+    if (res.ok) {
+      await loadWorkspace(session);
+      notify('Cihaz silindi.');
+    }
+  };
+
+  const handleCreateLink = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!session || !linkAlias.trim()) return;
+    const res = await fetch(`${api}/api/pro/enroll-links`, {
+      method: 'POST',
+      headers: authHeaders(),
+      body: JSON.stringify({
+        folderId: linkFolderId || undefined,
+        customerName: linkCustomerName.trim() || undefined,
+        machineAlias: linkAlias.trim(),
+        presetPassword: linkPass.trim() || undefined,
+      }),
+    });
+    if (res.ok) {
+      const data = (await res.json()) as { downloadUrl: string };
+      setCreatedLinkUrl(data.downloadUrl);
+      setLinkAlias('');
+      setLinkPass('');
+      await loadWorkspace(session);
+      notify('Müşteri kurulum linki oluşturuldu.');
+    }
+  };
+
+  const handleCreateUser = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!session) return;
+    setTeamError(null);
+    const res = await fetch(`${api}/api/pro/users`, {
+      method: 'POST',
+      headers: authHeaders(),
+      body: JSON.stringify({
+        email: newUserEmail.trim(),
+        fullName: newUserName.trim(),
+        password: newUserPass,
+        role: newUserRole,
+      }),
+    });
+    const data = (await res.json().catch(() => ({}))) as { error?: string };
+    if (!res.ok) {
+      setTeamError(data.error || 'Kullanıcı eklenemedi.');
+      return;
+    }
+    setNewUserEmail('');
+    setNewUserName('');
+    setNewUserPass('');
+    await loadTeam(session);
+    notify('Destek personeli hesabı oluşturuldu.');
+  };
+
+  const handleToggleUserActive = async (u: ProUserInfo) => {
+    if (!session) return;
+    const res = await fetch(`${api}/api/pro/users/${u.id}`, {
+      method: 'PATCH',
+      headers: authHeaders(),
+      body: JSON.stringify({ isActive: !u.isActive }),
+    });
+    if (res.ok) {
+      await loadTeam(session);
+      notify(u.isActive ? 'Hesap pasife alındı (oturum kapatıldı).' : 'Hesap aktifleştirildi.');
+    }
+  };
+
+  const handleDeleteUser = async (u: ProUserInfo) => {
+    if (!session) return;
+    const res = await fetch(`${api}/api/pro/users/${u.id}`, {
+      method: 'DELETE',
+      headers: authHeaders(),
+    });
+    if (res.ok) {
+      await loadTeam(session);
+      notify('Hesap silindi.');
+    }
+  };
+
+  const handleSaveIntegration = async (rotateApiKey = false) => {
+    if (!session) return;
+    const res = await fetch(`${api}/api/pro/org/integration`, {
+      method: 'PATCH',
+      headers: authHeaders(),
+      body: JSON.stringify({
+        webhookUrl: editWebhookUrl,
+        webhookSecret: editWebhookSecret,
+        rotateApiKey,
+      }),
+    });
+    if (res.ok) {
+      const updated = (await res.json()) as ProIntegrationInfo;
+      setIntegration(updated);
+      notify(rotateApiKey ? 'Yeni API anahtarı üretildi.' : 'Entegrasyon ayarları kaydedildi.');
+    }
+  };
+
+  const filteredFolders = useMemo(() => {
+    const q = search.trim().toLocaleLowerCase('tr-TR');
+    if (!q) return folders;
+    return folders
+      .map((f) => {
+        const folderHit =
+          f.name.toLocaleLowerCase('tr-TR').includes(q) ||
+          (f.externalCode || '').toLocaleLowerCase('tr-TR').includes(q);
+        const matchingDevs = f.devices.filter(
+          (d) =>
+            d.machineAlias.toLocaleLowerCase('tr-TR').includes(q) ||
+            d.aysDeskId.includes(q.replace(/\s+/g, '')) ||
+            (d.machineName || '').toLocaleLowerCase('tr-TR').includes(q),
+        );
+        if (folderHit) return f;
+        if (matchingDevs.length > 0) return { ...f, devices: matchingDevs };
+        return null;
+      })
+      .filter((x): x is ProFolderItem => x !== null);
+  }, [folders, search]);
+
+  const activeFolder =
+    filteredFolders.find((f) => f.id === selectedFolderId) || filteredFolders[0] || null;
+
+  const totalDevices = useMemo(
+    () => folders.reduce((sum, f) => sum + f.devices.length, 0),
+    [folders],
+  );
+  const totalOnline = useMemo(
+    () => folders.reduce((sum, f) => sum + f.devices.filter((d) => d.online).length, 0),
+    [folders],
+  );
+
+  // =========================================================================
+  // GİRİŞ EKRANI (Giriş yapılmadan kullanılamaz)
+  // =========================================================================
+  if (!session) {
+    return (
+      <div className="max-w-5xl mx-auto py-8 px-4 grid md:grid-cols-2 gap-6 items-center">
+        <div className="space-y-4">
+          <div className="inline-flex items-center gap-2 rounded-full bg-[#5856D6]/15 border border-[#5856D6]/30 text-[#5856D6] dark:text-[#A5A4FF] px-3 py-1 text-xs font-semibold">
+            <ShieldCheck className="w-3.5 h-3.5" />
+            <span>AysDesk Professional — Kurumsal Destek Konsolu</span>
+          </div>
+          <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-[#1D1D1F] dark:text-[#F5F5F7]">
+            Destek ekibiniz için merkezi uzak masaüstü yönetimi.
+          </h1>
+          <p className="text-sm text-[#6E6E73] dark:text-[#A1A1A6] leading-relaxed">
+            Müşteri makinelerini klasörler halinde organize edin, çevrimiçi cihazları anlık görün, tek tıkla şifreli bağlantı kurun ve ekibinizi tek panelden yönetin.
+          </p>
+
+          {!isDesktopPro && (
+            <div className="pt-2 flex flex-wrap items-center gap-3">
+              <a
+                href={`${api}/api/download/pro`}
+                className="inline-flex items-center gap-2 rounded-xl bg-[#5856D6] hover:bg-[#4947C6] text-white px-4 py-2.5 text-sm font-semibold shadow-sm transition"
+              >
+                <Download className="w-4 h-4" />
+                <span>
+                  AysDesk Professional İndir{latestVersion ? ` (v${latestVersion})` : ''}
+                </span>
+              </a>
+              <span className="text-xs text-[#6E6E73] dark:text-[#8E8E93]">
+                Windows (.exe) • Giriş zorunlu kurumsal istemci
+              </span>
+            </div>
+          )}
+        </div>
+
+        <form
+          onSubmit={handleLogin}
+          className="rounded-2xl bg-white dark:bg-[#14141A] border border-black/10 dark:border-white/10 p-6 shadow-xl space-y-4"
+        >
+          <div className="flex items-center gap-2.5">
+            <div className="h-9 w-9 rounded-xl bg-[#5856D6]/15 text-[#5856D6] flex items-center justify-center">
+              <KeyRound className="w-5 h-5" />
+            </div>
+            <div>
+              <h2 className="text-base font-bold text-[#1D1D1F] dark:text-[#F5F5F7]">
+                AysDesk Professional Giriş
+              </h2>
+              <p className="text-xs text-[#6E6E73] dark:text-[#8E8E93]">
+                Devam etmek için kurumsal destek hesabınızla oturum açın.
+              </p>
+            </div>
+          </div>
+
+          {loginError && (
+            <div className="rounded-xl bg-red-500/10 border border-red-500/25 text-red-600 dark:text-red-400 px-3 py-2 text-xs">
+              {loginError}
+            </div>
+          )}
+
+          <div>
+            <label className="block text-xs font-medium text-[#6E6E73] dark:text-[#A1A1A6] mb-1">
+              Kurumsal E-posta
+            </label>
+            <input
+              type="email"
+              required
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              placeholder="destek@firmaniz.com.tr"
+              className="w-full rounded-xl border border-black/10 dark:border-white/15 bg-black/[0.02] dark:bg-white/[0.04] px-3 py-2.5 text-sm text-[#1D1D1F] dark:text-[#F5F5F7]"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-[#6E6E73] dark:text-[#A1A1A6] mb-1">
+              Şifre
+            </label>
+            <input
+              type="password"
+              required
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              placeholder="••••••••"
+              className="w-full rounded-xl border border-black/10 dark:border-white/15 bg-black/[0.02] dark:bg-white/[0.04] px-3 py-2.5 text-sm text-[#1D1D1F] dark:text-[#F5F5F7]"
+            />
+          </div>
+
+          <button
+            type="submit"
+            disabled={loginLoading}
+            className="w-full rounded-xl bg-[#5856D6] hover:bg-[#4947C6] text-white py-2.5 text-sm font-semibold transition disabled:opacity-60"
+          >
+            {loginLoading ? 'Giriş yapılıyor...' : 'Oturum Aç'}
+          </button>
+        </form>
+      </div>
+    );
+  }
+
+  // =========================================================================
+  // DESTEK KONSOLU (Giriş yapıldıktan sonra)
+  // =========================================================================
+  return (
+    <div className="space-y-4">
+      {toast && (
+        <div className="fixed bottom-4 right-4 z-50 rounded-xl bg-[#1D1D1F] dark:bg-white text-white dark:text-[#1D1D1F] px-4 py-2.5 text-xs font-semibold shadow-xl">
+          {toast}
+        </div>
+      )}
+
+      {/* Üst Profesyonel Konsol Şeridi */}
+      <div className="rounded-2xl bg-gradient-to-r from-[#1A1B2E] via-[#20233D] to-[#1A1B2E] text-white p-4 sm:p-5 flex flex-wrap items-center justify-between gap-3 border border-white/10 shadow-lg">
+        <div className="flex items-center gap-3">
+          <div className="h-10 w-10 rounded-xl bg-[#5856D6] flex items-center justify-center shadow">
+            <ShieldCheck className="w-5 h-5 text-white" />
+          </div>
+          <div>
+            <div className="flex items-center gap-2">
+              <span className="font-bold text-base">AysDesk Professional</span>
+              <span className="rounded-full bg-white/10 px-2 py-0.5 text-[11px] font-medium">
+                {session.organization.name}
+              </span>
+            </div>
+            <div className="text-xs text-white/70">
+              {session.user.fullName} ({session.user.email}) •{' '}
+              <span className="text-emerald-400 font-medium">{totalOnline} çevrimiçi</span> / {totalDevices} cihaz
+            </div>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          {!isDesktopPro && (
+            <a
+              href={`${api}/api/download/pro`}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-white/10 hover:bg-white/20 px-3 py-1.5 text-xs font-medium transition"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>Pro EXE İndir</span>
+            </a>
+          )}
+          <button
+            type="button"
+            onClick={() => loadWorkspace(session)}
+            disabled={loadingWs}
+            className="inline-flex items-center gap-1.5 rounded-xl bg-white/10 hover:bg-white/20 px-3 py-1.5 text-xs font-medium transition"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${loadingWs ? 'animate-spin' : ''}`} />
+            <span>Yenile</span>
+          </button>
+          <button
+            type="button"
+            onClick={handleLogout}
+            className="inline-flex items-center gap-1.5 rounded-xl bg-red-500/20 hover:bg-red-500/30 text-red-200 px-3 py-1.5 text-xs font-medium transition"
+          >
+            <LogOut className="w-3.5 h-3.5" />
+            <span>Çıkış</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Alt Navigasyon Sekmeleri */}
+      <div className="flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          onClick={() => setSection('devices')}
+          className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold transition ${
+            section === 'devices'
+              ? 'bg-[#5856D6] text-white shadow-sm'
+              : 'bg-black/[0.05] dark:bg-white/[0.07] text-[#1D1D1F] dark:text-[#F5F5F7]'
+          }`}
+        >
+          <Monitor className="w-3.5 h-3.5" />
+          <span>Müşteriler & Cihazlar ({folders.length})</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setSection('links')}
+          className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold transition ${
+            section === 'links'
+              ? 'bg-[#5856D6] text-white shadow-sm'
+              : 'bg-black/[0.05] dark:bg-white/[0.07] text-[#1D1D1F] dark:text-[#F5F5F7]'
+          }`}
+        >
+          <Link2 className="w-3.5 h-3.5" />
+          <span>İndirme Linkleri ({recentLinks.length})</span>
+        </button>
+        {isAdmin && (
+          <>
+            <button
+              type="button"
+              onClick={() => setSection('team')}
+              className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold transition ${
+                section === 'team'
+                  ? 'bg-[#5856D6] text-white shadow-sm'
+                  : 'bg-black/[0.05] dark:bg-white/[0.07] text-[#1D1D1F] dark:text-[#F5F5F7]'
+              }`}
+            >
+              <Users className="w-3.5 h-3.5" />
+              <span>Ekip & Hesaplar ({users.length})</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setSection('integration')}
+              className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold transition ${
+                section === 'integration'
+                  ? 'bg-[#5856D6] text-white shadow-sm'
+                  : 'bg-black/[0.05] dark:bg-white/[0.07] text-[#1D1D1F] dark:text-[#F5F5F7]'
+              }`}
+            >
+              <Webhook className="w-3.5 h-3.5" />
+              <span>API & Webhook</span>
+            </button>
+          </>
+        )}
+      </div>
+
+      {/* 1. MÜŞTERİLER & CİHAZLAR */}
+      {section === 'devices' && (
+        <div className="rounded-2xl bg-white dark:bg-[#14141A] border border-black/10 dark:border-white/10 p-4 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="relative flex-1 min-w-[220px] max-w-md">
+              <Search className="w-4 h-4 text-[#8E8E93] absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Müşteri, makine adı veya 9 haneli kod ara..."
+                className="w-full rounded-xl border border-black/10 dark:border-white/15 bg-black/[0.02] dark:bg-white/[0.04] pl-9 pr-3 py-2 text-xs text-[#1D1D1F] dark:text-[#F5F5F7]"
+              />
+            </div>
+
+            <form onSubmit={handleCreateFolder} className="flex items-center gap-1.5">
+              <input
+                type="text"
+                value={newFolderName}
+                onChange={(e) => setNewFolderName(e.target.value)}
+                placeholder="Yeni müşteri klasörü..."
+                className="rounded-xl border border-black/10 dark:border-white/15 bg-black/[0.02] dark:bg-white/[0.04] px-3 py-2 text-xs text-[#1D1D1F] dark:text-[#F5F5F7] w-44"
+              />
+              <button
+                type="submit"
+                className="inline-flex items-center gap-1 rounded-xl bg-black/[0.06] dark:bg-white/10 hover:bg-black/10 dark:hover:bg-white/20 px-3 py-2 text-xs font-semibold text-[#1D1D1F] dark:text-[#F5F5F7]"
+              >
+                <FolderPlus className="w-3.5 h-3.5" />
+                <span>Ekle</span>
+              </button>
+            </form>
+          </div>
+
+          <div className="grid md:grid-cols-[240px_1fr] gap-4 min-h-[320px]">
+            {/* Sol: Müşteri Klasörleri */}
+            <aside className="md:border-r border-black/10 dark:border-white/10 md:pr-3 space-y-1 max-h-[480px] overflow-y-auto">
+              {filteredFolders.length === 0 ? (
+                <div className="text-xs text-[#8E8E93] p-3">Henüz müşteri klasörü yok.</div>
+              ) : (
+                filteredFolders.map((f) => {
+                  const active = activeFolder?.id === f.id;
+                  const onCount = f.devices.filter((d) => d.online).length;
+                  return (
+                    <button
+                      key={f.id}
+                      type="button"
+                      onClick={() => setSelectedFolderId(f.id)}
+                      className={`w-full flex items-center justify-between gap-2 rounded-xl px-3 py-2 text-xs text-left transition ${
+                        active
+                          ? 'bg-[#5856D6] text-white font-semibold'
+                          : 'hover:bg-black/[0.05] dark:hover:bg-white/[0.06] text-[#1D1D1F] dark:text-[#F5F5F7]'
+                      }`}
+                    >
+                      <span className="flex items-center gap-2 min-w-0">
+                        <Folder className="w-3.5 h-3.5 shrink-0" />
+                        <span className="truncate">{f.name}</span>
+                      </span>
+                      <span className={`text-[11px] shrink-0 ${active ? 'text-white/80' : 'text-[#8E8E93]'}`}>
+                        {onCount > 0 ? `${onCount}/` : ''}
+                        {f.devices.length}
+                      </span>
+                    </button>
+                  );
+                })
+              )}
+            </aside>
+
+            {/* Sağ: Seçili Müşterinin Makineleri */}
+            <div className="space-y-3">
+              {activeFolder ? (
+                <>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h3 className="text-sm font-bold text-[#1D1D1F] dark:text-[#F5F5F7]">
+                        {activeFolder.name}
+                      </h3>
+                      {activeFolder.externalCode && (
+                        <div className="text-[11px] text-[#8E8E93]">Cari Kodu: {activeFolder.externalCode}</div>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setShowAddDevice((v) => !v)}
+                      className="inline-flex items-center gap-1 rounded-xl bg-[#5856D6] hover:bg-[#4947C6] text-white px-3 py-1.5 text-xs font-semibold"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>Cihaz Ekle</span>
+                    </button>
+                  </div>
+
+                  {showAddDevice && (
+                    <form
+                      onSubmit={handleAddDevice}
+                      className="rounded-xl bg-black/[0.03] dark:bg-white/[0.04] border border-black/10 dark:border-white/10 p-3 grid sm:grid-cols-2 gap-2"
+                    >
+                      <input
+                        required
+                        value={devAlias}
+                        onChange={(e) => setDevAlias(e.target.value)}
+                        placeholder="Makine Adı (Örn: Muhasebe PC)"
+                        className="rounded-lg border border-black/10 dark:border-white/15 bg-white dark:bg-[#1C1C24] px-2.5 py-1.5 text-xs"
+                      />
+                      <input
+                        required
+                        value={devAysId}
+                        onChange={(e) => setDevAysId(e.target.value)}
+                        placeholder="9 Haneli AysDesk Kodu"
+                        className="rounded-lg border border-black/10 dark:border-white/15 bg-white dark:bg-[#1C1C24] px-2.5 py-1.5 text-xs"
+                      />
+                      <input
+                        value={devPass}
+                        onChange={(e) => setDevPass(e.target.value)}
+                        placeholder="Erişim Şifresi (İsteğe bağlı)"
+                        className="rounded-lg border border-black/10 dark:border-white/15 bg-white dark:bg-[#1C1C24] px-2.5 py-1.5 text-xs"
+                      />
+                      <input
+                        value={devNotes}
+                        onChange={(e) => setDevNotes(e.target.value)}
+                        placeholder="Not (İsteğe bağlı)"
+                        className="rounded-lg border border-black/10 dark:border-white/15 bg-white dark:bg-[#1C1C24] px-2.5 py-1.5 text-xs"
+                      />
+                      <div className="sm:col-span-2 flex justify-end gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setShowAddDevice(false)}
+                          className="rounded-lg px-3 py-1 text-xs text-[#8E8E93]"
+                        >
+                          Vazgeç
+                        </button>
+                        <button
+                          type="submit"
+                          className="rounded-lg bg-[#5856D6] text-white px-3 py-1 text-xs font-semibold"
+                        >
+                          Kaydet
+                        </button>
+                      </div>
+                    </form>
+                  )}
+
+                  {activeFolder.devices.length === 0 ? (
+                    <div className="rounded-xl border border-dashed border-black/15 dark:border-white/15 p-6 text-center text-xs text-[#8E8E93]">
+                      Bu klasörde henüz kayıtlı cihaz yok.
+                    </div>
+                  ) : (
+                    <div className="grid sm:grid-cols-2 gap-2.5">
+                      {activeFolder.devices.map((d) => (
+                        <div
+                          key={d.id}
+                          className="rounded-xl border border-black/10 dark:border-white/10 bg-black/[0.02] dark:bg-white/[0.03] p-3 flex items-center justify-between gap-2"
+                        >
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2">
+                              <span
+                                className={`w-2 h-2 rounded-full shrink-0 ${
+                                  d.online ? 'bg-emerald-500' : 'bg-slate-400'
+                                }`}
+                                title={d.online ? 'Çevrimiçi' : 'Çevrimdışı'}
+                              />
+                              <span className="text-xs font-bold text-[#1D1D1F] dark:text-[#F5F5F7] truncate">
+                                {d.machineAlias}
+                              </span>
+                            </div>
+                            <div className="text-[11px] font-mono text-[#6E6E73] dark:text-[#A1A1A6] mt-0.5">
+                              {formatCode(d.aysDeskId)}
+                              {d.unattendedPassword ? ' • Şifreli' : ''}
+                            </div>
+                            {(d.machineName || d.windowsUser) && (
+                              <div className="text-[10px] text-[#8E8E93] truncate">
+                                {d.machineName} {d.windowsUser ? `(${d.windowsUser})` : ''}
+                              </div>
+                            )}
+                          </div>
+
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onConnect(
+                                  d.aysDeskId,
+                                  d.unattendedPassword || undefined,
+                                  `${activeFolder.name} — ${d.machineAlias}`,
+                                )
+                              }
+                              className="rounded-lg bg-[#0A84FF] hover:bg-[#1E8FFF] text-white px-3 py-1.5 text-xs font-semibold"
+                            >
+                              Bağlan
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteDevice(d.id)}
+                              title="Sil"
+                              className="p-1.5 rounded-lg text-[#8E8E93] hover:text-red-500"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </>
+              ) : (
+                <div className="text-xs text-[#8E8E93] p-6 text-center">
+                  Görüntülemek için soldan bir müşteri klasörü seçin.
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 2. İNDİRME LİNKLERİ */}
+      {section === 'links' && (
+        <div className="rounded-2xl bg-white dark:bg-[#14141A] border border-black/10 dark:border-white/10 p-5 space-y-5">
+          <form onSubmit={handleCreateLink} className="grid sm:grid-cols-2 lg:grid-cols-4 gap-3 items-end">
+            <div>
+              <label className="block text-xs font-medium text-[#6E6E73] dark:text-[#A1A1A6] mb-1">
+                Mevcut Müşteri Klasörü
+              </label>
+              <select
+                value={linkFolderId}
+                onChange={(e) => setLinkFolderId(e.target.value)}
+                className="w-full rounded-xl border border-black/10 dark:border-white/15 bg-white dark:bg-[#1C1C24] px-3 py-2 text-xs"
+              >
+                <option value="">-- Yeni Müşteri Adı Gir --</option>
+                {folders.map((f) => (
+                  <option key={f.id} value={f.id}>
+                    {f.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+            {!linkFolderId && (
+              <div>
+                <label className="block text-xs font-medium text-[#6E6E73] dark:text-[#A1A1A6] mb-1">
+                  Müşteri Adı
+                </label>
+                <input
+                  required
+                  value={linkCustomerName}
+                  onChange={(e) => setLinkCustomerName(e.target.value)}
+                  placeholder="Örn: ABC Gıda Ltd."
+                  className="w-full rounded-xl border border-black/10 dark:border-white/15 bg-white dark:bg-[#1C1C24] px-3 py-2 text-xs"
+                />
+              </div>
+            )}
+            <div>
+              <label className="block text-xs font-medium text-[#6E6E73] dark:text-[#A1A1A6] mb-1">
+                Makine Adı *
+              </label>
+              <input
+                required
+                value={linkAlias}
+                onChange={(e) => setLinkAlias(e.target.value)}
+                placeholder="Örn: Ana Sunucu"
+                className="w-full rounded-xl border border-black/10 dark:border-white/15 bg-white dark:bg-[#1C1C24] px-3 py-2 text-xs"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-[#6E6E73] dark:text-[#A1A1A6] mb-1">
+                Otomatik Şifre (Opsiyonel)
+              </label>
+              <input
+                value={linkPass}
+                onChange={(e) => setLinkPass(e.target.value)}
+                placeholder="Boş bırakılabilir"
+                className="w-full rounded-xl border border-black/10 dark:border-white/15 bg-white dark:bg-[#1C1C24] px-3 py-2 text-xs"
+              />
+            </div>
+            <button
+              type="submit"
+              className="rounded-xl bg-[#5856D6] hover:bg-[#4947C6] text-white px-4 py-2 text-xs font-semibold"
+            >
+              Link Oluştur
+            </button>
+          </form>
+
+          {createdLinkUrl && (
+            <div className="rounded-xl bg-emerald-500/10 border border-emerald-500/30 p-3 flex items-center justify-between gap-2">
+              <code className="text-xs text-emerald-700 dark:text-emerald-300 truncate">{createdLinkUrl}</code>
+              <button
+                type="button"
+                onClick={() => copyText('created-link', createdLinkUrl)}
+                className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 text-white px-3 py-1 text-xs font-semibold shrink-0"
+              >
+                {copiedKey === 'created-link' ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                <span>Kopyala</span>
+              </button>
+            </div>
+          )}
+
+          <div className="overflow-x-auto">
+            <table className="w-full text-xs">
+              <thead>
+                <tr className="border-b border-black/10 dark:border-white/10 text-left text-[#8E8E93]">
+                  <th className="py-2 pr-3">Kod</th>
+                  <th className="py-2 pr-3">Müşteri</th>
+                  <th className="py-2 pr-3">Makine</th>
+                  <th className="py-2 pr-3">Durum</th>
+                  <th className="py-2 text-right">Link</th>
+                </tr>
+              </thead>
+              <tbody>
+                {recentLinks.map((l) => (
+                  <tr key={l.code} className="border-b border-black/[0.05] dark:border-white/[0.06]">
+                    <td className="py-2 pr-3 font-mono font-semibold">{l.code}</td>
+                    <td className="py-2 pr-3">{l.customerName}</td>
+                    <td className="py-2 pr-3">{l.machineAlias}</td>
+                    <td className="py-2 pr-3">
+                      {l.usedAt ? (
+                        <span className="text-emerald-600 dark:text-emerald-400 font-medium">
+                          Kayıtlı ({formatCode(l.enrolledAysDeskId || '')})
+                        </span>
+                      ) : (
+                        <span className="text-amber-600 dark:text-amber-400">Bekliyor</span>
+                      )}
+                    </td>
+                    <td className="py-2 text-right">
+                      <button
+                        type="button"
+                        onClick={() => copyText(l.code, l.downloadUrl)}
+                        className="inline-flex items-center gap-1 rounded-lg border border-black/10 dark:border-white/15 px-2.5 py-1 text-[11px]"
+                      >
+                        <Copy className="w-3 h-3" />
+                        <span>Kopyala</span>
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* 3. EKİP & HESAPLAR (Admin/Owner) */}
+      {section === 'team' && isAdmin && (
+        <div className="rounded-2xl bg-white dark:bg-[#14141A] border border-black/10 dark:border-white/10 p-5 space-y-5">
+          <div>
+            <h3 className="text-sm font-bold text-[#1D1D1F] dark:text-[#F5F5F7]">Destek Ekibi Hesapları</h3>
+            <p className="text-xs text-[#6E6E73] dark:text-[#8E8E93]">
+              Buradan oluşturulan hesaplar hem AysDesk Professional (EXE) hem de Web Pro paneline giriş yapabilir.
+            </p>
+          </div>
+
+          {teamError && (
+            <div className="rounded-xl bg-red-500/10 border border-red-500/25 text-red-600 dark:text-red-400 px-3 py-2 text-xs">
+              {teamError}
+            </div>
+          )}
+
+          <form onSubmit={handleCreateUser} className="grid sm:grid-cols-2 lg:grid-cols-5 gap-2.5 items-end">
+            <input
+              required
+              value={newUserName}
+              onChange={(e) => setNewUserName(e.target.value)}
+              placeholder="Ad Soyad"
+              className="rounded-xl border border-black/10 dark:border-white/15 bg-white dark:bg-[#1C1C24] px-3 py-2 text-xs"
+            />
+            <input
+              required
+              type="email"
+              value={newUserEmail}
+              onChange={(e) => setNewUserEmail(e.target.value)}
+              placeholder="E-posta"
+              className="rounded-xl border border-black/10 dark:border-white/15 bg-white dark:bg-[#1C1C24] px-3 py-2 text-xs"
+            />
+            <input
+              required
+              type="password"
+              minLength={6}
+              value={newUserPass}
+              onChange={(e) => setNewUserPass(e.target.value)}
+              placeholder="Şifre (en az 6 karakter)"
+              className="rounded-xl border border-black/10 dark:border-white/15 bg-white dark:bg-[#1C1C24] px-3 py-2 text-xs"
+            />
+            <select
+              value={newUserRole}
+              onChange={(e) => setNewUserRole(e.target.value as 'agent' | 'admin')}
+              className="rounded-xl border border-black/10 dark:border-white/15 bg-white dark:bg-[#1C1C24] px-3 py-2 text-xs"
+            >
+              <option value="agent">Destek Uzmanı</option>
+              <option value="admin">Yönetici (Admin)</option>
+            </select>
+            <button
+              type="submit"
+              className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#5856D6] hover:bg-[#4947C6] text-white px-3 py-2 text-xs font-semibold"
+            >
+              <UserPlus className="w-3.5 h-3.5" />
+              <span>Hesap Oluştur</span>
+            </button>
+          </form>
+
+          <div className="space-y-2">
+            {users.map((u) => (
+              <div
+                key={u.id}
+                className="rounded-xl border border-black/10 dark:border-white/10 p-3 flex flex-wrap items-center justify-between gap-2 text-xs"
+              >
+                <div>
+                  <div className="font-semibold text-[#1D1D1F] dark:text-[#F5F5F7]">
+                    {u.fullName}{' '}
+                    <span className="rounded-full bg-[#5856D6]/15 text-[#5856D6] dark:text-[#A5A4FF] px-2 py-0.5 text-[10px] ml-1">
+                      {u.role === 'owner' ? 'Sahip' : u.role === 'admin' ? 'Yönetici' : 'Destek Uzmanı'}
+                    </span>
+                    {!u.isActive && (
+                      <span className="rounded-full bg-red-500/15 text-red-500 px-2 py-0.5 text-[10px] ml-1">
+                        Pasif
+                      </span>
+                    )}
+                  </div>
+                  <div className="text-[11px] text-[#8E8E93]">{u.email}</div>
+                </div>
+
+                {u.role !== 'owner' && (
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => handleToggleUserActive(u)}
+                      className="rounded-lg border border-black/10 dark:border-white/15 px-2.5 py-1 text-[11px]"
+                    >
+                      {u.isActive ? 'Pasife Al' : 'Aktifleştir'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteUser(u)}
+                      className="rounded-lg border border-red-500/30 text-red-500 px-2.5 py-1 text-[11px]"
+                    >
+                      Sil
+                    </button>
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* 4. API & WEBHOOK (ERP Entegrasyonu — ServiceConfiguration için) */}
+      {section === 'integration' && isAdmin && integration && (
+        <div className="rounded-2xl bg-white dark:bg-[#14141A] border border-black/10 dark:border-white/10 p-5 space-y-4">
+          <div>
+            <h3 className="text-sm font-bold text-[#1D1D1F] dark:text-[#F5F5F7]">
+              Harici Sistem (ERP / CRM) Entegrasyonu
+            </h3>
+            <p className="text-xs text-[#6E6E73] dark:text-[#8E8E93]">
+              Bu bilgileri ERP sisteminizdeki <strong>ServiceConfiguration → AysDesk</strong> alanına girerek müşteri linki üretme ve otomatik cihaz kaydını bağlayabilirsiniz.
+            </p>
+          </div>
+
+          <div className="space-y-3 max-w-xl">
+            <div>
+              <label className="block text-xs font-medium text-[#6E6E73] dark:text-[#A1A1A6] mb-1">
+                API Anahtarı (X-AysDesk-Key)
+              </label>
+              <div className="flex gap-2">
+                <input
+                  readOnly
+                  value={integration.apiKey}
+                  className="flex-1 rounded-xl border border-black/10 dark:border-white/15 bg-black/[0.02] dark:bg-white/[0.04] px-3 py-2 text-xs font-mono"
+                />
+                <button
+                  type="button"
+                  onClick={() => copyText('apikey', integration.apiKey)}
+                  className="rounded-xl border border-black/10 dark:border-white/15 px-3 py-2 text-xs"
+                >
+                  Kopyala
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleSaveIntegration(true)}
+                  className="rounded-xl border border-amber-500/40 text-amber-600 dark:text-amber-400 px-3 py-2 text-xs"
+                >
+                  Yenile
+                </button>
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-[#6E6E73] dark:text-[#A1A1A6] mb-1">
+                Varsayılan Webhook URL (İsteğe Bağlı)
+              </label>
+              <input
+                value={editWebhookUrl}
+                onChange={(e) => setEditWebhookUrl(e.target.value)}
+                placeholder="https://erp.firmaniz.com/api/v1/CustomerManagement/CustomerRemoteConnections/complete-enrollment"
+                className="w-full rounded-xl border border-black/10 dark:border-white/15 bg-white dark:bg-[#1C1C24] px-3 py-2 text-xs"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-[#6E6E73] dark:text-[#A1A1A6] mb-1">
+                Webhook Gizli Anahtarı (X-AysDesk-Integration-Key)
+              </label>
+              <div className="flex gap-2">
+                <input
+                  value={editWebhookSecret}
+                  onChange={(e) => setEditWebhookSecret(e.target.value)}
+                  className="flex-1 rounded-xl border border-black/10 dark:border-white/15 bg-white dark:bg-[#1C1C24] px-3 py-2 text-xs font-mono"
+                />
+                <button
+                  type="button"
+                  onClick={() => copyText('whsecret', editWebhookSecret)}
+                  className="rounded-xl border border-black/10 dark:border-white/15 px-3 py-2 text-xs"
+                >
+                  Kopyala
+                </button>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => handleSaveIntegration(false)}
+              className="rounded-xl bg-[#5856D6] hover:bg-[#4947C6] text-white px-4 py-2 text-xs font-semibold"
+            >
+              Entegrasyon Ayarlarını Kaydet
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

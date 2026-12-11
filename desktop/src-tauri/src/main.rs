@@ -88,6 +88,134 @@ fn get_hostname() -> String {
 }
 
 #[tauri::command]
+fn get_windows_username() -> String {
+    std::env::var("USERNAME")
+        .or_else(|_| std::env::var("USER"))
+        .unwrap_or_default()
+}
+
+fn extract_enroll_code_from_exe_name() -> Option<String> {
+    let exe = std::env::current_exe().ok()?;
+    let stem = exe.file_stem()?.to_str()?;
+    // Örn: AysDesk-K7M9P2X4 veya AysDesk-K7M9P2X4 (1)
+    let stripped = stem
+        .strip_prefix("AysDesk-")
+        .or_else(|| stem.strip_prefix("aysdesk-"))?;
+    let token: String = stripped
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric())
+        .collect();
+    if token.len() >= 6 && token.len() <= 20 {
+        Some(token.to_ascii_uppercase())
+    } else {
+        None
+    }
+}
+
+#[tauri::command]
+fn get_startup_enroll_code() -> Option<String> {
+    extract_enroll_code_from_exe_name()
+}
+
+fn find_connect_uri_in_args() -> Option<String> {
+    std::env::args().find(|a| a.to_ascii_lowercase().starts_with("aysdesk://"))
+}
+
+#[tauri::command]
+fn get_startup_connect_uri() -> Option<String> {
+    find_connect_uri_in_args()
+}
+
+fn detect_pro_mode() -> bool {
+    if std::env::args().any(|a| a.eq_ignore_ascii_case("--pro")) {
+        return true;
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(stem) = exe.file_stem().and_then(|s| s.to_str()) {
+            let lower = stem.to_ascii_lowercase();
+            if lower.starts_with("aysdeskpro") || lower.starts_with("aysdesk-pro") || lower.contains("professional") {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+#[tauri::command]
+fn is_pro_mode() -> bool {
+    detect_pro_mode()
+}
+
+fn pending_uri_file_path() -> Option<std::path::PathBuf> {
+    let base = dirs::data_local_dir()?;
+    let dir = base.join("AysDesk");
+    let _ = fs::create_dir_all(&dir);
+    Some(dir.join("pending_uri.txt"))
+}
+
+#[cfg(windows)]
+fn register_uri_protocol() {
+    use std::ptr::null_mut;
+    use windows_sys::Win32::System::Registry::{
+        RegCloseKey, RegCreateKeyExW, RegSetValueExW, HKEY, HKEY_CURRENT_USER, KEY_WRITE,
+        REG_OPTION_NON_VOLATILE, REG_SZ,
+    };
+
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    let Some(exe_str) = exe.to_str() else {
+        return;
+    };
+
+    unsafe fn set_reg_sz(subkey: &str, name: Option<&str>, value: &str) {
+        let subkey_w: Vec<u16> = subkey.encode_utf16().chain(std::iter::once(0)).collect();
+        let mut hkey: HKEY = null_mut();
+        let status = RegCreateKeyExW(
+            HKEY_CURRENT_USER,
+            subkey_w.as_ptr(),
+            0,
+            null_mut(),
+            REG_OPTION_NON_VOLATILE,
+            KEY_WRITE,
+            null_mut(),
+            &mut hkey,
+            null_mut(),
+        );
+        if status != 0 || hkey.is_null() {
+            return;
+        }
+        let name_w: Option<Vec<u16>> =
+            name.map(|n| n.encode_utf16().chain(std::iter::once(0)).collect());
+        let val_w: Vec<u16> = value.encode_utf16().chain(std::iter::once(0)).collect();
+        let _ = RegSetValueExW(
+            hkey,
+            name_w.as_ref().map(|v| v.as_ptr()).unwrap_or(null_mut()),
+            0,
+            REG_SZ,
+            val_w.as_ptr() as *const u8,
+            (val_w.len() * 2) as u32,
+        );
+        let _ = RegCloseKey(hkey);
+    }
+
+    unsafe {
+        set_reg_sz("Software\\Classes\\aysdesk", None, "URL:AysDesk Protocol");
+        set_reg_sz("Software\\Classes\\aysdesk", Some("URL Protocol"), "");
+        set_reg_sz(
+            "Software\\Classes\\aysdesk\\DefaultIcon",
+            None,
+            &format!("\"{}\",0", exe_str),
+        );
+        set_reg_sz(
+            "Software\\Classes\\aysdesk\\shell\\open\\command",
+            None,
+            &format!("\"{}\" \"%1\"", exe_str),
+        );
+    }
+}
+
+#[tauri::command]
 fn save_server_settings(server_url: String, server_public_key: String) -> BrandingConfig {
     save_user_server_settings(&server_url, &server_public_key)
 }
@@ -568,6 +696,11 @@ fn ensure_single_instance() -> bool {
     unsafe {
         let h = CreateMutexW(null_mut(), 0, mutex_name.as_ptr());
         if !h.is_null() && GetLastError() == ERROR_ALREADY_EXISTS {
+            if let Some(uri) = find_connect_uri_in_args() {
+                if let Some(path) = pending_uri_file_path() {
+                    let _ = fs::write(path, uri);
+                }
+            }
             let ev = OpenEventW(EVENT_MODIFY_STATE, 0, event_name.as_ptr());
             if !ev.is_null() {
                 SetEvent(ev);
@@ -600,6 +733,15 @@ fn start_show_window_listener(app: AppHandle) {
                         let _ = w.show();
                         let _ = w.set_focus();
                     }
+                    if let Some(path) = pending_uri_file_path() {
+                        if let Ok(uri) = fs::read_to_string(&path) {
+                            let _ = fs::remove_file(&path);
+                            let trimmed = uri.trim().to_string();
+                            if !trimmed.is_empty() {
+                                let _ = app.emit("ays:connect-uri", trimmed);
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -621,9 +763,19 @@ fn main() {
                 if let Ok(hwnd) = w.hwnd() {
                     win_input::set_main_app_hwnd(hwnd.0 as isize);
                 }
-                let _ = w.set_title(&format!("{} — {}", branding.app_name, branding.powered_by_text));
+                let pro_mode = detect_pro_mode();
+                let title = if pro_mode {
+                    format!("AysDesk Professional — {}", branding.powered_by_text)
+                } else {
+                    format!("{} — {}", branding.app_name, branding.powered_by_text)
+                };
+                let _ = w.set_title(&title);
                 let _ = w.unmaximize();
-                let _ = w.set_size(LogicalSize::new(780.0, 520.0));
+                if pro_mode {
+                    let _ = w.set_size(LogicalSize::new(1040.0, 680.0));
+                } else {
+                    let _ = w.set_size(LogicalSize::new(780.0, 520.0));
+                }
                 let _ = w.center();
                 if start_bg {
                     let _ = w.hide();
@@ -680,6 +832,8 @@ fn main() {
             let _ = tray_builder.build(app)?;
             #[cfg(windows)]
             start_show_window_listener(app.handle().clone());
+            #[cfg(windows)]
+            register_uri_protocol();
             updater::cleanup_old_update_binary();
             Ok(())
         })
@@ -708,6 +862,10 @@ fn main() {
             get_app_version,
             set_viewer_shortcut_capture,
             get_hostname,
+            get_windows_username,
+            get_startup_enroll_code,
+            get_startup_connect_uri,
+            is_pro_mode,
             save_server_settings,
             get_screens,
             set_active_screen,

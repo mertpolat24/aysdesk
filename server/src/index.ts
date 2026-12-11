@@ -1,4 +1,4 @@
-import fs from 'node:fs';
+﻿import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import express from 'express';
@@ -12,6 +12,8 @@ import {
   type SecuritySettings,
 } from './security.js';
 import { AysSignalingServer } from './signaling.js';
+import { getValidProEnrollLink } from './proStore.js';
+import { registerProAndIntegrationRoutes } from './proRoutes.js';
 import {
   buildPatchedExe,
   getMasterTemplateExePath,
@@ -198,6 +200,74 @@ function startMainSignalingAndPortal(cfg: ServerRuntimeConfig) {
     res.setHeader('X-AysDesk-Filename', cfgName);
     res.send(JSON.stringify(config, null, 2));
   });
+
+  // =========================================================================
+  // AysDesk Professional (Bağımsız SaaS) & Standart Entegrasyon API
+  // =========================================================================
+  const getPublicOrigin = (req: express.Request): string => {
+    const host = (req.headers["x-forwarded-host"] as string | undefined) || req.headers.host || `localhost:${cfg.port}`;
+    const isHttps = req.protocol === "https" || req.headers["x-forwarded-proto"] === "https";
+    return `${isHttps ? "https" : "http"}://${host}`;
+  };
+
+  registerProAndIntegrationRoutes(app, {
+    getOnlinePeerIds: () => new Set((signaling?.getPeers() || []).map((p) => p.id)),
+    getPublicOrigin,
+  });
+
+  app.get("/api/enroll-info/:code", async (req, res) => {
+    const item = getValidProEnrollLink(req.params.code);
+    if (!item) {
+      res.status(404).json({ valid: false, message: "Bu indirme bağlantısı geçersiz veya süresi dolmuş." });
+      return;
+    }
+    const latestVersion = await refreshLatestVersion();
+    res.json({
+      valid: true,
+      code: item.code,
+      customerName: item.customerName,
+      machineAlias: item.machineAlias || null,
+      expiresAt: item.expiresAt,
+      latestVersion,
+      directDownloadUrl: `/api/download/enrolled/${item.code}`,
+    });
+  });
+
+  app.get("/api/download/enrolled/:code", (req, res) => {
+    const item = getValidProEnrollLink(req.params.code);
+    if (!item) {
+      res.status(404).json({ error: "Bu indirme bağlantısı geçersiz veya süresi dolmuş." });
+      return;
+    }
+    const templatePath = getMasterTemplateExePath();
+    if (!fs.existsSync(templatePath)) {
+      res.status(404).json({ error: "AysDesk şablonu sunucuda hazır değil." });
+      return;
+    }
+    const stat = fs.statSync(templatePath);
+    res.setHeader("Content-Type", "application/octet-stream");
+    res.setHeader("Content-Length", String(stat.size));
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("Content-Disposition", `attachment; filename="AysDesk-${item.code}.exe"`);
+    res.setHeader("Cache-Control", "no-cache");
+    fs.createReadStream(templatePath).pipe(res);
+  });
+
+  app.get("/api/download/pro", (_req, res) => {
+    const templatePath = getMasterTemplateExePath();
+    if (!fs.existsSync(templatePath)) {
+      res.status(404).json({ error: "AysDesk Professional şablonu sunucuda hazır değil." });
+      return;
+    }
+    const stat = fs.statSync(templatePath);
+    res.setHeader("Content-Type", "application/octet-stream");
+    res.setHeader("Content-Length", String(stat.size));
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("Content-Disposition", "attachment; filename=\"AysDeskPro.exe\"");
+    res.setHeader("Cache-Control", "no-cache");
+    fs.createReadStream(templatePath).pipe(res);
+  });
+
 
   const webDistCandidates = [
     path.resolve(process.cwd(), '../web/dist'),

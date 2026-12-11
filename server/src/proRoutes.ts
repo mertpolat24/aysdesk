@@ -1,0 +1,623 @@
+import type { Express, NextFunction, Request, Response } from 'express';
+import {
+  authenticateProUser,
+  createOrganizationUser,
+  createProEnrollLink,
+  decryptSecret,
+  deleteOrganizationDevice,
+  deleteOrganizationFolder,
+  deleteOrganizationUser,
+  ensureBootstrapOrganization,
+  ensureFolder,
+  findOrganizationByApiKey,
+  getActiveProUserFromToken,
+  getOrganizationById,
+  getValidProEnrollLink,
+  listOrganizationDevices,
+  listOrganizationEnrollLinks,
+  listOrganizationFolders,
+  listOrganizationUsers,
+  markProEnrollLinkUsed,
+  normalizeAysId,
+  signProToken,
+  updateOrganizationIntegration,
+  updateOrganizationUser,
+  upsertOrganizationDevice,
+  verifyPassword,
+  type ProOrganization,
+  type ProUser,
+  type ProUserRole,
+} from './proStore.js';
+
+interface AuthedProRequest extends Request {
+  proUser?: ProUser;
+  proOrg?: ProOrganization;
+}
+
+interface IntegrationRequest extends Request {
+  integrationOrg?: ProOrganization;
+}
+
+export interface ProRoutesDeps {
+  getOnlinePeerIds: () => Set<string>;
+  getPublicOrigin: (req: Request) => string;
+}
+
+function sanitizeUser(u: ProUser) {
+  return {
+    id: u.id,
+    organizationId: u.organizationId,
+    email: u.email,
+    fullName: u.fullName,
+    role: u.role,
+    isActive: u.isActive,
+    createdAt: u.createdAt,
+    lastLoginAt: u.lastLoginAt || null,
+  };
+}
+
+export function registerProAndIntegrationRoutes(app: Express, deps: ProRoutesDeps): void {
+  const { organization, createdBootstrap } = ensureBootstrapOrganization();
+  if (createdBootstrap) {
+    console.log(`  [AysDesk Pro] İlk organizasyon oluşturuldu: ${organization.name} (bilgiler data/bootstrap-owner.txt içinde)`);
+  }
+
+  const requireProAuth = (req: AuthedProRequest, res: Response, next: NextFunction) => {
+    const auth = String(req.headers.authorization || '');
+    const token = auth.startsWith('Bearer ') ? auth.slice(7).trim() : '';
+    if (!token) {
+      res.status(401).json({ error: 'Oturum gerekli.' });
+      return;
+    }
+    const resolved = getActiveProUserFromToken(token);
+    if (!resolved) {
+      res.status(401).json({ error: 'Oturum geçersiz veya süresi dolmuş.' });
+      return;
+    }
+    req.proUser = resolved.user;
+    req.proOrg = resolved.organization;
+    next();
+  };
+
+  const requireAdmin = (req: AuthedProRequest, res: Response, next: NextFunction) => {
+    if (!req.proUser || (req.proUser.role !== 'owner' && req.proUser.role !== 'admin')) {
+      res.status(403).json({ error: 'Bu işlem için yönetici yetkisi gerekir.' });
+      return;
+    }
+    next();
+  };
+
+  const requireIntegrationKey = (req: IntegrationRequest, res: Response, next: NextFunction) => {
+    const key = String(req.headers['x-aysdesk-key'] || '').trim();
+    const org = findOrganizationByApiKey(key);
+    if (!org) {
+      res.status(401).json({ error: 'Geçersiz AysDesk API anahtarı (X-AysDesk-Key).' });
+      return;
+    }
+    req.integrationOrg = org;
+    next();
+  };
+
+  // =========================================================================
+  // AYSDESK PROFESSIONAL AUTH & WORKSPACE API
+  // =========================================================================
+
+  app.post('/api/pro/auth/login', (req, res) => {
+    const body = req.body as { email?: string; password?: string };
+    if (!body?.email || !body?.password) {
+      res.status(400).json({ error: 'E-posta ve şifre zorunludur.' });
+      return;
+    }
+    const authed = authenticateProUser(body.email, body.password);
+    if (!authed) {
+      res.status(401).json({ error: 'E-posta veya şifre hatalı, ya da hesabınız pasif.' });
+      return;
+    }
+    const token = signProToken(authed.user);
+    res.json({
+      token,
+      user: sanitizeUser(authed.user),
+      organization: {
+        id: authed.organization.id,
+        name: authed.organization.name,
+        slug: authed.organization.slug,
+      },
+    });
+  });
+
+  app.get('/api/pro/me', requireProAuth, (req: AuthedProRequest, res) => {
+    res.json({
+      user: sanitizeUser(req.proUser!),
+      organization: {
+        id: req.proOrg!.id,
+        name: req.proOrg!.name,
+        slug: req.proOrg!.slug,
+      },
+    });
+  });
+
+  app.post('/api/pro/auth/change-password', requireProAuth, (req: AuthedProRequest, res) => {
+    const body = req.body as { currentPassword?: string; newPassword?: string };
+    if (!body?.currentPassword || !body?.newPassword || body.newPassword.length < 6) {
+      res.status(400).json({ error: 'Mevcut şifre ve en az 6 karakterli yeni şifre zorunludur.' });
+      return;
+    }
+    if (!verifyPassword(body.currentPassword, req.proUser!.passwordHash)) {
+      res.status(400).json({ error: 'Mevcut şifre hatalı.' });
+      return;
+    }
+    const updated = updateOrganizationUser(req.proOrg!.id, req.proUser!.id, {
+      password: body.newPassword,
+    });
+    if (!updated) {
+      res.status(404).json({ error: 'Kullanıcı bulunamadı.' });
+      return;
+    }
+    const token = signProToken(updated);
+    res.json({ ok: true, token });
+  });
+
+  app.get('/api/pro/workspace', requireProAuth, (req: AuthedProRequest, res) => {
+    const orgId = req.proOrg!.id;
+    const onlineSet = deps.getOnlinePeerIds();
+    const folders = listOrganizationFolders(orgId);
+    const devices = listOrganizationDevices(orgId);
+    const origin = deps.getPublicOrigin(req);
+
+    const devicesByFolder = new Map<string, typeof devices>();
+    for (const d of devices) {
+      const list = devicesByFolder.get(d.folderId) || [];
+      list.push(d);
+      devicesByFolder.set(d.folderId, list);
+    }
+
+    const folderItems = folders.map((f) => {
+      const folderDevices = (devicesByFolder.get(f.id) || [])
+        .sort((a, b) => a.machineAlias.localeCompare(b.machineAlias, 'tr'))
+        .map((d) => ({
+          id: d.id,
+          folderId: d.folderId,
+          aysDeskId: d.aysDeskId,
+          machineAlias: d.machineAlias,
+          machineName: d.machineName || null,
+          windowsUser: d.windowsUser || null,
+          appVersion: d.appVersion || null,
+          unattendedPassword: decryptSecret(d.encryptedPassword) || null,
+          notes: d.notes || null,
+          online: onlineSet.has(d.aysDeskId),
+          lastEnrolledAt: d.lastEnrolledAt || null,
+          lastConnectedAt: d.lastConnectedAt || null,
+        }));
+      return {
+        id: f.id,
+        name: f.name,
+        externalId: f.externalId || null,
+        externalCode: f.externalCode || null,
+        devices: folderDevices,
+      };
+    });
+
+    const recentLinks = listOrganizationEnrollLinks(orgId, 25).map((l) => ({
+      code: l.code,
+      folderId: l.folderId,
+      customerName: l.customerName,
+      machineAlias: l.machineAlias,
+      downloadUrl: `${origin}/d/${l.code}`,
+      expiresAt: l.expiresAt,
+      usedAt: l.usedAt || null,
+      enrolledAysDeskId: l.enrolledAysDeskId || null,
+      createdAt: l.createdAt,
+    }));
+
+    res.json({
+      organization: {
+        id: req.proOrg!.id,
+        name: req.proOrg!.name,
+        slug: req.proOrg!.slug,
+      },
+      folders: folderItems,
+      recentLinks,
+    });
+  });
+
+  app.post('/api/pro/folders', requireProAuth, (req: AuthedProRequest, res) => {
+    const body = req.body as { name?: string; externalCode?: string };
+    if (!body?.name?.trim()) {
+      res.status(400).json({ error: 'Klasör / müşteri adı zorunludur.' });
+      return;
+    }
+    const folder = ensureFolder({
+      organizationId: req.proOrg!.id,
+      name: body.name,
+      externalCode: body.externalCode,
+    });
+    res.json(folder);
+  });
+
+  app.delete('/api/pro/folders/:id', requireProAuth, requireAdmin, (req: AuthedProRequest, res) => {
+    const ok = deleteOrganizationFolder(req.proOrg!.id, String(req.params.id || ''));
+    if (!ok) {
+      res.status(404).json({ error: 'Klasör bulunamadı.' });
+      return;
+    }
+    res.json({ ok: true });
+  });
+
+  app.post('/api/pro/devices', requireProAuth, (req: AuthedProRequest, res) => {
+    const body = req.body as {
+      folderId?: string;
+      folderName?: string;
+      aysDeskId?: string;
+      machineAlias?: string;
+      unattendedPassword?: string;
+      notes?: string;
+    };
+    const norm = normalizeAysId(body?.aysDeskId || '');
+    if (norm.length !== 9) {
+      res.status(400).json({ error: '9 haneli geçerli AysDesk kodu giriniz.' });
+      return;
+    }
+    let folderId = body.folderId || '';
+    if (!folderId) {
+      const f = ensureFolder({
+        organizationId: req.proOrg!.id,
+        name: body.folderName || 'Genel',
+      });
+      folderId = f.id;
+    }
+    const dev = upsertOrganizationDevice({
+      organizationId: req.proOrg!.id,
+      folderId,
+      aysDeskId: norm,
+      machineAlias: body.machineAlias || norm,
+      unattendedPassword: body.unattendedPassword,
+      notes: body.notes,
+    });
+    res.json(dev);
+  });
+
+  app.delete('/api/pro/devices/:id', requireProAuth, (req: AuthedProRequest, res) => {
+    const ok = deleteOrganizationDevice(req.proOrg!.id, String(req.params.id || ''));
+    if (!ok) {
+      res.status(404).json({ error: 'Cihaz bulunamadı.' });
+      return;
+    }
+    res.json({ ok: true });
+  });
+
+  app.post('/api/pro/enroll-links', requireProAuth, (req: AuthedProRequest, res) => {
+    const body = req.body as {
+      folderId?: string;
+      customerName?: string;
+      machineAlias?: string;
+      presetPassword?: string;
+      expiresInHours?: number;
+    };
+    if (!body?.machineAlias?.trim()) {
+      res.status(400).json({ error: 'Makine adı zorunludur.' });
+      return;
+    }
+    const folders = listOrganizationFolders(req.proOrg!.id);
+    let folder = body.folderId ? folders.find((f) => f.id === body.folderId) : undefined;
+    if (!folder) {
+      folder = ensureFolder({
+        organizationId: req.proOrg!.id,
+        name: body.customerName?.trim() || 'Genel',
+      });
+    }
+    const link = createProEnrollLink({
+      organizationId: req.proOrg!.id,
+      folderId: folder.id,
+      customerName: folder.name,
+      machineAlias: body.machineAlias,
+      presetPassword: body.presetPassword,
+      callbackUrl: req.proOrg!.webhookUrl || undefined,
+      callbackSecret: req.proOrg!.webhookSecret || undefined,
+      expiresInHours: body.expiresInHours,
+    });
+    const origin = deps.getPublicOrigin(req);
+    res.json({
+      code: link.code,
+      folderId: link.folderId,
+      customerName: link.customerName,
+      machineAlias: link.machineAlias,
+      downloadUrl: `${origin}/d/${link.code}`,
+      expiresAt: link.expiresAt,
+    });
+  });
+
+  // Ekip / Kullanıcı Yönetimi (Admin & Owner)
+  app.get('/api/pro/users', requireProAuth, requireAdmin, (req: AuthedProRequest, res) => {
+    const users = listOrganizationUsers(req.proOrg!.id).map(sanitizeUser);
+    res.json({ users });
+  });
+
+  app.post('/api/pro/users', requireProAuth, requireAdmin, (req: AuthedProRequest, res) => {
+    const body = req.body as {
+      email?: string;
+      fullName?: string;
+      password?: string;
+      role?: ProUserRole;
+    };
+    if (!body?.email?.trim() || !body?.password || body.password.length < 6) {
+      res.status(400).json({ error: 'Geçerli e-posta ve en az 6 karakterli şifre zorunludur.' });
+      return;
+    }
+    try {
+      const created = createOrganizationUser({
+        organizationId: req.proOrg!.id,
+        email: body.email,
+        fullName: body.fullName || body.email,
+        password: body.password,
+        role: body.role || 'agent',
+      });
+      res.json({ user: sanitizeUser(created) });
+    } catch (err) {
+      res.status(409).json({ error: err instanceof Error ? err.message : 'Kullanıcı oluşturulamadı.' });
+    }
+  });
+
+  app.patch('/api/pro/users/:id', requireProAuth, requireAdmin, (req: AuthedProRequest, res) => {
+    const body = req.body as {
+      fullName?: string;
+      role?: ProUserRole;
+      isActive?: boolean;
+      password?: string;
+    };
+    const updated = updateOrganizationUser(req.proOrg!.id, String(req.params.id || ''), body || {});
+    if (!updated) {
+      res.status(404).json({ error: 'Kullanıcı bulunamadı.' });
+      return;
+    }
+    res.json({ user: sanitizeUser(updated) });
+  });
+
+  app.delete('/api/pro/users/:id', requireProAuth, requireAdmin, (req: AuthedProRequest, res) => {
+    const ok = deleteOrganizationUser(req.proOrg!.id, String(req.params.id || ''));
+    if (!ok) {
+      res.status(400).json({ error: 'Kullanıcı silinemedi (sahip hesap silinemez).' });
+      return;
+    }
+    res.json({ ok: true });
+  });
+
+  // Organizasyon Entegrasyon Ayarları (API Key & Webhook)
+  app.get('/api/pro/org/integration', requireProAuth, requireAdmin, (req: AuthedProRequest, res) => {
+    const org = getOrganizationById(req.proOrg!.id)!;
+    res.json({
+      organizationId: org.id,
+      name: org.name,
+      apiKey: org.apiKey,
+      webhookUrl: org.webhookUrl,
+      webhookSecret: org.webhookSecret,
+    });
+  });
+
+  app.patch('/api/pro/org/integration', requireProAuth, requireAdmin, (req: AuthedProRequest, res) => {
+    const body = req.body as { name?: string; webhookUrl?: string; webhookSecret?: string; rotateApiKey?: boolean };
+    const updated = updateOrganizationIntegration(req.proOrg!.id, body || {});
+    if (!updated) {
+      res.status(404).json({ error: 'Organizasyon bulunamadı.' });
+      return;
+    }
+    res.json({
+      organizationId: updated.id,
+      name: updated.name,
+      apiKey: updated.apiKey,
+      webhookUrl: updated.webhookUrl,
+      webhookSecret: updated.webhookSecret,
+    });
+  });
+
+  // =========================================================================
+  // STANDART PUBLIC ENTEGRASYON API (ERP / CRM AGNOSTİK — X-AysDesk-Key)
+  // =========================================================================
+
+  const handleCreateIntegrationEnrollLink = (req: IntegrationRequest, res: Response) => {
+    const org = req.integrationOrg!;
+    const body = req.body as {
+      code?: string;
+      externalFolderId?: string;
+      folderName?: string;
+      externalFolderCode?: string;
+      customerName?: string;
+      machineAlias?: string;
+      presetPassword?: string;
+      callbackUrl?: string;
+      callbackSecret?: string;
+      expiresAt?: string;
+      expiresInHours?: number;
+    };
+    const folderName = (body?.folderName || body?.customerName || '').trim();
+    if (!folderName) {
+      res.status(400).json({ error: 'folderName (veya customerName) zorunludur.' });
+      return;
+    }
+    const folder = ensureFolder({
+      organizationId: org.id,
+      name: folderName,
+      externalId: body.externalFolderId,
+      externalCode: body.externalFolderCode,
+    });
+    const link = createProEnrollLink({
+      organizationId: org.id,
+      folderId: folder.id,
+      customerName: folder.name,
+      machineAlias: body.machineAlias || 'Makine',
+      code: body.code,
+      presetPassword: body.presetPassword,
+      callbackUrl: body.callbackUrl || org.webhookUrl || undefined,
+      callbackSecret: body.callbackSecret || org.webhookSecret || org.apiKey,
+      expiresAt: body.expiresAt,
+      expiresInHours: body.expiresInHours,
+    });
+    const origin = deps.getPublicOrigin(req);
+    const downloadUrl = `${origin}/d/${link.code}`;
+    res.json({
+      code: link.code,
+      folderId: folder.id,
+      customerName: link.customerName,
+      machineAlias: link.machineAlias,
+      expiresAt: link.expiresAt,
+      downloadUrl,
+      downloadPageUrl: downloadUrl,
+      directDownloadUrl: `${origin}/api/download/enrolled/${link.code}`,
+    });
+  };
+
+  app.post('/api/v1/integration/enroll-links', requireIntegrationKey, handleCreateIntegrationEnrollLink);
+  app.post('/api/integration/enroll-links', requireIntegrationKey, handleCreateIntegrationEnrollLink);
+
+  app.post('/api/v1/integration/devices/upsert', requireIntegrationKey, (req: IntegrationRequest, res) => {
+    const org = req.integrationOrg!;
+    const body = req.body as {
+      externalFolderId?: string;
+      folderName?: string;
+      externalFolderCode?: string;
+      aysDeskId?: string;
+      machineAlias?: string;
+      unattendedPassword?: string;
+      notes?: string;
+    };
+    const norm = normalizeAysId(body?.aysDeskId || '');
+    if (norm.length !== 9) {
+      res.status(400).json({ error: '9 haneli aysDeskId zorunludur.' });
+      return;
+    }
+    const folder = ensureFolder({
+      organizationId: org.id,
+      name: body.folderName || 'Genel',
+      externalId: body.externalFolderId,
+      externalCode: body.externalFolderCode,
+    });
+    const device = upsertOrganizationDevice({
+      organizationId: org.id,
+      folderId: folder.id,
+      aysDeskId: norm,
+      machineAlias: body.machineAlias || norm,
+      unattendedPassword: body.unattendedPassword,
+      notes: body.notes,
+    });
+    res.json({ ok: true, id: device.id, folderId: folder.id, aysDeskId: device.aysDeskId });
+  });
+
+  app.delete('/api/v1/integration/devices/:aysDeskId', requireIntegrationKey, (req: IntegrationRequest, res) => {
+    const deleted = deleteOrganizationDevice(req.integrationOrg!.id, String(req.params.aysDeskId || ''));
+    res.json({ ok: true, deleted });
+  });
+
+  const handlePeersStatus = (req: IntegrationRequest, res: Response) => {
+    const ids = Array.isArray((req.body as { ids?: unknown })?.ids)
+      ? (req.body as { ids: unknown[] }).ids.map((x) => normalizeAysId(String(x || ''))).filter(Boolean)
+      : [];
+    const onlineSet = deps.getOnlinePeerIds();
+    const statuses: Record<string, boolean> = {};
+    for (const id of ids) {
+      statuses[id] = onlineSet.has(id);
+    }
+    res.json({ online: statuses, statuses });
+  };
+
+  app.post('/api/v1/integration/peers-status', requireIntegrationKey, handlePeersStatus);
+  app.post('/api/integration/peers-status', requireIntegrationKey, handlePeersStatus);
+
+  // Müşteri AysDesk-<CODE>.exe'yi açtığında çağrılır:
+  // 1) Önce AysDesk Pro veritabanına kaydeder (ERP kapalı olsa bile çalışır!)
+  // 2) Ardından tanımlı webhookUrl/callbackUrl varsa standart webhook ile bildirir
+  app.post('/api/integration/enroll-device', async (req, res) => {
+    const body = req.body as {
+      enrollCode?: string;
+      aysDeskId?: string;
+      machineName?: string;
+      windowsUser?: string;
+      appVersion?: string;
+    };
+    const code = (body?.enrollCode || '').trim().toUpperCase();
+    const aysDeskId = normalizeAysId(body?.aysDeskId || '');
+    if (!code || aysDeskId.length !== 9) {
+      res.status(400).json({ ok: false, error: 'Geçersiz enrollCode veya 9 haneli aysDeskId.' });
+      return;
+    }
+    const link = getValidProEnrollLink(code);
+    if (!link) {
+      res.status(404).json({ ok: false, error: 'Bağlantı kodu geçersiz veya süresi dolmuş.' });
+      return;
+    }
+
+    const nowIso = new Date().toISOString();
+    const presetPassword = decryptSecret(link.presetPasswordEncrypted) || '';
+
+    // 1) AysDesk Pro veritabanına anında kaydet
+    const savedDevice = upsertOrganizationDevice({
+      organizationId: link.organizationId,
+      folderId: link.folderId,
+      aysDeskId,
+      machineAlias: link.machineAlias || body.machineName || aysDeskId,
+      machineName: body.machineName,
+      windowsUser: body.windowsUser,
+      appVersion: body.appVersion,
+      unattendedPassword: presetPassword || undefined,
+      updatePassword: Boolean(presetPassword),
+      enrolledAt: nowIso,
+    });
+    markProEnrollLinkUsed(link.code, aysDeskId);
+
+    // 2) Harici ERP/CRM webhook bildirimi (varsa)
+    let resolvedAlias = savedDevice.machineAlias;
+    let resolvedPassword = presetPassword;
+    let resolvedCustomer = link.customerName;
+
+    const org = getOrganizationById(link.organizationId);
+    const webhookUrl = link.callbackUrl || org?.webhookUrl || '';
+    const webhookSecret = link.callbackSecret || org?.webhookSecret || org?.apiKey || '';
+
+    if (webhookUrl) {
+      try {
+        const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+        if (webhookSecret) {
+          headers['X-AysDesk-Integration-Key'] = webhookSecret;
+        }
+        const upstream = await fetch(webhookUrl, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            enrollCode: link.code,
+            aysDeskId,
+            machineName: body.machineName || '',
+            windowsUser: body.windowsUser || '',
+            appVersion: body.appVersion || '',
+          }),
+        });
+        if (upstream.ok) {
+          const data = (await upstream.json().catch(() => ({}))) as {
+            customerName?: string;
+            machineAlias?: string;
+            unattendedPassword?: string;
+          };
+          if (data.customerName) resolvedCustomer = data.customerName;
+          if (data.machineAlias) resolvedAlias = data.machineAlias;
+          if (data.unattendedPassword) {
+            resolvedPassword = data.unattendedPassword;
+            upsertOrganizationDevice({
+              organizationId: link.organizationId,
+              folderId: link.folderId,
+              aysDeskId,
+              machineAlias: resolvedAlias,
+              unattendedPassword: resolvedPassword,
+              updatePassword: true,
+            });
+          }
+        }
+      } catch {
+        // ERP erişilemese bile AysDesk Pro kaydı başarılı oldu
+      }
+    }
+
+    res.json({
+      ok: true,
+      customerName: resolvedCustomer,
+      machineAlias: resolvedAlias,
+      unattendedPassword: resolvedPassword,
+    });
+  });
+}

@@ -1,10 +1,12 @@
 import React, { useEffect, useState } from 'react';
-import { Download, Monitor, Moon, Sliders, Sun } from 'lucide-react';
+import { Download, Monitor, Moon, ShieldCheck, Sliders, Sun } from 'lucide-react';
 import { WebViewerTab } from './components/WebViewerTab';
 import { DownloadSelfHostTab } from './components/DownloadSelfHostTab';
 import { CustomBuilderTab } from './components/CustomBuilderTab';
+import { EnrollDownloadPage } from './components/EnrollDownloadPage';
+import { ProWorkspacePage } from './components/ProWorkspacePage';
 
-type TabKey = 'connect' | 'download' | 'builder';
+type TabKey = 'connect' | 'pro' | 'download' | 'builder';
 
 interface ServerStatus {
   publicKey: string;
@@ -15,7 +17,10 @@ interface ServerStatus {
 }
 
 export default function App() {
-  const [tab, setTab] = useState<TabKey>('connect');
+  const enrollMatch = window.location.pathname.match(/^\/d\/([A-Za-z0-9]{4,24})\/?$/);
+  const isProPath = /^\/pro(\/|$)/i.test(window.location.pathname);
+  const [tab, setTab] = useState<TabKey>(isProPath ? 'pro' : 'connect');
+  const [proConnectTarget, setProConnectTarget] = useState<string>('');
   const [serverStatus, setServerStatus] = useState<ServerStatus | null>(null);
   const [theme, setTheme] = useState<'dark' | 'light'>(() => {
     const saved = localStorage.getItem('aysdesk_theme');
@@ -44,9 +49,14 @@ export default function App() {
 
   const navItems: Array<{ key: TabKey; label: string; icon: React.ReactNode }> = [
     { key: 'connect', label: 'Bağlan', icon: <Monitor className="w-4 h-4" /> },
+    { key: 'pro', label: 'Professional', icon: <ShieldCheck className="w-4 h-4" /> },
     { key: 'download', label: 'İndir & Sunucu', icon: <Download className="w-4 h-4" /> },
     { key: 'builder', label: 'Custom Exe', icon: <Sliders className="w-4 h-4" /> },
   ];
+
+  if (enrollMatch) {
+    return <EnrollDownloadPage code={enrollMatch[1]} />;
+  }
 
   return (
     <div className="min-h-screen flex flex-col relative overflow-x-clip">
@@ -131,7 +141,7 @@ export default function App() {
           </div>
 
           {/* Segmented Pill Navigasyon (Mobilde tam genişlikte, masaüstünde tam ortada) */}
-          <nav className="sm:order-2 sm:justify-self-center w-full sm:w-auto grid grid-cols-3 sm:flex items-center gap-1 rounded-full bg-black/[0.05] dark:bg-white/[0.06] border border-black/[0.04] dark:border-white/[0.07] p-1">
+          <nav className="sm:order-2 sm:justify-self-center w-full sm:w-auto grid grid-cols-2 sm:flex items-center gap-1 rounded-full bg-black/[0.05] dark:bg-white/[0.06] border border-black/[0.04] dark:border-white/[0.07] p-1">
             {navItems.map((item) => {
               const active = tab === item.key;
               return (
@@ -155,7 +165,21 @@ export default function App() {
 
       {/* Ana İçerik */}
       <main className="flex-1 max-w-6xl w-full mx-auto px-3.5 sm:px-5 py-6 sm:py-10">
-        {tab === 'connect' && <WebViewerTab serverUrl={defaultServerUrl} />}
+        {tab === 'connect' && (
+          <WebViewerTab
+            serverUrl={defaultServerUrl}
+            initialTargetId={proConnectTarget || undefined}
+          />
+        )}
+        {tab === 'pro' && (
+          <ProWorkspacePage
+            latestVersion={serverStatus?.latestVersion}
+            onConnect={(id) => {
+              setProConnectTarget(id);
+              setTab('connect');
+            }}
+          />
+        )}
         {tab === 'download' && (
           <DownloadSelfHostTab
             serverStatus={serverStatus}

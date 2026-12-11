@@ -230,6 +230,26 @@ export function initTauriBridge(): void {
         unlisten?.();
       };
     },
+    getWindowsUsername: () => tauri.core.invoke<string>('get_windows_username'),
+    getStartupEnrollCode: () => tauri.core.invoke<string | null>('get_startup_enroll_code'),
+    getStartupConnectUri: () => tauri.core.invoke<string | null>('get_startup_connect_uri'),
+    isProMode: () => tauri.core.invoke<boolean>('is_pro_mode'),
+    onConnectUri: (cb) => {
+      let unlisten: (() => void) | null = null;
+      let cancelled = false;
+      tauri.event
+        .listen<string>('ays:connect-uri', (ev) => {
+          if (typeof ev.payload === 'string' && ev.payload) cb(ev.payload);
+        })
+        .then((fn) => {
+          if (cancelled) fn();
+          else unlisten = fn;
+        });
+      return () => {
+        cancelled = true;
+        unlisten?.();
+      };
+    },
     captureNativeStream: () => createNativeCaptureStream(tauri),
     captureFrameBytes: async (
       quality = 68,

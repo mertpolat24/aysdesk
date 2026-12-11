@@ -31,6 +31,7 @@ import {
   Wifi,
   X,
 } from 'lucide-react';
+import { ProWorkspacePage } from './components/ProWorkspacePage';
 import type {
   BrandingConfig,
   RemoteControlEvent,
@@ -83,6 +84,11 @@ declare global {
       onViewerShortcut: (cb: (name: 'alt-tab' | 'win' | 'win-d' | 'task-manager') => void) => () => void;
       onCursorOwner?: (cb: (owner: 'remote' | 'host') => void) => () => void;
       onCursorBlocked?: (cb: (blocked: boolean) => void) => () => void;
+      getWindowsUsername?: () => Promise<string>;
+      getStartupEnrollCode?: () => Promise<string | null>;
+      getStartupConnectUri?: () => Promise<string | null>;
+      isProMode?: () => Promise<boolean>;
+      onConnectUri?: (cb: (uri: string) => void) => () => void;
       captureNativeStream?: () => Promise<MediaStream>;
       captureFrameBytes?: (quality?: number, maxWidth?: number, force?: boolean) => Promise<Uint8Array | null>;
       injectInput: (evt: RemoteControlEvent) => void;
@@ -245,6 +251,9 @@ export default function App() {
     }
   });
   const [deviceTab, setDeviceTab] = useState<'favorites' | 'recent'>('recent');
+  const [proMode, setProMode] = useState<boolean>(() =>
+    window.location.search.includes('pro=1'),
+  );
   const [selectedFolder, setSelectedFolder] = useState<string>('ALL');
   const [addingFolder, setAddingFolder] = useState(false);
   const [newFolderName, setNewFolderName] = useState('');
@@ -420,6 +429,114 @@ export default function App() {
       u2?.();
     };
   }, []);
+
+  useEffect(() => {
+    window.aysDesktop?.isProMode?.().then((v) => {
+      if (v) setProMode(true);
+    });
+  }, []);
+
+  // AysDesk-<CODE>.exe ile ilk açılışta sıfır-dokunuş B2B cihaz kaydı
+  useEffect(() => {
+    if (!myId || !wsConnected || !branding.serverUrl) return;
+    let cancelled = false;
+    (async () => {
+      const code = await window.aysDesktop?.getStartupEnrollCode?.();
+      if (!code || cancelled) return;
+      const doneKey = `aysdesk_enrolled_${code}`;
+      if (localStorage.getItem(doneKey) === myId) return;
+      try {
+        const apiBase = branding.serverUrl.replace(/\/+$/, '');
+        const winUser = (await window.aysDesktop?.getWindowsUsername?.()) || '';
+        const appVer = (await window.aysDesktop?.getAppVersion?.()) || '2.2.0';
+        const res = await fetch(`${apiBase}/api/integration/enroll-device`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            enrollCode: code,
+            aysDeskId: myId,
+            machineName: hostname || '',
+            windowsUser: winUser,
+            appVersion: appVer,
+          }),
+        });
+        if (!res.ok) return;
+        const data = (await res.json()) as {
+          ok?: boolean;
+          customerName?: string;
+          machineAlias?: string;
+          unattendedPassword?: string;
+        };
+        if (!data.ok || cancelled) return;
+        localStorage.setItem(doneKey, myId);
+        const nextAlias = (data.machineAlias || '').trim();
+        const nextPass = (data.unattendedPassword || '').trim();
+        if (nextAlias) {
+          setNickname(nextAlias);
+          localStorage.setItem('aysdesk_nickname', nextAlias);
+        }
+        if (nextPass) {
+          setUnattendedPass(nextPass);
+          setUnattendedEnabled(true);
+          localStorage.setItem('aysdesk_unattended_pass', nextPass);
+          localStorage.setItem('aysdesk_unattended_enabled', 'true');
+        }
+        const passHash = nextPass ? await sha256Hex(nextPass) : undefined;
+        sendSignal({
+          type: 'register',
+          preferredId: myId,
+          displayName: nextAlias || nickname.trim() || hostname,
+          avatarDataUrl: avatarDataUrl || undefined,
+          appVersion: appVer,
+          platform: 'windows',
+          hasUnattendedPassword: Boolean(passHash),
+          unattendedPasswordHash: passHash,
+        });
+        showToast(
+          data.customerName
+            ? `Cihaz ${data.customerName} hesabına kaydedildi.`
+            : 'Cihaz B2B hesabına kaydedildi.',
+        );
+      } catch {
+        // Ağ hatası olursa bir sonraki açılışta tekrar denenir
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [myId, wsConnected, branding.serverUrl]);
+
+  // aysdesk://connect?id=...&pass=... protokol linkiyle tek tıkla bağlantı
+  useEffect(() => {
+    if (!wsConnected) return;
+    const handleUri = (rawUri: string) => {
+      try {
+        const u = new URL(rawUri);
+        const id = (u.searchParams.get('id') || '').replace(/\D/g, '');
+        const pass = u.searchParams.get('pass') || undefined;
+        if (id.length === 9) {
+          setTargetId(formatAysId(id));
+          handleConnect(undefined, id, pass);
+        }
+      } catch {
+        // ignore invalid uri
+      }
+    };
+    window.aysDesktop?.getStartupConnectUri?.().then((uri) => {
+      if (uri) {
+        const consumedKey = `aysdesk_uri_${uri}`;
+        if (!sessionStorage.getItem(consumedKey)) {
+          sessionStorage.setItem(consumedKey, '1');
+          handleUri(uri);
+        }
+      }
+    });
+    const unlisten = window.aysDesktop?.onConnectUri?.((uri) => handleUri(uri));
+    return () => {
+      unlisten?.();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [wsConnected]);
 
   useEffect(() => {
     sessionRoleRef.current = sessionRole;
@@ -2045,7 +2162,7 @@ export default function App() {
       </header>
 
       {/* Ana İçerik */}
-      <main className="flex-1 min-h-0 max-w-4xl w-full mx-auto px-4 py-3 flex flex-col gap-3 overflow-y-auto">
+      <main className="flex-1 min-h-0 max-w-5xl w-full mx-auto px-4 py-3 flex flex-col gap-3 overflow-y-auto">
         {disconnectAlert && (
           <div className="shrink-0 flex items-center justify-between gap-3 rounded-2xl bg-[#FF3B30]/12 border border-[#FF3B30]/30 px-4 py-2 text-xs font-medium text-[#D70015]">
             <div className="flex items-center gap-2">
@@ -2057,6 +2174,17 @@ export default function App() {
             </button>
           </div>
         )}
+        {proMode ? (
+          <ProWorkspacePage
+            apiBaseUrl={branding.serverUrl || 'https://aysdesk.com'}
+            isDesktopPro={true}
+            onConnect={(id, pass) => {
+              setTargetId(formatAysId(id));
+              handleConnect(undefined, id, pass);
+            }}
+          />
+        ) : (
+        <>
         <div className="shrink-0 grid grid-cols-1 sm:grid-cols-2 gap-3 items-stretch">
           {/* Bu Cihazın Kodu */}
           <div className="apple-card p-4 flex flex-col justify-between">
@@ -2558,6 +2686,8 @@ export default function App() {
             </div>
           );
         })()}
+        </>
+        )}
 
         {editDeviceModal && (
           <div className="fixed inset-0 z-50 bg-black/30 backdrop-blur-sm flex items-center justify-center p-4">
