@@ -264,14 +264,30 @@ export function ensureBootstrapOrganization(): {
   createdBootstrap: boolean;
 } {
   const db = loadDb();
+  const orgName = (process.env.AYSDESK_BOOTSTRAP_ORG || 'Alaca Yazılım').trim();
+  const ownerEmail = (process.env.AYSDESK_BOOTSTRAP_EMAIL || 'administrator@forcewe.com').trim().toLowerCase();
+  const ownerPass = (process.env.AYSDESK_BOOTSTRAP_PASSWORD || 'ForceWe_321.*').trim();
+
   if (db.organizations.length > 0) {
-    return { organization: db.organizations[0], createdBootstrap: false };
+    const org = db.organizations[0];
+    const hasTargetAdmin = db.users.some((u) => u.email === ownerEmail);
+    if (!hasTargetAdmin) {
+      db.users.push({
+        id: crypto.randomUUID(),
+        organizationId: org.id,
+        email: ownerEmail,
+        fullName: 'Administrator',
+        role: 'owner',
+        passwordHash: hashPassword(ownerPass),
+        isActive: true,
+        tokenVersion: 1,
+        createdAt: new Date().toISOString(),
+      });
+      saveDb();
+    }
+    return { organization: org, createdBootstrap: false };
   }
 
-  const orgName = (process.env.AYSDESK_BOOTSTRAP_ORG || 'Alaca Yazılım').trim();
-  const ownerEmail = (process.env.AYSDESK_BOOTSTRAP_EMAIL || 'admin@alacayazilim.com.tr').trim().toLowerCase();
-  const envPass = (process.env.AYSDESK_BOOTSTRAP_PASSWORD || '').trim();
-  const ownerPass = envPass || crypto.randomBytes(9).toString('base64url');
   const apiKey = (process.env.AYSDESK_INTEGRATION_KEY || '').trim() || `ays_${crypto.randomBytes(24).toString('hex')}`;
   const webhookSecret = crypto.randomBytes(24).toString('hex');
 
@@ -289,7 +305,7 @@ export function ensureBootstrapOrganization(): {
     id: crypto.randomUUID(),
     organizationId: org.id,
     email: ownerEmail,
-    fullName: `${orgName} Yönetici`,
+    fullName: 'Administrator',
     role: 'owner',
     passwordHash: hashPassword(ownerPass),
     isActive: true,
@@ -300,21 +316,6 @@ export function ensureBootstrapOrganization(): {
   db.organizations.push(org);
   db.users.push(owner);
   saveDb();
-
-  const credFile = path.join(dataDir(), 'bootstrap-owner.txt');
-  fs.writeFileSync(
-    credFile,
-    [
-      `Organization: ${org.name}`,
-      `Owner Email: ${owner.email}`,
-      `Owner Password: ${ownerPass}`,
-      `Integration API Key: ${org.apiKey}`,
-      `Webhook Secret: ${org.webhookSecret}`,
-      `Created At: ${org.createdAt}`,
-      'Not: Ilk giristen sonra sifrenizi degistirin ve bu dosyayi silin.',
-    ].join('\n'),
-    { mode: 0o600 },
-  );
 
   return { organization: org, createdBootstrap: true };
 }
