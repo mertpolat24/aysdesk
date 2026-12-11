@@ -67,6 +67,7 @@ interface PendingOutgoing {
   targetName: string;
   targetAvatar?: string;
   targetHasPassword: boolean;
+  autoConnecting?: boolean;
 }
 
 function resizeAvatarFile(file: File): Promise<string> {
@@ -771,7 +772,8 @@ export const WebViewerTab: React.FC<Props> = ({
       ws.onopen = () => {
         setWsConnected(true);
         if (!wasInSessionRef.current) setStatusText('Çevrimiçi · Bağlantıya hazır');
-        const savedId = localStorage.getItem('aysdesk_web_id') || undefined;
+        // Sekme bazlı benzersiz ID (birden fazla tarayıcı sekmesi birbirinin soketini kesmesin)
+        const savedId = sessionStorage.getItem('aysdesk_web_id') || undefined;
         sendSignal({
           type: 'register',
           preferredId: savedId,
@@ -782,7 +784,10 @@ export const WebViewerTab: React.FC<Props> = ({
         if (heartbeatTimer) window.clearInterval(heartbeatTimer);
         pingSentAtRef.current = performance.now();
         sendSignal({ type: 'ping' });
+        let idleTicks = 0;
         heartbeatTimer = window.setInterval(() => {
+          idleTicks += 1;
+          if (!wasInSessionRef.current && idleTicks % 4 !== 0) return;
           if (wsRef.current?.readyState === WebSocket.OPEN && pingSentAtRef.current === null) {
             pingSentAtRef.current = performance.now();
             sendSignal({ type: 'ping' });
@@ -827,7 +832,7 @@ export const WebViewerTab: React.FC<Props> = ({
 
         if (msg.type === 'registered') {
           setMyId(msg.id);
-          localStorage.setItem('aysdesk_web_id', msg.id);
+          sessionStorage.setItem('aysdesk_web_id', msg.id);
           if (msg.iceServers?.length) iceServersRef.current = msg.iceServers;
         } else if (msg.type === 'error') {
           setPendingOutgoing(null);
@@ -843,6 +848,7 @@ export const WebViewerTab: React.FC<Props> = ({
             targetName: msg.targetName,
             targetAvatar: msg.targetAvatar,
             targetHasPassword: msg.targetHasPassword,
+            autoConnecting: Boolean(msg.passwordValid),
           });
         } else if (msg.type === 'password-result') {
           if (!msg.valid) {
@@ -1055,8 +1061,13 @@ export const WebViewerTab: React.FC<Props> = ({
       sessionId: '',
       targetName: formatAysId(clean),
       targetHasPassword: false,
+      autoConnecting: Boolean(passInput),
     });
-    setStatusText(`${formatAysId(clean)} cihazının onayı bekleniyor...`);
+    setStatusText(
+      passInput
+        ? `${formatAysId(clean)} cihazına bağlanılıyor...`
+        : `${formatAysId(clean)} cihazının onayı bekleniyor...`,
+    );
     sendSignal({
       type: 'connect-request',
       targetId: clean,
@@ -2570,13 +2581,21 @@ export const WebViewerTab: React.FC<Props> = ({
                 </div>
               )}
               <div className="min-w-0 flex-1">
-                <h3 className="text-base font-semibold">Onay Bekleniyor...</h3>
+                <h3 className="text-base font-semibold">
+                  {pendingOutgoing.autoConnecting ? 'Bağlantı Kuruluyor...' : 'Onay Bekleniyor...'}
+                </h3>
                 <p className="text-xs text-[#6E6E73] dark:text-[#A1A1A6] truncate">
                   {pendingOutgoing.targetName} ({formatAysId(pendingOutgoing.targetId)})
                 </p>
               </div>
             </div>
 
+            {pendingOutgoing.autoConnecting ? (
+              <div className="rounded-2xl bg-black/[0.04] dark:bg-white/[0.06] px-4 py-3 text-xs text-[#6E6E73] dark:text-[#A1A1A6]">
+                Kayıtlı erişim şifresi ile güvenli uzak masaüstü oturumu başlatılıyor...
+              </div>
+            ) : (
+            <>
             <form onSubmit={handleSubmitModalPassword} className="rounded-2xl bg-black/[0.04] dark:bg-white/[0.06] p-3.5 space-y-2">
               <label className="block text-[11px] font-medium text-[#6E6E73] dark:text-[#A1A1A6]">
                 Şifre ile hemen bağlan (varsa gözetimsiz şifreyi girin):
@@ -2642,6 +2661,8 @@ export const WebViewerTab: React.FC<Props> = ({
                 </button>
               </form>
             </div>
+            </>
+            )}
 
             <button
               type="button"

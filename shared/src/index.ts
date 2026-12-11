@@ -124,6 +124,7 @@ export type SignalMessage =
       targetName: string;
       targetAvatar?: string;
       targetHasPassword: boolean;
+      passwordValid?: boolean;
     }
   | {
       type: 'incoming-request';

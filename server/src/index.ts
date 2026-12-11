@@ -61,7 +61,13 @@ function startMainSignalingAndPortal(cfg: ServerRuntimeConfig) {
   app.use(express.json({ limit: '5mb' }));
 
   const httpServer = http.createServer(app);
-  signaling = new AysSignalingServer(httpServer, identity, () => securitySettings);
+  let proHub: { notifyPeerStatus: (aysDeskId: string, online: boolean) => void } | null = null;
+  signaling = new AysSignalingServer(
+    httpServer,
+    identity,
+    () => securitySettings,
+    (id, online) => proHub?.notifyPeerStatus(id, online),
+  );
 
   let cachedLatestVersion = '2.1.7';
   let cachedLatestFetchedAt = 0;
@@ -210,7 +216,7 @@ function startMainSignalingAndPortal(cfg: ServerRuntimeConfig) {
     return `${isHttps ? "https" : "http"}://${host}`;
   };
 
-  registerProAndIntegrationRoutes(app, {
+  proHub = registerProAndIntegrationRoutes(app, {
     getOnlinePeerIds: () => new Set((signaling?.getPeers() || []).map((p) => p.id)),
     getPublicOrigin,
   });

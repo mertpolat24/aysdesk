@@ -11,6 +11,7 @@ import {
   ensureBootstrapOrganization,
   ensureFolder,
   findOrganizationByApiKey,
+  findOrganizationIdsByAysDeskId,
   getActiveProUserFromToken,
   getOrganizationById,
   getValidProEnrollLink,
@@ -57,11 +58,74 @@ function sanitizeUser(u: ProUser) {
   };
 }
 
-export function registerProAndIntegrationRoutes(app: Express, deps: ProRoutesDeps): void {
+export interface ProRealtimeHub {
+  notifyPeerStatus: (aysDeskId: string, online: boolean) => void;
+}
+
+export function registerProAndIntegrationRoutes(app: Express, deps: ProRoutesDeps): ProRealtimeHub {
   const { organization, createdBootstrap } = ensureBootstrapOrganization();
   if (createdBootstrap) {
     console.log(`  [AysDesk Pro] İlk organizasyon oluşturuldu: ${organization.name} (bilgiler data/bootstrap-owner.txt içinde)`);
   }
+
+  // Sıfır-polling gerçek zamanlı SSE kanalı (organizasyon bazlı)
+  const sseClients = new Map<string, Set<Response>>();
+  const pushOrgEvent = (orgId: string, event: string, payload: unknown): void => {
+    const set = sseClients.get(orgId);
+    if (!set || set.size === 0) return;
+    const frame = `event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`;
+    for (const res of Array.from(set)) {
+      try {
+        res.write(frame);
+      } catch {
+        set.delete(res);
+      }
+    }
+  };
+
+  setInterval(() => {
+    for (const set of sseClients.values()) {
+      for (const res of Array.from(set)) {
+        try {
+          res.write(': ping\n\n');
+        } catch {
+          set.delete(res);
+        }
+      }
+    }
+  }, 25_000).unref();
+
+  app.get('/api/pro/events', (req, res) => {
+    const authHeader = String(req.headers.authorization || '');
+    const token =
+      (authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '') ||
+      String(req.query.token || '').trim();
+    const resolved = token ? getActiveProUserFromToken(token) : null;
+    if (!resolved) {
+      res.status(401).json({ error: 'Oturum geçersiz.' });
+      return;
+    }
+
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.flushHeaders?.();
+    res.write(`event: ready\ndata: ${JSON.stringify({ ok: true })}\n\n`);
+
+    const orgId = resolved.organization.id;
+    let set = sseClients.get(orgId);
+    if (!set) {
+      set = new Set();
+      sseClients.set(orgId, set);
+    }
+    set.add(res);
+
+    req.on('close', () => {
+      set?.delete(res);
+      if (set && set.size === 0) sseClients.delete(orgId);
+    });
+  });
 
   const requireProAuth = (req: AuthedProRequest, res: Response, next: NextFunction) => {
     const auth = String(req.headers.authorization || '');
@@ -234,6 +298,7 @@ export function registerProAndIntegrationRoutes(app: Express, deps: ProRoutesDep
       parentId: body.parentId || null,
       externalCode: body.externalCode,
     });
+    pushOrgEvent(req.proOrg!.id, 'workspace-changed', { reason: 'folder' });
     res.json(folder);
   });
 
@@ -243,6 +308,7 @@ export function registerProAndIntegrationRoutes(app: Express, deps: ProRoutesDep
       res.status(404).json({ error: 'Klasör bulunamadı.' });
       return;
     }
+    pushOrgEvent(req.proOrg!.id, 'workspace-changed', { reason: 'folder' });
     res.json({ ok: true });
   });
 
@@ -276,6 +342,7 @@ export function registerProAndIntegrationRoutes(app: Express, deps: ProRoutesDep
       unattendedPassword: body.unattendedPassword,
       notes: body.notes,
     });
+    pushOrgEvent(req.proOrg!.id, 'workspace-changed', { reason: 'device' });
     res.json(dev);
   });
 
@@ -285,6 +352,7 @@ export function registerProAndIntegrationRoutes(app: Express, deps: ProRoutesDep
       res.status(404).json({ error: 'Cihaz bulunamadı.' });
       return;
     }
+    pushOrgEvent(req.proOrg!.id, 'workspace-changed', { reason: 'device' });
     res.json({ ok: true });
   });
 
@@ -319,6 +387,7 @@ export function registerProAndIntegrationRoutes(app: Express, deps: ProRoutesDep
       expiresInHours: body.expiresInHours,
     });
     const origin = deps.getPublicOrigin(req);
+    pushOrgEvent(req.proOrg!.id, 'workspace-changed', { reason: 'link' });
     res.json({
       code: link.code,
       folderId: link.folderId,
@@ -335,6 +404,7 @@ export function registerProAndIntegrationRoutes(app: Express, deps: ProRoutesDep
       res.status(404).json({ error: 'İndirme linki bulunamadı.' });
       return;
     }
+    pushOrgEvent(req.proOrg!.id, 'workspace-changed', { reason: 'link' });
     res.json({ ok: true });
   });
 
@@ -530,6 +600,7 @@ export function registerProAndIntegrationRoutes(app: Express, deps: ProRoutesDep
     });
     const origin = deps.getPublicOrigin(req);
     const downloadUrl = `${origin}/d/${link.code}`;
+    pushOrgEvent(org.id, 'workspace-changed', { reason: 'link' });
     res.json({
       code: link.code,
       folderId: folder.id,
@@ -575,16 +646,19 @@ export function registerProAndIntegrationRoutes(app: Express, deps: ProRoutesDep
       unattendedPassword: body.unattendedPassword,
       notes: body.notes,
     });
+    pushOrgEvent(org.id, 'workspace-changed', { reason: 'device' });
     res.json({ ok: true, id: device.id, folderId: folder.id, aysDeskId: device.aysDeskId });
   });
 
   app.delete('/api/v1/integration/devices/:aysDeskId', requireIntegrationKey, (req: IntegrationRequest, res) => {
     const deleted = deleteOrganizationDevice(req.integrationOrg!.id, String(req.params.aysDeskId || ''));
+    if (deleted) pushOrgEvent(req.integrationOrg!.id, 'workspace-changed', { reason: 'device' });
     res.json({ ok: true, deleted });
   });
 
   app.delete('/api/v1/integration/enroll-links/:code', requireIntegrationKey, (req: IntegrationRequest, res) => {
     const deleted = deleteProEnrollLink(req.integrationOrg!.id, String(req.params.code || ''));
+    if (deleted) pushOrgEvent(req.integrationOrg!.id, 'workspace-changed', { reason: 'link' });
     res.json({ ok: true, deleted });
   });
 
@@ -719,6 +793,8 @@ export function registerProAndIntegrationRoutes(app: Express, deps: ProRoutesDep
       }
     }
 
+    pushOrgEvent(link.organizationId, 'workspace-changed', { reason: 'enroll', aysDeskId });
+
     res.json({
       ok: true,
       customerName: resolvedCustomer,
@@ -726,4 +802,13 @@ export function registerProAndIntegrationRoutes(app: Express, deps: ProRoutesDep
       unattendedPassword: resolvedPassword,
     });
   });
+
+  return {
+    notifyPeerStatus: (aysDeskId: string, online: boolean) => {
+      const orgIds = findOrganizationIdsByAysDeskId(aysDeskId);
+      for (const orgId of orgIds) {
+        pushOrgEvent(orgId, 'peer-status', { aysDeskId, online });
+      }
+    },
+  };
 }

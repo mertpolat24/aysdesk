@@ -111,6 +111,7 @@ interface PendingOutgoing {
   targetName: string;
   targetAvatar?: string;
   targetHasPassword: boolean;
+  autoConnecting?: boolean;
 }
 
 function resizeAvatarFile(file: File): Promise<string> {
@@ -1437,6 +1438,7 @@ export default function App() {
             targetName: msg.targetName,
             targetAvatar: msg.targetAvatar,
             targetHasPassword: msg.targetHasPassword,
+            autoConnecting: Boolean(msg.passwordValid),
           });
         } else if (msg.type === 'password-result') {
           if (!msg.valid) {
@@ -1629,6 +1631,7 @@ export default function App() {
       sessionId: '',
       targetName: formatAysId(clean),
       targetHasPassword: false,
+      autoConnecting: Boolean(usePass),
     });
     sendSignal({
       type: 'connect-request',
@@ -2228,7 +2231,11 @@ export default function App() {
       </header>
 
       {/* Ana İçerik */}
-      <main className="flex-1 min-h-0 max-w-6xl w-full mx-auto px-3 py-3 flex flex-col gap-3 overflow-y-auto">
+      <main
+        className={`flex-1 min-h-0 w-full mx-auto px-3 py-3 flex flex-col gap-3 overflow-y-auto ${
+          proMode ? 'max-w-none' : 'max-w-6xl'
+        }`}
+      >
         {disconnectAlert && (
           <div className="shrink-0 flex items-center justify-between gap-3 rounded-2xl bg-[#FF3B30]/12 border border-[#FF3B30]/30 px-4 py-2 text-xs font-medium text-[#D70015]">
             <div className="flex items-center gap-2">
@@ -3196,13 +3203,21 @@ export default function App() {
                 </div>
               )}
               <div className="min-w-0 flex-1">
-                <h3 className="text-base font-semibold truncate">Onay Bekleniyor...</h3>
+                <h3 className="text-base font-semibold truncate">
+                  {pendingOutgoing.autoConnecting ? 'Bağlantı Kuruluyor...' : 'Onay Bekleniyor...'}
+                </h3>
                 <p className="text-xs text-[#6E6E73] truncate">
                   {pendingOutgoing.targetName} ({formatAysId(pendingOutgoing.targetId)})
                 </p>
               </div>
             </div>
 
+            {pendingOutgoing.autoConnecting ? (
+              <div className="rounded-2xl bg-[#F5F5F7] px-4 py-3 text-xs text-[#6E6E73]">
+                Kayıtlı erişim şifresi ile güvenli uzak masaüstü oturumu başlatılıyor...
+              </div>
+            ) : (
+            <>
             <form onSubmit={handleSubmitModalPassword} className="rounded-2xl bg-[#F5F5F7] p-3.5 space-y-2">
               <label className="block text-[11px] font-medium text-[#6E6E73]">
                 Şifre ile hemen bağlan (varsa gözetimsiz şifreyi girin):
@@ -3271,6 +3286,8 @@ export default function App() {
                 </button>
               </form>
             </div>
+            </>
+            )}
 
             <button
               type="button"

@@ -149,6 +149,7 @@ export const ProWorkspacePage: React.FC<ProWorkspacePageProps> = ({
 
   const [section, setSection] = useState<ProSection>('devices');
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [adminMenuOpen, setAdminMenuOpen] = useState(false);
   const [folders, setFolders] = useState<ProFolderItem[]>([]);
   const [recentLinks, setRecentLinks] = useState<ProEnrollLinkItem[]>([]);
   const [selectedFolderId, setSelectedFolderId] = useState<string | null>(null);
@@ -214,8 +215,8 @@ export const ProWorkspacePage: React.FC<ProWorkspacePageProps> = ({
     'Content-Type': 'application/json',
   });
 
-  const loadWorkspace = async (active: ProSession) => {
-    setLoadingWs(true);
+  const loadWorkspace = async (active: ProSession, silent = false) => {
+    if (!silent) setLoadingWs(true);
     try {
       const res = await fetch(`${api}/api/pro/workspace`, { headers: authHeaders(active.token) });
       if (res.status === 401) {
@@ -234,7 +235,7 @@ export const ProWorkspacePage: React.FC<ProWorkspacePageProps> = ({
         setSelectedFolderId(data.folders[0].id);
       }
     } finally {
-      setLoadingWs(false);
+      if (!silent) setLoadingWs(false);
     }
   };
 
@@ -263,6 +264,41 @@ export const ProWorkspacePage: React.FC<ProWorkspacePageProps> = ({
       loadTeam(session);
       loadIntegration(session);
     }
+
+    // Sıfır-polling gerçek zamanlı SSE kanalı: cihaz çevrimiçi/çevrimdışı, yeni bağlantı ve yeni link anlık düşer
+    let es: EventSource | null = null;
+    try {
+      const sseUrl = `${api}/api/pro/events?token=${encodeURIComponent(session.token)}`;
+      es = new EventSource(sseUrl);
+      es.addEventListener('peer-status', (ev) => {
+        try {
+          const data = JSON.parse((ev as MessageEvent).data) as { aysDeskId?: string; online?: boolean };
+          if (!data.aysDeskId || typeof data.online !== 'boolean') return;
+          setFolders((prev) =>
+            prev.map((f) => {
+              if (!f.devices.some((d) => d.aysDeskId === data.aysDeskId)) return f;
+              return {
+                ...f,
+                devices: f.devices.map((d) =>
+                  d.aysDeskId === data.aysDeskId ? { ...d, online: Boolean(data.online) } : d,
+                ),
+              };
+            }),
+          );
+        } catch {
+          // ignore malformed event
+        }
+      });
+      es.addEventListener('workspace-changed', () => {
+        void loadWorkspace(session, true);
+      });
+    } catch {
+      // EventSource desteklenmiyorsa manuel Yenile çalışmaya devam eder
+    }
+
+    return () => {
+      es?.close();
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [session?.token]);
 
@@ -749,12 +785,10 @@ export const ProWorkspacePage: React.FC<ProWorkspacePageProps> = ({
   }> = [
     { key: 'devices', label: 'Müşteriler & Cihazlar', count: folders.length, icon: <Monitor className="w-4 h-4 shrink-0" />, visible: true },
     { key: 'links', label: 'İndirme Linkleri', count: recentLinks.length, icon: <Link2 className="w-4 h-4 shrink-0" />, visible: true },
-    { key: 'team', label: 'Ekip & Hesaplar', count: users.length, icon: <Users className="w-4 h-4 shrink-0" />, visible: isAdmin },
-    { key: 'integration', label: 'API & Webhook', icon: <Webhook className="w-4 h-4 shrink-0" />, visible: isAdmin },
   ];
 
   return (
-    <div className="flex gap-3 min-h-[540px] items-stretch">
+    <div className={`flex gap-3 items-stretch w-full ${isDesktopPro ? 'flex-1 min-h-0 h-full' : 'min-h-[600px]'}`}>
       {toast && (
         <div className="fixed bottom-4 right-4 z-50 rounded-xl bg-[#1D1D1F] dark:bg-white text-white dark:text-[#1D1D1F] px-4 py-2.5 text-xs font-semibold shadow-xl">
           {toast}
@@ -833,6 +867,66 @@ export const ProWorkspacePage: React.FC<ProWorkspacePageProps> = ({
         </div>
 
         <div className="space-y-2 pt-3 border-t border-black/10 dark:border-white/10">
+          {/* Gizli Yönetim Menüsü — Yalnızca Yönetici (owner/admin) görebilir */}
+          {isAdmin && (
+            <div className="space-y-1">
+              <button
+                type="button"
+                title="Yönetim (Sadece Admin)"
+                onClick={() => {
+                  if (sidebarCollapsed) setSidebarCollapsed(false);
+                  setAdminMenuOpen((v) => !v);
+                }}
+                className={`w-full flex items-center ${
+                  sidebarCollapsed ? 'justify-center px-0' : 'justify-between px-2'
+                } py-1.5 rounded-lg text-[11px] font-medium transition ${
+                  section === 'team' || section === 'integration'
+                    ? 'bg-[#5856D6]/15 text-[#5856D6] dark:text-[#A5A4FF]'
+                    : 'text-[#6E6E73] dark:text-white/60 hover:bg-black/[0.05] dark:hover:bg-white/10 hover:text-[#1D1D1F] dark:hover:text-white'
+                }`}
+              >
+                <span className="flex items-center gap-1.5 min-w-0">
+                  <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+                  {!sidebarCollapsed && <span className="truncate">Yönetim</span>}
+                </span>
+                {!sidebarCollapsed &&
+                  (adminMenuOpen ? <ChevronDown className="w-3.5 h-3.5 shrink-0" /> : <ChevronRight className="w-3.5 h-3.5 shrink-0" />)}
+              </button>
+
+              {adminMenuOpen && !sidebarCollapsed && (
+                <div className="pl-2 space-y-1 border-l-2 border-[#5856D6]/25 ml-2">
+                  <button
+                    type="button"
+                    onClick={() => setSection('team')}
+                    className={`w-full flex items-center justify-between px-2 py-1.5 rounded-lg text-[11px] font-medium transition ${
+                      section === 'team'
+                        ? 'bg-[#5856D6] text-white'
+                        : 'text-[#48484A] dark:text-white/75 hover:bg-black/[0.05] dark:hover:bg-white/10'
+                    }`}
+                  >
+                    <span className="flex items-center gap-1.5 truncate">
+                      <Users className="w-3.5 h-3.5 shrink-0" />
+                      <span>Ekip & Hesaplar</span>
+                    </span>
+                    <span className="text-[10px] opacity-75 tabular-nums">{users.length}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSection('integration')}
+                    className={`w-full flex items-center gap-1.5 px-2 py-1.5 rounded-lg text-[11px] font-medium transition ${
+                      section === 'integration'
+                        ? 'bg-[#5856D6] text-white'
+                        : 'text-[#48484A] dark:text-white/75 hover:bg-black/[0.05] dark:hover:bg-white/10'
+                    }`}
+                  >
+                    <Webhook className="w-3.5 h-3.5 shrink-0" />
+                    <span>API & Webhook</span>
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+
           {!sidebarCollapsed && (
             <div className="px-1.5 space-y-0.5">
               <div className="text-xs font-semibold truncate">{session.user.fullName}</div>
@@ -878,11 +972,11 @@ export const ProWorkspacePage: React.FC<ProWorkspacePageProps> = ({
       </aside>
 
       {/* Sağ Ana İçerik Alanı */}
-      <div className="flex-1 min-w-0 space-y-4">
+      <div className="flex-1 min-w-0 min-h-0 flex flex-col gap-4">
 
       {/* 1. MÜŞTERİLER & CİHAZLAR */}
       {section === 'devices' && (
-        <div className="rounded-2xl bg-white dark:bg-[#14141A] border border-black/10 dark:border-white/10 p-4 space-y-4">
+        <div className="rounded-2xl bg-white dark:bg-[#14141A] border border-black/10 dark:border-white/10 p-4 flex-1 min-h-0 flex flex-col gap-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="relative flex-1 min-w-[220px] max-w-md">
               <Search className="w-4 h-4 text-[#8E8E93] absolute left-3 top-1/2 -translate-y-1/2" />
@@ -913,9 +1007,9 @@ export const ProWorkspacePage: React.FC<ProWorkspacePageProps> = ({
             </form>
           </div>
 
-          <div className="grid md:grid-cols-[240px_1fr] gap-4 min-h-[320px]">
+          <div className="grid md:grid-cols-[260px_1fr] xl:grid-cols-[290px_1fr] gap-4 flex-1 min-h-[360px]">
             {/* Sol: Müşteri & Alt Klasör Ağacı (Klasöre girince açılır) */}
-            <aside className="md:border-r border-black/10 dark:border-white/10 md:pr-3 space-y-1 max-h-[520px] overflow-y-auto">
+            <aside className="md:border-r border-black/10 dark:border-white/10 md:pr-3 space-y-1 overflow-y-auto">
               {orderedFolderTree.length === 0 ? (
                 <div className="text-xs text-[#8E8E93] p-3">Henüz müşteri klasörü yok.</div>
               ) : (
@@ -1168,36 +1262,52 @@ export const ProWorkspacePage: React.FC<ProWorkspacePageProps> = ({
                       Bu klasörde henüz kayıtlı cihaz yok.
                     </div>
                   ) : (
-                    <div className="grid sm:grid-cols-2 gap-2.5">
+                    <div className="flex flex-col gap-2">
                       {activeFolder.devices.map((d) => (
                         <div
                           key={d.id}
-                          className="rounded-xl border border-black/10 dark:border-white/10 bg-black/[0.02] dark:bg-white/[0.03] p-3 flex items-center justify-between gap-2"
+                          className="rounded-xl border border-black/10 dark:border-white/10 bg-black/[0.015] dark:bg-white/[0.025] hover:bg-black/[0.035] dark:hover:bg-white/[0.05] px-3.5 py-2.5 flex flex-wrap sm:flex-nowrap items-center justify-between gap-3 transition"
                         >
-                          <div className="min-w-0">
-                            <div className="flex items-center gap-2">
+                          <div className="flex items-center gap-3 min-w-0 flex-1">
+                            <span
+                              className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-semibold shrink-0 border ${
+                                d.online
+                                  ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/35'
+                                  : 'bg-slate-500/10 text-slate-600 dark:text-slate-400 border-slate-500/20'
+                              }`}
+                            >
                               <span
                                 className={`w-2 h-2 rounded-full shrink-0 ${
                                   d.online ? 'bg-emerald-500' : 'bg-slate-400'
                                 }`}
-                                title={d.online ? 'Çevrimiçi' : 'Çevrimdışı'}
                               />
-                              <span className="text-xs font-bold text-[#1D1D1F] dark:text-[#F5F5F7] truncate">
-                                {d.machineAlias}
-                              </span>
-                            </div>
-                            <div className="text-[11px] font-mono text-[#6E6E73] dark:text-[#A1A1A6] mt-0.5">
-                              {formatCode(d.aysDeskId)}
-                              {d.unattendedPassword ? ' • Şifreli' : ''}
-                            </div>
-                            {(d.machineName || d.windowsUser) && (
-                              <div className="text-[10px] text-[#8E8E93] truncate">
-                                {d.machineName} {d.windowsUser ? `(${d.windowsUser})` : ''}
+                              <span>{d.online ? 'Çevrimiçi' : 'Çevrimdışı'}</span>
+                            </span>
+
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center gap-2 min-w-0">
+                                <span className="text-sm font-bold text-[#1D1D1F] dark:text-[#F5F5F7] truncate">
+                                  {d.machineAlias}
+                                </span>
+                                {d.unattendedPassword && (
+                                  <span className="inline-flex items-center gap-1 rounded-md bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 px-1.5 py-0.5 text-[10px] font-semibold shrink-0">
+                                    <KeyRound className="w-2.5 h-2.5" />
+                                    <span>Şifreli</span>
+                                  </span>
+                                )}
                               </div>
-                            )}
+                              {(d.machineName || d.windowsUser) && (
+                                <div className="text-[11px] text-[#6E6E73] dark:text-[#8E8E93] truncate">
+                                  {d.machineName} {d.windowsUser ? `(${d.windowsUser})` : ''}
+                                </div>
+                              )}
+                            </div>
                           </div>
 
-                          <div className="flex items-center gap-1.5 shrink-0">
+                          <div className="flex items-center gap-2.5 shrink-0 ml-auto">
+                            <span className="text-xs font-mono font-semibold text-[#48484A] dark:text-[#D1D1D6] bg-black/[0.04] dark:bg-white/[0.06] rounded-lg px-2.5 py-1 tabular-nums">
+                              {formatCode(d.aysDeskId)}
+                            </span>
                             <button
                               type="button"
                               onClick={() =>
@@ -1207,7 +1317,7 @@ export const ProWorkspacePage: React.FC<ProWorkspacePageProps> = ({
                                   `${activeFolder.name} — ${d.machineAlias}`,
                                 )
                               }
-                              className="rounded-lg bg-[#0A84FF] hover:bg-[#1E8FFF] text-white px-3 py-1.5 text-xs font-semibold"
+                              className="rounded-lg bg-[#0A84FF] hover:bg-[#1E8FFF] text-white px-3.5 py-1.5 text-xs font-semibold transition"
                             >
                               Bağlan
                             </button>
@@ -1215,7 +1325,7 @@ export const ProWorkspacePage: React.FC<ProWorkspacePageProps> = ({
                               type="button"
                               onClick={() => handleDeleteDevice(d.id)}
                               title="Sil"
-                              className="p-1.5 rounded-lg text-[#8E8E93] hover:text-red-500"
+                              className="p-1.5 rounded-lg text-[#8E8E93] hover:text-red-500 hover:bg-red-500/10 transition"
                             >
                               <Trash2 className="w-3.5 h-3.5" />
                             </button>

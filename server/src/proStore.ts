@@ -612,6 +612,16 @@ export function listOrganizationDevices(orgId: string): ProDevice[] {
   return loadDb().devices.filter((d) => d.organizationId === orgId);
 }
 
+export function findOrganizationIdsByAysDeskId(aysDeskId: string): string[] {
+  const norm = normalizeAysId(aysDeskId);
+  if (!norm) return [];
+  const orgIds = new Set<string>();
+  for (const d of loadDb().devices) {
+    if (d.aysDeskId === norm) orgIds.add(d.organizationId);
+  }
+  return Array.from(orgIds);
+}
+
 export function upsertOrganizationDevice(input: {
   organizationId: string;
   folderId: string;

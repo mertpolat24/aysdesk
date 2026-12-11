@@ -54,6 +54,7 @@ export class AysSignalingServer {
     httpServer: HttpServer,
     private identity: ServerIdentity,
     private getSecurity: () => SecuritySettings,
+    private onPeerStatusChange?: (aysDeskId: string, online: boolean) => void,
   ) {
     this.wss = new WebSocketServer({ server: httpServer, path: '/ws', maxPayload: 4 * 1024 * 1024 });
     this.wss.on('connection', (ws, req) => this.handleConnection(ws, req));
@@ -119,12 +120,12 @@ export class AysSignalingServer {
     });
   }
 
-  private generateNineDigitId(preferred?: string): string {
+  private generateNineDigitId(preferred?: string, currentWs?: WebSocket): string {
     const clean = (preferred || '').replace(/\D/g, '');
     if (clean.length === 9) {
       // Aynı makine kapatılıp hemen yeniden bağlandıysa eski asılı soketi temizle ve aynı ID'yi koru
       const existing = this.peers.get(clean);
-      if (existing) {
+      if (existing && existing.socket !== currentWs) {
         this.socketToId.delete(existing.socket);
         this.peers.delete(clean);
         try {
@@ -185,30 +186,33 @@ export class AysSignalingServer {
     ws.on('close', () => {
       const id = this.socketToId.get(ws);
       if (id) {
-        this.peers.delete(id);
         this.socketToId.delete(ws);
-        // İlgili aktif oturumları temizle
-        for (const [sid, session] of this.sessions.entries()) {
-          if (session.callerId === id || session.calleeId === id) {
-            const otherId = session.callerId === id ? session.calleeId : session.callerId;
-            const other = this.peers.get(otherId);
-            if (other) {
-              this.send(other.socket, {
-                type: 'session-end',
-                sessionId: sid,
-                targetId: otherId,
-                reason: 'Karşı taraf bağlantıyı kapattı.',
-              });
+        if (this.peers.get(id)?.socket === ws) {
+          this.peers.delete(id);
+          // İlgili aktif oturumları temizle
+          for (const [sid, session] of this.sessions.entries()) {
+            if (session.callerId === id || session.calleeId === id) {
+              const otherId = session.callerId === id ? session.calleeId : session.callerId;
+              const other = this.peers.get(otherId);
+              if (other) {
+                this.send(other.socket, {
+                  type: 'session-end',
+                  sessionId: sid,
+                  targetId: otherId,
+                  reason: 'Karşı taraf bağlantıyı kapattı.',
+                });
+              }
+              this.sessions.delete(sid);
             }
-            this.sessions.delete(sid);
           }
+          this.addAuditLog({
+            event: 'PEER_DISCONNECT',
+            sourceId: id,
+            ip,
+            detail: `Cihaz çevrimdışı oldu (${id})`,
+          });
+          this.onPeerStatusChange?.(id, false);
         }
-        this.addAuditLog({
-          event: 'PEER_DISCONNECT',
-          sourceId: id,
-          ip,
-          detail: `Cihaz çevrimdışı oldu (${id})`,
-        });
       }
     });
   }
@@ -224,10 +228,10 @@ export class AysSignalingServer {
 
     if (msg.type === 'register') {
       const existingId = this.socketToId.get(ws);
-      if (existingId) {
+      const id = this.generateNineDigitId(msg.preferredId, ws);
+      if (existingId && existingId !== id) {
         this.peers.delete(existingId);
       }
-      const id = this.generateNineDigitId(msg.preferredId);
       const safeAvatar =
         typeof msg.avatarDataUrl === 'string' && msg.avatarDataUrl.startsWith('data:image/') && msg.avatarDataUrl.length <= 120_000
           ? msg.avatarDataUrl
@@ -270,6 +274,7 @@ export class AysSignalingServer {
         ip,
         detail: `${peer.info.displayName} (${peer.info.platform}) bağlandı.`,
       });
+      this.onPeerStatusChange?.(id, true);
       return;
     }
 
@@ -361,6 +366,7 @@ export class AysSignalingServer {
         targetName: target.info.displayName,
         targetAvatar: target.avatarDataUrl,
         targetHasPassword: Boolean(target.info.hasUnattendedPassword),
+        passwordValid,
       });
 
       const senderPeer = this.peers.get(senderId);

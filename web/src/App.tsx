@@ -164,7 +164,11 @@ export default function App() {
       </header>
 
       {/* Ana İçerik */}
-      <main className="flex-1 max-w-6xl w-full mx-auto px-3.5 sm:px-5 py-6 sm:py-10">
+      <main
+        className={`flex-1 w-full mx-auto px-3.5 sm:px-5 ${
+          tab === 'pro' ? 'max-w-[1600px] py-4 sm:py-6' : 'max-w-6xl py-6 sm:py-10'
+        }`}
+      >
         {tab === 'connect' && (
           <WebViewerTab
             serverUrl={defaultServerUrl}
