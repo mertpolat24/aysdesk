@@ -38,14 +38,14 @@ jobs:
           printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/deploy_key
           chmod 600 ~/.ssh/deploy_key
           ssh-keyscan -p "$SSH_PORT" -H "$DEPLOY_HOST" >> ~/.ssh/known_hosts
-          ssh -i ~/.ssh/deploy_key -p "$SSH_PORT" "${SSH_USER}@${DEPLOY_HOST}" << 'EOF'
+          ssh -o ServerAliveInterval=15 -o ServerAliveCountMax=8 -i ~/.ssh/deploy_key -p "$SSH_PORT" "${SSH_USER}@${DEPLOY_HOST}" << 'EOF'
             set -euo pipefail
             cd /opt/aysdesk/repo
             git fetch origin main
             git reset --hard origin/main
             docker compose -f /opt/aysdesk/docker-compose.yml up -d --build
             docker image prune -f
-            docker builder prune -f --keep-storage=500MB || true
+            docker builder prune -f --keep-storage=2GB || true
             sleep 2
             curl -fsS http://127.0.0.1:8787/api/status >/dev/null && echo "API OK"
             echo "=== DISK ==="
