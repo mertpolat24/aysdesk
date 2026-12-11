@@ -2,7 +2,7 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
   "description": "Default capabilities for AysDesk",
-  "windows": ["main", "remote-cursor", "host-toolbar", "privacy-*"],
+  "windows": ["main", "remote-cursor", "host-toolbar", "privacy-*", "viewer-popout-*"],
   "permissions": [
     "core:default",
     "core:event:default",

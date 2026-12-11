@@ -221,7 +221,7 @@ function keyToSpecialVk(key: string): number | null {
   return null;
 }
 
-function sendShortcut(name: 'alt-tab' | 'win' | 'win-d' | 'task-manager'): void {
+function sendShortcut(name: 'alt-tab' | 'win' | 'win-d' | 'task-manager' | 'ctrl-alt-del'): void {
   if (!user32) return;
   releaseAllModifiers();
   if (name === 'win') {

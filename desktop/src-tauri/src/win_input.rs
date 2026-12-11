@@ -595,6 +595,9 @@ mod win {
                     keybd_event(VK_SHIFT, 0, KEYEVENTF_KEYUP, 0);
                     keybd_event(VK_CONTROL, 0, KEYEVENTF_KEYUP, 0);
                 }
+                "ctrl-alt-del" => {
+                    crate::service_helper::trigger_ctrl_alt_del();
+                }
                 _ => {}
             }
         }
@@ -734,7 +737,7 @@ mod win {
                         s.dragging
                     })
                     .unwrap_or(false);
-                if dragging {
+                if dragging || crate::service_helper::is_secure_agent_process() {
                     move_absolute_physical(px, py);
                 } else {
                     unsafe {

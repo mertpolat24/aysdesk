@@ -231,7 +231,7 @@ export type RemoteControlEvent =
   | { type: 'key-down'; key: string; code: string; ctrl?: boolean; alt?: boolean; shift?: boolean; meta?: boolean }
   | { type: 'key-up'; key: string; code: string }
   | { type: 'release-modifiers' }
-  | { type: 'shortcut'; name: 'alt-tab' | 'win' | 'win-d' | 'task-manager' }
+  | { type: 'shortcut'; name: 'alt-tab' | 'win' | 'win-d' | 'task-manager' | 'ctrl-alt-del' }
   | { type: 'clipboard-sync'; text: string }
   | { type: 'clipboard-file-start'; batchId: string; fileIndex: number; fileCount: number; name: string; size: number }
   | { type: 'clipboard-file-chunk'; batchId: string; fileIndex: number; index: number; total: number; dataBase64: string }

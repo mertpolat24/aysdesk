@@ -5,6 +5,7 @@ import {
   Clock,
   Copy,
   Download,
+  ExternalLink,
   FileText,
   FileUp,
   Folder,
@@ -29,6 +30,7 @@ import {
 } from 'lucide-react';
 import { ProWorkspacePage } from './components/ProWorkspacePage';
 import { ViewerSessionView, type ViewerTabHandle } from './components/ViewerSessionView';
+import { PopoutViewerWindow, type PopoutPayload } from './components/PopoutViewerWindow';
 import type {
   BrandingConfig,
   RemoteControlEvent,
@@ -76,13 +78,16 @@ declare global {
       installUpdate: (downloadUrl: string, silentBackground?: boolean) => Promise<{ ok: boolean; reason?: string }>;
       onUpdateProgress: (cb: (p: { percent: number; downloadedMB: number; totalMB: number }) => void) => () => void;
       setViewerShortcutCapture: (enabled: boolean) => Promise<void>;
-      onViewerShortcut: (cb: (name: 'alt-tab' | 'win' | 'win-d' | 'task-manager') => void) => () => void;
+      onViewerShortcut: (cb: (name: 'alt-tab' | 'win' | 'win-d' | 'task-manager' | 'ctrl-alt-del') => void) => () => void;
       onCursorOwner?: (cb: (owner: 'remote' | 'host') => void) => () => void;
       onCursorBlocked?: (cb: (blocked: boolean) => void) => () => void;
       getWindowsUsername?: () => Promise<string>;
       getStartupEnrollCode?: () => Promise<string | null>;
       getStartupConnectUri?: () => Promise<string | null>;
       isProMode?: () => Promise<boolean>;
+      openViewerPopout?: (popoutKey: string, title: string, x?: number, y?: number) => Promise<string>;
+      getServiceStatus?: () => Promise<{ installed: boolean; running: boolean; secureDesktop: boolean }>;
+      installSystemService?: () => Promise<{ installed: boolean; running: boolean; secureDesktop: boolean }>;
       onConnectUri?: (cb: (uri: string) => void) => () => void;
       captureNativeStream?: () => Promise<MediaStream>;
       captureFrameBytes?: (quality?: number, maxWidth?: number, force?: boolean) => Promise<Uint8Array | null>;
@@ -183,6 +188,14 @@ function isIpAllowedClient(ip: string, branding: BrandingConfig): boolean {
 }
 
 export default function App() {
+  const popoutKey = new URLSearchParams(window.location.search).get('popoutKey');
+  if (popoutKey) {
+    return <PopoutViewerWindow popoutKey={popoutKey} />;
+  }
+  return <MainDesktopApp />;
+}
+
+function MainDesktopApp() {
   const [branding, setBranding] = useState<BrandingConfig>(DEFAULT_BRANDING);
   const [brandingLoaded, setBrandingLoaded] = useState(false);
   const [hostname, setHostname] = useState('AysDesk PC');
@@ -232,6 +245,21 @@ export default function App() {
   const [enrollCodeInput, setEnrollCodeInput] = useState('');
   const [enrollingFromSettings, setEnrollingFromSettings] = useState(false);
   const [enrollSettingsMsg, setEnrollSettingsMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [serviceStatus, setServiceStatus] = useState<{
+    installed: boolean;
+    running: boolean;
+    secureDesktop: boolean;
+  } | null>(null);
+  const [installingService, setInstallingService] = useState(false);
+  const [dragTabState, setDragTabState] = useState<{
+    tab: ViewerTabEntry;
+    startX: number;
+    startY: number;
+    currX: number;
+    currY: number;
+    dragging: boolean;
+    willPopout: boolean;
+  } | null>(null);
   const pendingProUriRef = useRef<{ id: string; pass?: string } | null>(null);
 
   const [savedDevices, setSavedDevices] = useState<SavedDevice[]>(() => {
@@ -629,15 +657,111 @@ export default function App() {
   }, [sessionRole]);
 
   useEffect(() => {
-    window.aysDesktop?.setViewerShortcutCapture(isViewingActiveTab);
-    if (!isViewingActiveTab || !window.aysDesktop?.onViewerShortcut) return;
-    return window.aysDesktop.onViewerShortcut((name) => {
+    const syncShortcut = () => {
+      window.aysDesktop?.setViewerShortcutCapture(isViewingActiveTab && document.hasFocus());
+    };
+    syncShortcut();
+    window.addEventListener('focus', syncShortcut);
+    window.addEventListener('blur', syncShortcut);
+    if (!isViewingActiveTab || !window.aysDesktop?.onViewerShortcut) {
+      return () => {
+        window.removeEventListener('focus', syncShortcut);
+        window.removeEventListener('blur', syncShortcut);
+      };
+    }
+    const unlisten = window.aysDesktop.onViewerShortcut((name) => {
+      if (!document.hasFocus()) return;
       const aid = activeTabIdRef.current;
       if (aid !== 'home') {
         viewerHandlesRef.current.get(aid)?.sendControl({ type: 'shortcut', name });
       }
     });
+    return () => {
+      window.removeEventListener('focus', syncShortcut);
+      window.removeEventListener('blur', syncShortcut);
+      unlisten?.();
+    };
   }, [isViewingActiveTab, activeTabId]);
+
+  const popoutViewerTab = async (tab: ViewerTabEntry, screenX?: number, screenY?: number) => {
+    const key = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    const payload: PopoutPayload = {
+      targetId: tab.targetId,
+      label: tab.label,
+      password: tab.password,
+      proToken: tab.proToken,
+      serverUrl: brandingRef.current.serverUrl,
+      branding: brandingRef.current,
+      effectiveDisplayName,
+      avatarDataUrl,
+      hostname,
+      theme,
+    };
+    try {
+      localStorage.setItem(`aysdesk_popout_${key}`, JSON.stringify(payload));
+    } catch {
+      return;
+    }
+    const h = viewerHandlesRef.current.get(tab.tabId);
+    if (h) {
+      h.disconnect();
+    } else {
+      const remaining = viewerTabsRef.current.filter((x) => x.tabId !== tab.tabId);
+      setViewerTabs(remaining);
+      if (activeTabIdRef.current === tab.tabId) {
+        setActiveTabId(remaining.length > 0 ? remaining[remaining.length - 1].tabId : 'home');
+      }
+    }
+    await new Promise((r) => setTimeout(r, 90));
+    try {
+      await window.aysDesktop?.openViewerPopout?.(key, `${tab.label} — AysDesk`, screenX, screenY);
+    } catch {
+      localStorage.removeItem(`aysdesk_popout_${key}`);
+      showToast('Ayrı pencere açılamadı.');
+    }
+  };
+
+  useEffect(() => {
+    if (!dragTabState) return;
+    const onMove = (ev: PointerEvent) => {
+      const dx = ev.clientX - dragTabState.startX;
+      const dy = ev.clientY - dragTabState.startY;
+      const dragging = dragTabState.dragging || Math.hypot(dx, dy) > 12;
+      const willPopout =
+        dragging &&
+        (ev.clientY < -10 ||
+          ev.clientY > 74 ||
+          ev.clientX < 0 ||
+          ev.clientX > window.innerWidth);
+      setDragTabState((prev) =>
+        prev
+          ? {
+              ...prev,
+              currX: ev.clientX,
+              currY: ev.clientY,
+              dragging,
+              willPopout,
+            }
+          : null,
+      );
+    };
+    const onUp = (ev: PointerEvent) => {
+      const curr = dragTabState;
+      setDragTabState(null);
+      if (curr.willPopout) {
+        void popoutViewerTab(curr.tab, ev.screenX, ev.screenY);
+      }
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+    return () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [Boolean(dragTabState), dragTabState?.willPopout, dragTabState?.tab.tabId]);
 
   // Çift yönlü pano senkronizasyonu (Metin + Dosya, Host ve aktif Viewer sekmesi tarafında)
   useEffect(() => {
@@ -798,6 +922,7 @@ export default function App() {
         setEditPublicKey(cfg.serverPublicKey);
         setHostname(host);
         window.aysDesktop.getAppVersion?.().then((v) => v && setAppVersion(v)).catch(() => {});
+        window.aysDesktop.getServiceStatus?.().then((s) => setServiceStatus(s)).catch(() => {});
 
         // Açılışta tek sefer güncelleme kontrolü (sonrası tamamen sunucudan anlık WS push ile gelir — sıfır polling)
         const runUpdateCheck = async () => {
@@ -1954,6 +2079,104 @@ export default function App() {
 
   return (
     <div className="h-screen overflow-hidden flex flex-col bg-[#F5F5F7] dark:bg-[#0D0D10] text-[#1D1D1F] dark:text-[#F5F5F7] transition-colors duration-150">
+      {/* Sabit En Üst Çoklu Sekme Çubuğu (AysDesk / Professional başlığının HER ZAMAN üstünde kalır) */}
+      {viewerTabs.length > 0 && (
+        <div className="shrink-0 h-9 px-3 bg-[#EBEBF0] dark:bg-[#101015] border-b border-black/[0.08] dark:border-white/[0.08] flex items-center gap-1.5 overflow-x-auto select-none">
+          <button
+            type="button"
+            onClick={() => setActiveTabId('home')}
+            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1 text-xs font-medium shrink-0 transition ${
+              activeTabId === 'home'
+                ? 'bg-white dark:bg-[#1E1E26] text-[#1D1D1F] dark:text-white shadow-sm'
+                : 'text-[#6E6E73] dark:text-[#A1A1A6] hover:bg-black/5 dark:hover:bg-white/5'
+            }`}
+          >
+            <Monitor className="w-3.5 h-3.5" />
+            <span>{proMode ? 'Müşteriler & Cihazlar' : 'Ana Ekran'}</span>
+          </button>
+
+          {viewerTabs.map((tab) => {
+            const isTabActive = activeTabId === tab.tabId;
+            return (
+              <div
+                key={tab.tabId}
+                onPointerDown={(e) => {
+                  if ((e.target as HTMLElement).closest('button')) return;
+                  setDragTabState({
+                    tab,
+                    startX: e.clientX,
+                    startY: e.clientY,
+                    currX: e.clientX,
+                    currY: e.clientY,
+                    dragging: false,
+                    willPopout: false,
+                  });
+                }}
+                onClick={() => setActiveTabId(tab.tabId)}
+                title="Yan yana görmek için dışarı sürükleyin veya ayır butonuna basın"
+                className={`group inline-flex items-center gap-1.5 rounded-lg pl-2.5 pr-1.5 py-1 text-xs font-medium max-w-[240px] shrink-0 cursor-grab active:cursor-grabbing transition select-none ${
+                  isTabActive
+                    ? 'bg-white dark:bg-[#1E1E26] text-[#1D1D1F] dark:text-white shadow-sm'
+                    : 'text-[#6E6E73] dark:text-[#A1A1A6] hover:bg-black/5 dark:hover:bg-white/5'
+                }`}
+              >
+                <span
+                  className={`h-2 w-2 rounded-full shrink-0 ${
+                    tab.status === 'active'
+                      ? 'bg-[#34C759]'
+                      : 'bg-[#FF9500] animate-pulse'
+                  }`}
+                />
+                <span className="truncate">{tab.label}</span>
+                {tab.unreadChat > 0 && (
+                  <span className="rounded-full bg-[#0071E3] text-white px-1.5 text-[10px] leading-tight">
+                    {tab.unreadChat}
+                  </span>
+                )}
+                {window.aysDesktop?.openViewerPopout && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      void popoutViewerTab(tab, e.screenX, e.screenY);
+                    }}
+                    title="Ayrı pencerede yan yana aç"
+                    className="rounded-md p-0.5 text-[#86868B] hover:bg-black/10 dark:hover:bg-white/10 hover:text-[#0A84FF] opacity-70 group-hover:opacity-100 transition"
+                  >
+                    <ExternalLink className="w-3 h-3" />
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    const h = viewerHandlesRef.current.get(tab.tabId);
+                    if (h) h.disconnect();
+                    else {
+                      setViewerTabs((prev) => prev.filter((x) => x.tabId !== tab.tabId));
+                      if (activeTabIdRef.current === tab.tabId) setActiveTabId('home');
+                    }
+                  }}
+                  title="Sekmeyi kapat"
+                  className="rounded-md p-0.5 text-[#86868B] hover:bg-black/10 dark:hover:bg-white/10 hover:text-[#FF3B30] transition"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              </div>
+            );
+          })}
+
+          <button
+            type="button"
+            onClick={() => setActiveTabId('home')}
+            title="Yeni bağlantı sekmesi aç"
+            className="inline-flex items-center justify-center rounded-lg p-1 text-[#6E6E73] dark:text-[#A1A1A6] hover:bg-black/5 dark:hover:bg-white/10 transition shrink-0"
+          >
+            <Plus className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
       {/* Üst Çubuk (yalnızca Ana Ekran / Müşteriler sekmesi açıkken tam gösterilir) */}
       <header
         style={{ display: activeTabId === 'home' ? 'flex' : 'none' }}
@@ -2032,7 +2255,10 @@ export default function App() {
             )}
           </button>
           <button
-            onClick={() => setSettingsOpen(true)}
+            onClick={() => {
+              setSettingsOpen(true);
+              window.aysDesktop?.getServiceStatus?.().then((s) => setServiceStatus(s)).catch(() => {});
+            }}
             className="inline-flex items-center gap-1.5 rounded-full bg-[#F5F5F7] hover:bg-[#E8E8ED] px-3.5 py-1.5 text-xs font-medium transition"
           >
             <Settings className="w-3.5 h-3.5" />
@@ -2040,78 +2266,6 @@ export default function App() {
           </button>
         </div>
       </header>
-
-      {/* Çoklu Sekme Çubuğu (Normal ve Professional Mod) */}
-      {viewerTabs.length > 0 && (
-        <div className="shrink-0 h-9 px-3 bg-[#EBEBF0] dark:bg-[#101015] border-b border-black/[0.08] dark:border-white/[0.08] flex items-center gap-1.5 overflow-x-auto">
-          <button
-            type="button"
-            onClick={() => setActiveTabId('home')}
-            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1 text-xs font-medium shrink-0 transition ${
-              activeTabId === 'home'
-                ? 'bg-white dark:bg-[#1E1E26] text-[#1D1D1F] dark:text-white shadow-sm'
-                : 'text-[#6E6E73] dark:text-[#A1A1A6] hover:bg-black/5 dark:hover:bg-white/5'
-            }`}
-          >
-            <Monitor className="w-3.5 h-3.5" />
-            <span>{proMode ? 'Müşteriler & Cihazlar' : 'Ana Ekran'}</span>
-          </button>
-
-          {viewerTabs.map((tab) => {
-            const isTabActive = activeTabId === tab.tabId;
-            return (
-              <div
-                key={tab.tabId}
-                onClick={() => setActiveTabId(tab.tabId)}
-                className={`group inline-flex items-center gap-2 rounded-lg pl-2.5 pr-1.5 py-1 text-xs font-medium max-w-[230px] shrink-0 cursor-pointer transition select-none ${
-                  isTabActive
-                    ? 'bg-white dark:bg-[#1E1E26] text-[#1D1D1F] dark:text-white shadow-sm'
-                    : 'text-[#6E6E73] dark:text-[#A1A1A6] hover:bg-black/5 dark:hover:bg-white/5'
-                }`}
-              >
-                <span
-                  className={`h-2 w-2 rounded-full shrink-0 ${
-                    tab.status === 'active'
-                      ? 'bg-[#34C759]'
-                      : 'bg-[#FF9500] animate-pulse'
-                  }`}
-                />
-                <span className="truncate">{tab.label}</span>
-                {tab.unreadChat > 0 && (
-                  <span className="rounded-full bg-[#0071E3] text-white px-1.5 text-[10px] leading-tight">
-                    {tab.unreadChat}
-                  </span>
-                )}
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    const h = viewerHandlesRef.current.get(tab.tabId);
-                    if (h) h.disconnect();
-                    else {
-                      setViewerTabs((prev) => prev.filter((x) => x.tabId !== tab.tabId));
-                      if (activeTabIdRef.current === tab.tabId) setActiveTabId('home');
-                    }
-                  }}
-                  title="Sekmeyi kapat"
-                  className="rounded-md p-0.5 text-[#86868B] hover:bg-black/10 dark:hover:bg-white/10 hover:text-[#FF3B30] transition"
-                >
-                  <X className="w-3 h-3" />
-                </button>
-              </div>
-            );
-          })}
-
-          <button
-            type="button"
-            onClick={() => setActiveTabId('home')}
-            title="Yeni bağlantı sekmesi aç"
-            className="inline-flex items-center justify-center rounded-lg p-1 text-[#6E6E73] dark:text-[#A1A1A6] hover:bg-black/5 dark:hover:bg-white/10 transition shrink-0"
-          >
-            <Plus className="w-3.5 h-3.5" />
-          </button>
-        </div>
-      )}
 
       {/* Ana İçerik */}
       <main
@@ -2240,12 +2394,39 @@ export default function App() {
                 </div>
               </div>
             ) : (
-              <div className="mt-4 pt-3 border-t border-black/5 flex items-center justify-between text-[11px] text-[#86868B]">
+              <div className="mt-4 pt-3 border-t border-black/5 flex items-center justify-between gap-2 text-[11px] text-[#86868B]">
                 <span className="inline-flex items-center gap-1.5 truncate">
                   <ShieldCheck className="w-3.5 h-3.5 text-[#0071E3] shrink-0" />
                   Şifreli bağlantı
                 </span>
-                {branding.lockServerConfig && <Lock className="w-3.5 h-3.5 shrink-0" />}
+                <div className="flex items-center gap-2 shrink-0">
+                  {window.aysDesktop?.installSystemService && serviceStatus && !serviceStatus.running && (
+                    <button
+                      type="button"
+                      disabled={installingService}
+                      onClick={async () => {
+                        setInstallingService(true);
+                        try {
+                          const s = await window.aysDesktop?.installSystemService?.();
+                          if (s) setServiceStatus(s);
+                          showToast(
+                            s?.running
+                              ? 'Kilit ekranı servisi etkinleştirildi.'
+                              : 'Servis kurulumu tamamlanamadı.',
+                          );
+                        } catch (err) {
+                          showToast(err instanceof Error ? err.message : 'Servis kurulumu başarısız');
+                        } finally {
+                          setInstallingService(false);
+                        }
+                      }}
+                      className="rounded-full bg-[#FF9500]/15 text-[#B26200] hover:bg-[#FF9500]/25 px-2.5 py-0.5 text-[10px] font-semibold transition"
+                    >
+                      {installingService ? 'Kuruluyor...' : 'Kilit Ekranı Servisini Aç'}
+                    </button>
+                  )}
+                  {branding.lockServerConfig && <Lock className="w-3.5 h-3.5 shrink-0" />}
+                </div>
               </div>
             )}
           </div>
@@ -2802,6 +2983,23 @@ export default function App() {
         </div>
       )}
 
+      {dragTabState?.dragging && (
+        <div
+          style={{ left: dragTabState.currX + 14, top: dragTabState.currY + 12 }}
+          className={`fixed z-[100] pointer-events-none rounded-xl px-3 py-1.5 text-xs font-semibold shadow-2xl border flex items-center gap-2 ${
+            dragTabState.willPopout
+              ? 'bg-[#0A84FF] text-white border-white/30'
+              : 'bg-[#1D1D1F] text-white border-white/15'
+          }`}
+        >
+          <ExternalLink className="w-3.5 h-3.5" />
+          <span>{dragTabState.tab.label}</span>
+          <span className="opacity-80 font-normal">
+            {dragTabState.willPopout ? '· Yeni pencerede aç' : '· Dışarı sürükleyin'}
+          </span>
+        </div>
+      )}
+
       {/* Sağ Altta Kaldırılabilir Güncelleme Bildirimi */}
       {updateInfo && !updateDismissed && (
         <div className="fixed bottom-12 right-4 z-40 w-72 rounded-2xl bg-white/95 backdrop-blur-xl border border-black/10 p-3.5 shadow-2xl space-y-2.5">
@@ -3069,6 +3267,47 @@ export default function App() {
                 </p>
               )}
             </div>
+
+            {/* Kilit Ekranı & UAC Sistem Servisi */}
+            {window.aysDesktop?.getServiceStatus && (
+              <div className="rounded-2xl bg-[#F5F5F7] p-3.5 flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="text-xs font-semibold text-[#1D1D1F]">
+                    Kilit Ekranı & Yönetici Erişimi (Windows Servisi)
+                  </div>
+                  <div className="text-[11px] text-[#6E6E73]">
+                    {serviceStatus?.running
+                      ? 'Aktif — Ekran kilitliyken tıklama, şifre girme ve Ctrl+Alt+Del çalışır.'
+                      : 'Kurulu değil — Windows kilitliyken uzak kontrol için tek seferlik kurulum gerekir.'}
+                  </div>
+                </div>
+                {serviceStatus?.running ? (
+                  <span className="shrink-0 rounded-full bg-[#34C759]/15 text-[#1F8A3A] px-2.5 py-1 text-[11px] font-semibold">
+                    Aktif
+                  </span>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={installingService}
+                    onClick={async () => {
+                      setInstallingService(true);
+                      try {
+                        const s = await window.aysDesktop?.installSystemService?.();
+                        if (s) setServiceStatus(s);
+                        showToast(s?.running ? 'Sistem servisi başlatıldı.' : 'Servis başlatılamadı.');
+                      } catch (err) {
+                        showToast(err instanceof Error ? err.message : 'Servis kurulumu başarısız');
+                      } finally {
+                        setInstallingService(false);
+                      }
+                    }}
+                    className="shrink-0 rounded-full bg-[#0071E3] text-white px-3 py-1.5 text-[11px] font-semibold disabled:opacity-50"
+                  >
+                    {installingService ? 'Kuruluyor...' : 'Servisi Kur'}
+                  </button>
+                )}
+              </div>
+            )}
 
             {/* Engellenen Cihazlar */}
             <div className="rounded-2xl bg-[#F5F5F7] p-3.5 space-y-2.5">

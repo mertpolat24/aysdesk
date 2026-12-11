@@ -2,6 +2,7 @@
 
 mod capture;
 mod config;
+mod service_helper;
 mod updater;
 mod win_input;
 
@@ -74,12 +75,10 @@ fn get_app_version(app: AppHandle) -> String {
 }
 
 #[tauri::command]
-fn set_viewer_shortcut_capture(app: AppHandle, enabled: bool) {
+fn set_viewer_shortcut_capture(app: AppHandle, window: tauri::WebviewWindow, enabled: bool) {
     #[cfg(windows)]
-    if let Some(w) = app.get_webview_window("main") {
-        if let Ok(hwnd) = w.hwnd() {
-            win_input::set_viewer_keyboard_hook(&app, hwnd.0 as isize, enabled);
-        }
+    if let Ok(hwnd) = window.hwnd() {
+        win_input::set_viewer_keyboard_hook(&app, hwnd.0 as isize, enabled);
     }
 }
 
@@ -298,12 +297,65 @@ fn focus_session_window(app: AppHandle) {
 }
 
 #[tauri::command]
-fn set_fullscreen(app: AppHandle, enabled: bool) -> bool {
-    if let Some(w) = app.get_webview_window("main") {
-        let _ = w.set_fullscreen(enabled);
-        return w.is_fullscreen().unwrap_or(enabled);
+fn set_fullscreen(window: tauri::WebviewWindow, enabled: bool) -> bool {
+    let _ = window.set_fullscreen(enabled);
+    window.is_fullscreen().unwrap_or(enabled)
+}
+
+#[tauri::command]
+fn open_viewer_popout(
+    app: AppHandle,
+    popout_key: String,
+    title: String,
+    x: Option<i32>,
+    y: Option<i32>,
+) -> Result<String, String> {
+    let safe_key: String = popout_key
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .take(48)
+        .collect();
+    if safe_key.is_empty() {
+        return Err("Geçersiz pencere anahtarı".into());
     }
-    false
+    let ts = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let label = format!("viewer-popout-{}", ts);
+    let url = format!("index.html?popoutKey={}", safe_key);
+    let mut builder = WebviewWindowBuilder::new(&app, &label, WebviewUrl::App(url.into()))
+        .title(&title)
+        .inner_size(1060.0, 680.0)
+        .min_inner_size(640.0, 420.0)
+        .resizable(true)
+        .decorations(true);
+
+    if detect_pro_mode() {
+        if let Some(ic) = build_pro_icon() {
+            builder = builder.icon(ic);
+        }
+    }
+    if let (Some(px), Some(py)) = (x, y) {
+        builder = builder.position((px - 140).max(0) as f64, (py - 20).max(0) as f64);
+    } else {
+        builder = builder.center();
+    }
+    let win = builder.build().map_err(|e| e.to_string())?;
+    let _ = win.set_focus();
+    Ok(label)
+}
+
+#[tauri::command]
+fn get_service_status() -> service_helper::ServiceStatusInfo {
+    service_helper::get_service_status()
+}
+
+#[tauri::command]
+async fn install_system_service() -> Result<service_helper::ServiceStatusInfo, String> {
+    tokio::task::spawn_blocking(service_helper::install_service_elevated)
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -670,6 +722,8 @@ async fn install_update(
     res
 }
 
+static WAS_SECURE_DESKTOP: AtomicBool = AtomicBool::new(false);
+
 #[tauri::command]
 async fn capture_frame(
     quality: Option<u8>,
@@ -680,26 +734,56 @@ async fn capture_frame(
     let q = quality.unwrap_or(68);
     let mw = max_width.unwrap_or(1920);
     let f = force.unwrap_or(false);
-    let jpeg = tokio::task::spawn_blocking(move || capture::capture_monitor_jpeg(&bounds, q, mw, f))
-        .await
-        .ok()
-        .flatten()
-        .unwrap_or_default();
+    let jpeg = tokio::task::spawn_blocking(move || {
+        if !service_helper::is_input_desktop_accessible() {
+            WAS_SECURE_DESKTOP.store(true, Ordering::Relaxed);
+            if let Some(frame) = service_helper::pipe_capture_monitor_jpeg(&bounds, q, mw, f) {
+                return Some(frame);
+            }
+            return None;
+        }
+        let recovered_from_lock = WAS_SECURE_DESKTOP.swap(false, Ordering::Relaxed);
+        capture::capture_monitor_jpeg(&bounds, q, mw, f || recovered_from_lock)
+    })
+    .await
+    .ok()
+    .flatten()
+    .unwrap_or_default();
     Response::new(jpeg)
 }
 
 #[tauri::command]
-fn inject_input(app: AppHandle, evt: RemoteControlEvent) {
+fn inject_input(app: AppHandle, evt: serde_json::Value) {
     let bounds = get_active_bounds();
+    let parsed: RemoteControlEvent = match serde_json::from_value(evt.clone()) {
+        Ok(p) => p,
+        Err(_) => return,
+    };
+
+    if let RemoteControlEvent::Shortcut { name } = &parsed {
+        if name == "ctrl-alt-del" {
+            service_helper::trigger_ctrl_alt_del();
+            return;
+        }
+    }
+
+    #[cfg(windows)]
+    if !service_helper::is_input_desktop_accessible() {
+        if let Ok(json_bytes) = serde_json::to_vec(&evt) {
+            if service_helper::pipe_inject_input_json(&json_bytes, &bounds) {
+                return;
+            }
+        }
+    }
 
     // Bağlanan kişi tıkladığında kontrol tekrar ona geçer (birebir AnyDesk)
-    if matches!(evt, RemoteControlEvent::MouseDown { .. }) {
+    if matches!(parsed, RemoteControlEvent::MouseDown { .. }) {
         #[cfg(windows)]
         win_input::claim_remote_cursor(&app);
     }
 
     // Bağlanan kişinin imleci host AysDesk penceresinin engelli alanına gelince tıklanamaz imleç bildir
-    if let RemoteControlEvent::MouseMove { x, y } = &evt {
+    if let RemoteControlEvent::MouseMove { x, y } = &parsed {
         #[cfg(windows)]
         win_input::check_blocked_hover(&app, *x, *y, &bounds);
     }
@@ -709,7 +793,7 @@ fn inject_input(app: AppHandle, evt: RemoteControlEvent) {
             let sf = cur.scale_factor().unwrap_or(1.0);
             let logical_w = (bounds.width as f64 / sf).max(1.0);
             let logical_h = (bounds.height as f64 / sf).max(1.0);
-            match &evt {
+            match &parsed {
                 RemoteControlEvent::MouseMove { x, y }
                 | RemoteControlEvent::MouseDown { x, y, .. }
                 | RemoteControlEvent::MouseUp { x, y, .. } => {
@@ -722,7 +806,7 @@ fn inject_input(app: AppHandle, evt: RemoteControlEvent) {
         }
     }
 
-    win_input::inject(&evt, &bounds);
+    win_input::inject(&parsed, &bounds);
 }
 
 #[cfg(windows)]
@@ -814,6 +898,23 @@ fn configure_webview_data_dir() {
 }
 
 fn main() {
+    if std::env::args().any(|a| a == "--service") {
+        service_helper::run_windows_service();
+        return;
+    }
+    if std::env::args().any(|a| a == "--secure-agent") {
+        service_helper::run_secure_agent();
+        return;
+    }
+    if std::env::args().any(|a| a == "--install-service") {
+        let _ = service_helper::install_service_direct();
+        return;
+    }
+    if std::env::args().any(|a| a == "--uninstall-service") {
+        service_helper::uninstall_service_direct();
+        return;
+    }
+
     #[cfg(windows)]
     if !ensure_single_instance() {
         return;
@@ -957,6 +1058,9 @@ fn main() {
             focus_window,
             focus_session_window,
             set_fullscreen,
+            open_viewer_popout,
+            get_service_status,
+            install_system_service,
             is_window_hidden,
             sync_clipboard_seq,
             poll_clipboard,
