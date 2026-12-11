@@ -30,6 +30,7 @@ export interface ProUser {
 export interface ProFolder {
   id: string;
   organizationId: string;
+  parentId?: string | null;
   name: string;
   externalId?: string;
   externalCode?: string;
@@ -535,17 +536,22 @@ export function deleteOrganizationUser(orgId: string, userId: string): boolean {
 export function ensureFolder(input: {
   organizationId: string;
   name: string;
+  parentId?: string | null;
   externalId?: string;
   externalCode?: string;
 }): ProFolder {
   const db = loadDb();
   const extId = input.externalId?.trim();
+  const parentId = input.parentId?.trim() || null;
   const cleanName = input.name.trim() || 'Genel';
 
   let folder = extId
     ? db.folders.find((f) => f.organizationId === input.organizationId && f.externalId === extId)
     : db.folders.find(
-        (f) => f.organizationId === input.organizationId && f.name.toLocaleLowerCase('tr-TR') === cleanName.toLocaleLowerCase('tr-TR'),
+        (f) =>
+          f.organizationId === input.organizationId &&
+          (f.parentId || null) === parentId &&
+          f.name.toLocaleLowerCase('tr-TR') === cleanName.toLocaleLowerCase('tr-TR'),
       );
 
   if (folder) {
@@ -565,6 +571,7 @@ export function ensureFolder(input: {
   folder = {
     id: crypto.randomUUID(),
     organizationId: input.organizationId,
+    parentId,
     name: cleanName,
     externalId: extId || undefined,
     externalCode: input.externalCode?.trim() || undefined,
@@ -583,10 +590,20 @@ export function listOrganizationFolders(orgId: string): ProFolder[] {
 
 export function deleteOrganizationFolder(orgId: string, folderId: string): boolean {
   const db = loadDb();
-  const idx = db.folders.findIndex((f) => f.id === folderId && f.organizationId === orgId);
-  if (idx < 0) return false;
-  db.folders.splice(idx, 1);
-  db.devices = db.devices.filter((d) => !(d.organizationId === orgId && d.folderId === folderId));
+  if (!db.folders.some((f) => f.id === folderId && f.organizationId === orgId)) return false;
+  const toDelete = new Set<string>([folderId]);
+  let expanded = true;
+  while (expanded) {
+    expanded = false;
+    for (const f of db.folders) {
+      if (f.organizationId === orgId && f.parentId && toDelete.has(f.parentId) && !toDelete.has(f.id)) {
+        toDelete.add(f.id);
+        expanded = true;
+      }
+    }
+  }
+  db.folders = db.folders.filter((f) => !(f.organizationId === orgId && toDelete.has(f.id)));
+  db.devices = db.devices.filter((d) => !(d.organizationId === orgId && toDelete.has(d.folderId)));
   saveDb();
   return true;
 }

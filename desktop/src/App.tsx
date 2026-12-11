@@ -254,6 +254,30 @@ export default function App() {
   const [proMode, setProMode] = useState<boolean>(() =>
     window.location.search.includes('pro=1'),
   );
+  const [proUserBanner, setProUserBanner] = useState<{
+    fullName: string;
+    email: string;
+    orgName: string;
+  } | null>(() => {
+    try {
+      const raw = localStorage.getItem('aysdesk_pro_session_v1');
+      if (!raw) return null;
+      const p = JSON.parse(raw) as {
+        user?: { fullName?: string; email?: string };
+        organization?: { name?: string };
+      };
+      if (p?.user?.email) {
+        return {
+          fullName: p.user.fullName || p.user.email,
+          email: p.user.email,
+          orgName: p.organization?.name || '',
+        };
+      }
+    } catch {
+      // ignore
+    }
+    return null;
+  });
   const [selectedFolder, setSelectedFolder] = useState<string>('ALL');
   const [addingFolder, setAddingFolder] = useState(false);
   const [newFolderName, setNewFolderName] = useState('');
@@ -434,6 +458,20 @@ export default function App() {
     window.aysDesktop?.isProMode?.().then((v) => {
       if (v) setProMode(true);
     });
+    const onProSession = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ user?: { fullName?: string; email?: string }; organization?: { name?: string } } | null>).detail;
+      if (detail?.user?.email) {
+        setProUserBanner({
+          fullName: detail.user.fullName || detail.user.email,
+          email: detail.user.email,
+          orgName: detail.organization?.name || '',
+        });
+      } else {
+        setProUserBanner(null);
+      }
+    };
+    window.addEventListener('ays:pro-session-changed', onProSession);
+    return () => window.removeEventListener('ays:pro-session-changed', onProSession);
   }, []);
 
   // AysDesk-<CODE>.exe ile ilk açılışta sıfır-dokunuş B2B cihaz kaydı
@@ -2095,7 +2133,11 @@ export default function App() {
       {/* Üst Çubuk */}
       <header className="px-4 h-12 shrink-0 bg-white/80 dark:bg-[#16161B]/90 backdrop-blur-xl border-b border-black/[0.06] dark:border-white/[0.08] flex items-center justify-between">
         <div className="flex items-center gap-3">
-          {branding.logoDataUrl ? (
+          {proMode ? (
+            <div className="h-8 w-8 rounded-xl bg-[#141524] border border-white/15 flex items-center justify-center p-1.5 shadow-sm">
+              <img src="./alaca-logo.svg" alt="Alaca Yazılım" className="h-full w-full object-contain brightness-0 invert" />
+            </div>
+          ) : branding.logoDataUrl ? (
             <img src={branding.logoDataUrl} alt="logo" className="h-9 w-9 rounded-xl object-contain" />
           ) : (
             <div className="h-9 w-9 rounded-xl bg-white dark:bg-white/[0.08] border border-black/10 dark:border-white/15 flex items-center justify-center p-1.5 shadow-sm">
@@ -2104,13 +2146,21 @@ export default function App() {
           )}
           <div>
             <div className="text-[15px] font-semibold tracking-tight leading-none">
-              {branding.appName}
+              {proMode ? 'AysDesk Professional' : branding.appName}
             </div>
-            <div className="text-[11px] text-[#86868B] mt-0.5">{branding.companyName}</div>
+            <div className="text-[11px] text-[#86868B] mt-0.5">
+              {proMode && proUserBanner ? proUserBanner.orgName || branding.companyName : branding.companyName}
+            </div>
           </div>
         </div>
 
         <div className="flex items-center gap-2">
+          {proMode && proUserBanner && (
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-[#5856D6]/12 text-[#5856D6] dark:text-[#A5A4FF] px-3 py-1 text-xs font-semibold">
+              <User className="w-3.5 h-3.5" />
+              <span>{proUserBanner.fullName}</span>
+            </span>
+          )}
           {updateInfo && (
             <button
               disabled={updating}
@@ -2165,7 +2215,7 @@ export default function App() {
       </header>
 
       {/* Ana İçerik */}
-      <main className="flex-1 min-h-0 max-w-5xl w-full mx-auto px-4 py-3 flex flex-col gap-3 overflow-y-auto">
+      <main className="flex-1 min-h-0 max-w-6xl w-full mx-auto px-3 py-3 flex flex-col gap-3 overflow-y-auto">
         {disconnectAlert && (
           <div className="shrink-0 flex items-center justify-between gap-3 rounded-2xl bg-[#FF3B30]/12 border border-[#FF3B30]/30 px-4 py-2 text-xs font-medium text-[#D70015]">
             <div className="flex items-center gap-2">

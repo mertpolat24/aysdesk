@@ -46,6 +46,9 @@ import { BinaryFrameAssembler, formatAysId, normalizeVideoPointer } from '@aysde
 
 interface Props {
   initialTargetId?: string;
+  initialPassword?: string;
+  autoConnect?: boolean;
+  onAutoConnectConsumed?: () => void;
   serverUrl: string;
 }
 
@@ -116,7 +119,13 @@ function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-export const WebViewerTab: React.FC<Props> = ({ initialTargetId = '', serverUrl }) => {
+export const WebViewerTab: React.FC<Props> = ({
+  initialTargetId = '',
+  initialPassword = '',
+  autoConnect = false,
+  onAutoConnectConsumed,
+  serverUrl,
+}) => {
   const [wsConnected, setWsConnected] = useState(false);
   const [pingMs, setPingMs] = useState<number | null>(null);
   const [myId, setMyId] = useState('');
@@ -281,11 +290,47 @@ export const WebViewerTab: React.FC<Props> = ({ initialTargetId = '', serverUrl 
     myIdRef.current = myId;
   }, [myId]);
 
+  const autoConnectConsumedRef = useRef<string>('');
+
   useEffect(() => {
     if (initialTargetId) {
       setTargetId(formatAysId(initialTargetId));
     }
-  }, [initialTargetId]);
+    if (initialPassword) {
+      setPassword(initialPassword);
+    }
+  }, [initialTargetId, initialPassword]);
+
+  // URL (?connect=123456789&pass=...&auto=1) veya Pro panelinden gelen tek tıkla otomatik bağlantı
+  useEffect(() => {
+    if (!wsConnected || !myId || inSession) return;
+    const params = new URLSearchParams(window.location.search);
+    const urlConnect = (params.get('connect') || '').replace(/\D/g, '');
+    const urlPass = params.get('pass') || '';
+    const urlAuto = params.get('auto') === '1' || Boolean(urlConnect);
+
+    const targetRaw = (initialTargetId || urlConnect).replace(/\D/g, '');
+    const passRaw = initialPassword || urlPass;
+    const shouldAuto = Boolean((initialTargetId && autoConnect) || (urlConnect && urlAuto));
+
+    if (!shouldAuto || targetRaw.length !== 9) return;
+    const key = `${targetRaw}:${passRaw}`;
+    if (autoConnectConsumedRef.current === key) return;
+    autoConnectConsumedRef.current = key;
+
+    setTargetId(formatAysId(targetRaw));
+    if (passRaw) setPassword(passRaw);
+    if (urlConnect) {
+      try {
+        window.history.replaceState({}, '', window.location.pathname);
+      } catch {
+        // ignore
+      }
+    }
+    onAutoConnectConsumed?.();
+    initiateConnect(targetRaw, passRaw || undefined);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [wsConnected, myId, inSession, initialTargetId, initialPassword, autoConnect]);
 
   useEffect(() => {
     const vid = videoRef.current;

@@ -191,6 +191,7 @@ export function registerProAndIntegrationRoutes(app: Express, deps: ProRoutesDep
         }));
       return {
         id: f.id,
+        parentId: f.parentId || null,
         name: f.name,
         externalId: f.externalId || null,
         externalCode: f.externalCode || null,
@@ -222,7 +223,7 @@ export function registerProAndIntegrationRoutes(app: Express, deps: ProRoutesDep
   });
 
   app.post('/api/pro/folders', requireProAuth, (req: AuthedProRequest, res) => {
-    const body = req.body as { name?: string; externalCode?: string };
+    const body = req.body as { name?: string; parentId?: string | null; externalCode?: string };
     if (!body?.name?.trim()) {
       res.status(400).json({ error: 'Klasör / müşteri adı zorunludur.' });
       return;
@@ -230,6 +231,7 @@ export function registerProAndIntegrationRoutes(app: Express, deps: ProRoutesDep
     const folder = ensureFolder({
       organizationId: req.proOrg!.id,
       name: body.name,
+      parentId: body.parentId || null,
       externalCode: body.externalCode,
     });
     res.json(folder);
@@ -578,6 +580,11 @@ export function registerProAndIntegrationRoutes(app: Express, deps: ProRoutesDep
 
   app.delete('/api/v1/integration/devices/:aysDeskId', requireIntegrationKey, (req: IntegrationRequest, res) => {
     const deleted = deleteOrganizationDevice(req.integrationOrg!.id, String(req.params.aysDeskId || ''));
+    res.json({ ok: true, deleted });
+  });
+
+  app.delete('/api/v1/integration/enroll-links/:code', requireIntegrationKey, (req: IntegrationRequest, res) => {
+    const deleted = deleteProEnrollLink(req.integrationOrg!.id, String(req.params.code || ''));
     res.json({ ok: true, deleted });
   });
 

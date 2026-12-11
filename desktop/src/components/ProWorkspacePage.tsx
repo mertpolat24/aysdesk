@@ -9,6 +9,8 @@ import {
   Link2,
   LogOut,
   Monitor,
+  PanelLeftClose,
+  PanelLeftOpen,
   Plus,
   RefreshCw,
   Search,
@@ -53,6 +55,7 @@ interface ProDeviceItem {
 
 interface ProFolderItem {
   id: string;
+  parentId?: string | null;
   name: string;
   externalId?: string | null;
   externalCode?: string | null;
@@ -105,6 +108,7 @@ function saveProSession(s: ProSession | null): void {
   try {
     if (!s) localStorage.removeItem(SESSION_KEY);
     else localStorage.setItem(SESSION_KEY, JSON.stringify(s));
+    window.dispatchEvent(new CustomEvent('ays:pro-session-changed', { detail: s }));
   } catch {
     // ignore
   }
@@ -141,6 +145,7 @@ export const ProWorkspacePage: React.FC<ProWorkspacePageProps> = ({
   const [loginError, setLoginError] = useState<string | null>(null);
 
   const [section, setSection] = useState<ProSection>('devices');
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [folders, setFolders] = useState<ProFolderItem[]>([]);
   const [recentLinks, setRecentLinks] = useState<ProEnrollLinkItem[]>([]);
   const [selectedFolderId, setSelectedFolderId] = useState<string | null>(null);
@@ -148,8 +153,10 @@ export const ProWorkspacePage: React.FC<ProWorkspacePageProps> = ({
   const [loadingWs, setLoadingWs] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
 
-  // Yeni klasör / cihaz / link formları
+  // Yeni klasör / alt klasör / cihaz / link formları
   const [newFolderName, setNewFolderName] = useState('');
+  const [subFolderParentId, setSubFolderParentId] = useState<string | null>(null);
+  const [subFolderName, setSubFolderName] = useState('');
   const [showAddDevice, setShowAddDevice] = useState(false);
   const [devAysId, setDevAysId] = useState('');
   const [devAlias, setDevAlias] = useState('');
@@ -304,7 +311,7 @@ export const ProWorkspacePage: React.FC<ProWorkspacePageProps> = ({
     const res = await fetch(`${api}/api/pro/folders`, {
       method: 'POST',
       headers: authHeaders(),
-      body: JSON.stringify({ name: newFolderName.trim() }),
+      body: JSON.stringify({ name: newFolderName.trim(), parentId: null }),
     });
     if (res.ok) {
       const created = (await res.json()) as { id: string };
@@ -312,6 +319,24 @@ export const ProWorkspacePage: React.FC<ProWorkspacePageProps> = ({
       await loadWorkspace(session);
       setSelectedFolderId(created.id);
       notify('Müşteri klasörü eklendi.');
+    }
+  };
+
+  const handleCreateSubFolder = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!session || !subFolderParentId || !subFolderName.trim()) return;
+    const res = await fetch(`${api}/api/pro/folders`, {
+      method: 'POST',
+      headers: authHeaders(),
+      body: JSON.stringify({ name: subFolderName.trim(), parentId: subFolderParentId }),
+    });
+    if (res.ok) {
+      const created = (await res.json()) as { id: string };
+      setSubFolderName('');
+      setSubFolderParentId(null);
+      await loadWorkspace(session);
+      setSelectedFolderId(created.id);
+      notify('Alt klasör eklendi.');
     }
   };
 
@@ -548,6 +573,27 @@ export const ProWorkspacePage: React.FC<ProWorkspacePageProps> = ({
       .filter((x): x is ProFolderItem => x !== null);
   }, [folders, search]);
 
+  const orderedFolderTree = useMemo(() => {
+    const byParent = new Map<string | null, ProFolderItem[]>();
+    const validIds = new Set(filteredFolders.map((f) => f.id));
+    for (const f of filteredFolders) {
+      const key = f.parentId && validIds.has(f.parentId) ? f.parentId : null;
+      const list = byParent.get(key) || [];
+      list.push(f);
+      byParent.set(key, list);
+    }
+    const result: Array<{ folder: ProFolderItem; depth: number }> = [];
+    const visit = (parentId: string | null, depth: number) => {
+      const items = byParent.get(parentId) || [];
+      for (const item of items) {
+        result.push({ folder: item, depth });
+        visit(item.id, depth + 1);
+      }
+    };
+    visit(null, 0);
+    return result;
+  }, [filteredFolders]);
+
   const activeFolder =
     filteredFolders.find((f) => f.id === selectedFolderId) || filteredFolders[0] || null;
 
@@ -661,125 +707,143 @@ export const ProWorkspacePage: React.FC<ProWorkspacePageProps> = ({
   }
 
   // =========================================================================
-  // DESTEK KONSOLU (Giriş yapıldıktan sonra)
+  // DESTEK KONSOLU (Sol Açılır-Kapanır Navbar + Kompakt Profesyonel Alan)
   // =========================================================================
+  const navItems: Array<{
+    key: ProSection;
+    label: string;
+    count?: number;
+    icon: React.ReactNode;
+    visible: boolean;
+  }> = [
+    { key: 'devices', label: 'Müşteriler & Cihazlar', count: folders.length, icon: <Monitor className="w-4 h-4 shrink-0" />, visible: true },
+    { key: 'links', label: 'İndirme Linkleri', count: recentLinks.length, icon: <Link2 className="w-4 h-4 shrink-0" />, visible: true },
+    { key: 'team', label: 'Ekip & Hesaplar', count: users.length, icon: <Users className="w-4 h-4 shrink-0" />, visible: isAdmin },
+    { key: 'integration', label: 'API & Webhook', icon: <Webhook className="w-4 h-4 shrink-0" />, visible: isAdmin },
+  ];
+
   return (
-    <div className="space-y-4">
+    <div className="flex gap-3 min-h-[540px] items-stretch">
       {toast && (
         <div className="fixed bottom-4 right-4 z-50 rounded-xl bg-[#1D1D1F] dark:bg-white text-white dark:text-[#1D1D1F] px-4 py-2.5 text-xs font-semibold shadow-xl">
           {toast}
         </div>
       )}
 
-      {/* Üst Profesyonel Konsol Şeridi */}
-      <div className="rounded-2xl bg-gradient-to-r from-[#1A1B2E] via-[#20233D] to-[#1A1B2E] text-white p-4 sm:p-5 flex flex-wrap items-center justify-between gap-3 border border-white/10 shadow-lg">
-        <div className="flex items-center gap-3">
-          <div className="h-10 w-10 rounded-xl bg-white/10 border border-white/15 flex items-center justify-center p-2 shadow">
-            <img
-              src="/alaca-logo.svg"
-              alt="Alaca Yazılım"
-              className="h-full w-full object-contain brightness-0 invert"
-            />
+      {/* Sol Açılır-Kapanır Profesyonel Navbar */}
+      <aside
+        className={`shrink-0 rounded-2xl bg-[#141524] text-white border border-white/10 shadow-lg flex flex-col justify-between transition-all duration-200 ${
+          sidebarCollapsed ? 'w-14 p-2' : 'w-56 p-3'
+        }`}
+      >
+        <div className="space-y-3">
+          <div className={`flex items-center ${sidebarCollapsed ? 'justify-center' : 'justify-between'} gap-2 pb-2 border-b border-white/10`}>
+            {!sidebarCollapsed && (
+              <div className="flex items-center gap-2 min-w-0">
+                <div className="h-7 w-7 rounded-lg bg-white/10 flex items-center justify-center p-1.5 shrink-0">
+                  <img
+                    src={isDesktopPro ? './alaca-logo.svg' : '/alaca-logo.svg'}
+                    alt="Alaca"
+                    className="h-full w-full object-contain brightness-0 invert"
+                  />
+                </div>
+                <div className="min-w-0">
+                  <div className="text-xs font-bold leading-tight truncate">AysDesk Pro</div>
+                  <div className="text-[10px] text-white/60 truncate">{session.organization.name}</div>
+                </div>
+              </div>
+            )}
+            <button
+              type="button"
+              onClick={() => setSidebarCollapsed((v) => !v)}
+              title={sidebarCollapsed ? 'Menüyü Genişlet' : 'Menüyü Daralt'}
+              className="p-1.5 rounded-lg hover:bg-white/10 text-white/75 hover:text-white transition"
+            >
+              {sidebarCollapsed ? <PanelLeftOpen className="w-4 h-4" /> : <PanelLeftClose className="w-4 h-4" />}
+            </button>
           </div>
-          <div>
-            <div className="flex items-center gap-2">
-              <span className="font-bold text-base">AysDesk Professional</span>
-              <span className="rounded-full bg-white/10 px-2 py-0.5 text-[11px] font-medium">
-                {session.organization.name}
-              </span>
-            </div>
-            <div className="text-xs text-white/70">
-              {session.user.fullName} ({session.user.email}) •{' '}
-              <span className="text-emerald-400 font-medium">{totalOnline} çevrimiçi</span> / {totalDevices} cihaz
-            </div>
-          </div>
+
+          <nav className="space-y-1">
+            {navItems
+              .filter((i) => i.visible)
+              .map((item) => {
+                const active = section === item.key;
+                return (
+                  <button
+                    key={item.key}
+                    type="button"
+                    title={item.label}
+                    onClick={() => setSection(item.key)}
+                    className={`w-full flex items-center ${
+                      sidebarCollapsed ? 'justify-center px-0' : 'justify-between px-2.5'
+                    } py-2 rounded-xl text-xs font-medium transition ${
+                      active
+                        ? 'bg-[#5856D6] text-white shadow-sm'
+                        : 'text-white/75 hover:bg-white/10 hover:text-white'
+                    }`}
+                  >
+                    <span className="flex items-center gap-2 min-w-0">
+                      {item.icon}
+                      {!sidebarCollapsed && <span className="truncate">{item.label}</span>}
+                    </span>
+                    {!sidebarCollapsed && typeof item.count === 'number' && (
+                      <span className="text-[10px] rounded-full bg-white/15 px-1.5 py-0.5 tabular-nums">
+                        {item.count}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+          </nav>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          {!isDesktopPro && (
-            <a
-              href={`${api}/api/download/pro`}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-white/10 hover:bg-white/20 px-3 py-1.5 text-xs font-medium transition"
-            >
-              <Download className="w-3.5 h-3.5" />
-              <span>Pro EXE İndir</span>
-            </a>
+        <div className="space-y-2 pt-3 border-t border-white/10">
+          {!sidebarCollapsed && (
+            <div className="px-1.5 space-y-0.5">
+              <div className="text-xs font-semibold truncate">{session.user.fullName}</div>
+              <div className="text-[10px] text-white/60 truncate">{session.user.email}</div>
+              <div className="text-[10px] text-emerald-400 font-medium">
+                {totalOnline} çevrimiçi / {totalDevices} cihaz
+              </div>
+            </div>
           )}
-          <button
-            type="button"
-            onClick={() => loadWorkspace(session)}
-            disabled={loadingWs}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-white/10 hover:bg-white/20 px-3 py-1.5 text-xs font-medium transition"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${loadingWs ? 'animate-spin' : ''}`} />
-            <span>Yenile</span>
-          </button>
-          <button
-            type="button"
-            onClick={handleLogout}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-red-500/20 hover:bg-red-500/30 text-red-200 px-3 py-1.5 text-xs font-medium transition"
-          >
-            <LogOut className="w-3.5 h-3.5" />
-            <span>Çıkış</span>
-          </button>
-        </div>
-      </div>
 
-      {/* Alt Navigasyon Sekmeleri */}
-      <div className="flex flex-wrap items-center gap-2">
-        <button
-          type="button"
-          onClick={() => setSection('devices')}
-          className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold transition ${
-            section === 'devices'
-              ? 'bg-[#5856D6] text-white shadow-sm'
-              : 'bg-black/[0.05] dark:bg-white/[0.07] text-[#1D1D1F] dark:text-[#F5F5F7]'
-          }`}
-        >
-          <Monitor className="w-3.5 h-3.5" />
-          <span>Müşteriler & Cihazlar ({folders.length})</span>
-        </button>
-        <button
-          type="button"
-          onClick={() => setSection('links')}
-          className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold transition ${
-            section === 'links'
-              ? 'bg-[#5856D6] text-white shadow-sm'
-              : 'bg-black/[0.05] dark:bg-white/[0.07] text-[#1D1D1F] dark:text-[#F5F5F7]'
-          }`}
-        >
-          <Link2 className="w-3.5 h-3.5" />
-          <span>İndirme Linkleri ({recentLinks.length})</span>
-        </button>
-        {isAdmin && (
-          <>
+          <div className={`flex ${sidebarCollapsed ? 'flex-col items-center' : 'flex-wrap'} gap-1.5`}>
             <button
               type="button"
-              onClick={() => setSection('team')}
-              className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold transition ${
-                section === 'team'
-                  ? 'bg-[#5856D6] text-white shadow-sm'
-                  : 'bg-black/[0.05] dark:bg-white/[0.07] text-[#1D1D1F] dark:text-[#F5F5F7]'
-              }`}
+              onClick={() => loadWorkspace(session)}
+              disabled={loadingWs}
+              title="Yenile"
+              className="inline-flex items-center justify-center gap-1 rounded-lg bg-white/10 hover:bg-white/20 px-2.5 py-1.5 text-[11px] font-medium transition flex-1"
             >
-              <Users className="w-3.5 h-3.5" />
-              <span>Ekip & Hesaplar ({users.length})</span>
+              <RefreshCw className={`w-3.5 h-3.5 ${loadingWs ? 'animate-spin' : ''}`} />
+              {!sidebarCollapsed && <span>Yenile</span>}
             </button>
+            {!isDesktopPro && !sidebarCollapsed && (
+              <a
+                href={`${api}/api/download/pro`}
+                className="inline-flex items-center justify-center gap-1 rounded-lg bg-white/10 hover:bg-white/20 px-2.5 py-1.5 text-[11px] font-medium transition"
+                title="AysDesk Professional EXE İndir"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>EXE</span>
+              </a>
+            )}
             <button
               type="button"
-              onClick={() => setSection('integration')}
-              className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold transition ${
-                section === 'integration'
-                  ? 'bg-[#5856D6] text-white shadow-sm'
-                  : 'bg-black/[0.05] dark:bg-white/[0.07] text-[#1D1D1F] dark:text-[#F5F5F7]'
-              }`}
+              onClick={handleLogout}
+              title="Çıkış"
+              className="inline-flex items-center justify-center gap-1 rounded-lg bg-red-500/20 hover:bg-red-500/30 text-red-200 px-2.5 py-1.5 text-[11px] font-medium transition"
             >
-              <Webhook className="w-3.5 h-3.5" />
-              <span>API & Webhook</span>
+              <LogOut className="w-3.5 h-3.5" />
+              {!sidebarCollapsed && <span>Çıkış</span>}
             </button>
-          </>
-        )}
-      </div>
+          </div>
+        </div>
+      </aside>
+
+      {/* Sağ Ana İçerik Alanı */}
+      <div className="flex-1 min-w-0 space-y-4">
 
       {/* 1. MÜŞTERİLER & CİHAZLAR */}
       {section === 'devices' && (
@@ -815,50 +879,90 @@ export const ProWorkspacePage: React.FC<ProWorkspacePageProps> = ({
           </div>
 
           <div className="grid md:grid-cols-[240px_1fr] gap-4 min-h-[320px]">
-            {/* Sol: Müşteri Klasörleri */}
-            <aside className="md:border-r border-black/10 dark:border-white/10 md:pr-3 space-y-1 max-h-[480px] overflow-y-auto">
-              {filteredFolders.length === 0 ? (
+            {/* Sol: Müşteri & Alt Klasör Ağacı */}
+            <aside className="md:border-r border-black/10 dark:border-white/10 md:pr-3 space-y-1 max-h-[520px] overflow-y-auto">
+              {orderedFolderTree.length === 0 ? (
                 <div className="text-xs text-[#8E8E93] p-3">Henüz müşteri klasörü yok.</div>
               ) : (
-                filteredFolders.map((f) => {
+                orderedFolderTree.map(({ folder: f, depth }) => {
                   const active = activeFolder?.id === f.id;
                   const onCount = f.devices.filter((d) => d.online).length;
                   return (
-                    <div
-                      key={f.id}
-                      className={`w-full flex items-center justify-between gap-1 rounded-xl px-2.5 py-1.5 text-xs transition ${
-                        active
-                          ? 'bg-[#5856D6] text-white font-semibold'
-                          : 'hover:bg-black/[0.05] dark:hover:bg-white/[0.06] text-[#1D1D1F] dark:text-[#F5F5F7]'
-                      }`}
-                    >
-                      <button
-                        type="button"
-                        onClick={() => setSelectedFolderId(f.id)}
-                        className="flex items-center gap-2 min-w-0 flex-1 text-left py-0.5"
-                      >
-                        <Folder className="w-3.5 h-3.5 shrink-0" />
-                        <span className="truncate">{f.name}</span>
-                      </button>
-                      <span className={`text-[11px] shrink-0 ${active ? 'text-white/80' : 'text-[#8E8E93]'}`}>
-                        {onCount > 0 ? `${onCount}/` : ''}
-                        {f.devices.length}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          handleDeleteFolder(f);
-                        }}
-                        title="Klasörü Sil"
-                        className={`p-1 rounded-lg transition shrink-0 ${
+                    <div key={f.id} className="space-y-1">
+                      <div
+                        style={{ paddingLeft: `${8 + Math.min(depth, 4) * 14}px` }}
+                        className={`w-full flex items-center justify-between gap-1 rounded-xl pr-2 py-1.5 text-xs transition ${
                           active
-                            ? 'text-white/75 hover:text-white hover:bg-white/15'
-                            : 'text-[#8E8E93] hover:text-red-500'
+                            ? 'bg-[#5856D6] text-white font-semibold'
+                            : 'hover:bg-black/[0.05] dark:hover:bg-white/[0.06] text-[#1D1D1F] dark:text-[#F5F5F7]'
                         }`}
                       >
-                        <Trash2 className="w-3 h-3" />
-                      </button>
+                        <button
+                          type="button"
+                          onClick={() => setSelectedFolderId(f.id)}
+                          className="flex items-center gap-1.5 min-w-0 flex-1 text-left py-0.5"
+                        >
+                          <Folder className="w-3.5 h-3.5 shrink-0" />
+                          <span className="truncate">{f.name}</span>
+                        </button>
+                        <span className={`text-[11px] shrink-0 ${active ? 'text-white/80' : 'text-[#8E8E93]'}`}>
+                          {onCount > 0 ? `${onCount}/` : ''}
+                          {f.devices.length}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setSubFolderParentId(subFolderParentId === f.id ? null : f.id);
+                            setSubFolderName('');
+                          }}
+                          title="Alt Klasör Ekle"
+                          className={`p-1 rounded-lg transition shrink-0 ${
+                            active
+                              ? 'text-white/75 hover:text-white hover:bg-white/15'
+                              : 'text-[#8E8E93] hover:text-[#5856D6]'
+                          }`}
+                        >
+                          <Plus className="w-3 h-3" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleDeleteFolder(f);
+                          }}
+                          title="Klasörü Sil"
+                          className={`p-1 rounded-lg transition shrink-0 ${
+                            active
+                              ? 'text-white/75 hover:text-white hover:bg-white/15'
+                              : 'text-[#8E8E93] hover:text-red-500'
+                          }`}
+                        >
+                          <Trash2 className="w-3 h-3" />
+                        </button>
+                      </div>
+                      {subFolderParentId === f.id && (
+                        <form
+                          onSubmit={handleCreateSubFolder}
+                          style={{ paddingLeft: `${18 + Math.min(depth, 4) * 14}px` }}
+                          className="flex items-center gap-1 pr-1"
+                        >
+                          <input
+                            autoFocus
+                            type="text"
+                            value={subFolderName}
+                            onChange={(e) => setSubFolderName(e.target.value)}
+                            placeholder="Alt klasör adı..."
+                            className="flex-1 min-w-0 rounded-lg border border-black/15 dark:border-white/20 bg-white dark:bg-[#1C1C24] px-2 py-1 text-[11px]"
+                          />
+                          <button
+                            type="submit"
+                            className="rounded-lg bg-[#5856D6] text-white px-2 py-1 text-[11px] font-semibold"
+                          >
+                            Ekle
+                          </button>
+                        </form>
+                      )}
                     </div>
                   );
                 })
@@ -1395,6 +1499,7 @@ export const ProWorkspacePage: React.FC<ProWorkspacePageProps> = ({
           </div>
         </div>
       )}
+      </div>
     </div>
   );
 };

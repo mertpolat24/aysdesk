@@ -20,7 +20,7 @@ export default function App() {
   const enrollMatch = window.location.pathname.match(/^\/d\/([A-Za-z0-9]{4,24})\/?$/);
   const isProPath = /^\/pro(\/|$)/i.test(window.location.pathname);
   const [tab, setTab] = useState<TabKey>(isProPath ? 'pro' : 'connect');
-  const [proConnectTarget, setProConnectTarget] = useState<string>('');
+  const [proConnectReq, setProConnectReq] = useState<{ id: string; pass?: string } | null>(null);
   const [serverStatus, setServerStatus] = useState<ServerStatus | null>(null);
   const [theme, setTheme] = useState<'dark' | 'light'>(() => {
     const saved = localStorage.getItem('aysdesk_theme');
@@ -168,14 +168,17 @@ export default function App() {
         {tab === 'connect' && (
           <WebViewerTab
             serverUrl={defaultServerUrl}
-            initialTargetId={proConnectTarget || undefined}
+            initialTargetId={proConnectReq?.id}
+            initialPassword={proConnectReq?.pass}
+            autoConnect={Boolean(proConnectReq)}
+            onAutoConnectConsumed={() => setProConnectReq(null)}
           />
         )}
         {tab === 'pro' && (
           <ProWorkspacePage
             latestVersion={serverStatus?.latestVersion}
-            onConnect={(id) => {
-              setProConnectTarget(id);
+            onConnect={(id, pass) => {
+              setProConnectReq({ id, pass });
               setTab('connect');
             }}
           />
