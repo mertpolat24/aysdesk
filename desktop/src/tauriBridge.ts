@@ -234,8 +234,11 @@ export function initTauriBridge(): void {
     getStartupEnrollCode: () => tauri.core.invoke<string | null>('get_startup_enroll_code'),
     getStartupConnectUri: () => tauri.core.invoke<string | null>('get_startup_connect_uri'),
     isProMode: () => tauri.core.invoke<boolean>('is_pro_mode'),
-    openViewerPopout: (popoutKey: string, title: string, x?: number, y?: number) =>
-      tauri.core.invoke<string>('open_viewer_popout', { popoutKey, title, x, y }),
+    openViewerPopout: (popoutKey: string, title: string, x?: number, y?: number, payloadJson?: string) =>
+      tauri.core.invoke<string>('open_viewer_popout', { popoutKey, title, x, y, payloadJson }),
+    takePopoutPayload: (popoutKey: string) =>
+      tauri.core.invoke<string | null>('take_popout_payload', { popoutKey }),
+    closeCurrentWindow: () => tauri.core.invoke<void>('close_current_window'),
     getServiceStatus: () =>
       tauri.core.invoke<{ installed: boolean; running: boolean; secureDesktop: boolean }>(
         'get_service_status',

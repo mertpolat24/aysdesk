@@ -1,7 +1,11 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  BookOpen,
   ChevronDown,
   Download,
+  ExternalLink,
+  Globe,
+  Headset,
   Menu,
   Monitor,
   Moon,
@@ -19,17 +23,21 @@ import { EnrollDownloadPage } from './components/EnrollDownloadPage';
 import { ProWorkspacePage } from './components/ProWorkspacePage';
 import { ProPromoPage } from './components/ProPromoPage';
 import { AysDeskProductPage } from './components/AysDeskProductPage';
+import { DownloadsStorePage } from './components/DownloadsStorePage';
+import { GuidePage } from './components/GuidePage';
 import { LandingPage } from './components/LandingPage';
 
 type RouteKey =
   | 'landing'
   | 'aysdesk'
+  | 'downloads'
   | 'connect'
+  | 'guide'
   | 'pro-promo'
   | 'pro-connect'
   | 'download'
   | 'builder';
-type DropdownKey = 'products' | 'download' | null;
+type DropdownKey = 'products' | 'web' | null;
 
 const SUPPORT_PHONE_DISPLAY = '+90 216 354 6400';
 const SUPPORT_PHONE_HREF = 'tel:+902163546400';
@@ -47,7 +55,9 @@ function resolveRouteFromLocation(): RouteKey {
   const params = new URLSearchParams(window.location.search);
   if (/^\/pro\/(connect|portal|console)(\/|$)/.test(path)) return 'pro-connect';
   if (/^\/pro(\/|$)/.test(path)) return 'pro-promo';
+  if (/^\/(downloads|store|indir)(\/|$)/.test(path)) return 'downloads';
   if (/^\/aysdesk(\/|$)/.test(path)) return 'aysdesk';
+  if (/^\/(guide|kullanim|nasil-kullanilir)(\/|$)/.test(path)) return 'guide';
   if (/^\/(connect|baglan)(\/|$)/.test(path) || params.has('id') || params.has('connect')) return 'connect';
   if (/^\/(server|sunucu|self-host|download)(\/|$)/.test(path)) return 'download';
   if (/^\/(custom|ozel-marka|builder)(\/|$)/.test(path)) return 'builder';
@@ -131,6 +141,9 @@ export default function App() {
   }
 
   const isProView = route === 'pro-connect';
+  const isProductRoute =
+    route === 'aysdesk' || route === 'pro-promo' || route === 'builder' || route === 'download';
+  const isWebRoute = route === 'connect' || route === 'guide';
 
   return (
     <div className="min-h-screen flex flex-col relative overflow-x-clip">
@@ -158,33 +171,59 @@ export default function App() {
           onMouseLeave={() => setOpenMenu(null)}
           className="sticky top-0 z-40 apple-glass border-b border-black/[0.06] dark:border-white/[0.08]"
         >
-          {/* Üst Bilgi Şeridi */}
+          {/* Kurumsal Üst Şerit */}
           <div className="border-b border-black/[0.05] dark:border-white/[0.06] bg-black/[0.02] dark:bg-black/25">
-            <div className="max-w-6xl mx-auto px-4 sm:px-6 h-9 flex items-center justify-between text-[11px] sm:text-xs">
-              <button
-                type="button"
-                onClick={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
-                className="inline-flex items-center gap-2 text-[#6E6E73] dark:text-[#A1A1A6] hover:text-[#1D1D1F] dark:hover:text-white transition"
-              >
-                <span className="inline-flex h-4 w-7 items-center rounded-full bg-black/15 dark:bg-white/20 p-0.5 transition">
-                  <span
-                    className={`h-3 w-3 rounded-full bg-white dark:bg-[#0A84FF] shadow transition-transform ${
-                      theme === 'dark' ? 'translate-x-3' : 'translate-x-0'
-                    }`}
-                  />
-                </span>
-                <span className="inline-flex items-center gap-1 font-medium">
-                  {theme === 'dark' ? (
-                    <>
-                      <Moon className="w-3 h-3" /> Koyu
-                    </>
-                  ) : (
-                    <>
-                      <Sun className="w-3 h-3 text-[#FF9500]" /> Aydınlık
-                    </>
-                  )}
-                </span>
-              </button>
+            <div className="max-w-6xl mx-auto px-4 sm:px-6 h-9 flex items-center justify-between gap-4 text-[11px] sm:text-xs">
+              <div className="flex items-center gap-4">
+                <button
+                  type="button"
+                  onClick={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
+                  className="inline-flex items-center gap-2 text-[#6E6E73] dark:text-[#A1A1A6] hover:text-[#1D1D1F] dark:hover:text-white transition"
+                >
+                  <span className="inline-flex h-4 w-7 items-center rounded-full bg-black/15 dark:bg-white/20 p-0.5 transition">
+                    <span
+                      className={`h-3 w-3 rounded-full bg-white dark:bg-[#0A84FF] shadow transition-transform ${
+                        theme === 'dark' ? 'translate-x-3' : 'translate-x-0'
+                      }`}
+                    />
+                  </span>
+                  <span className="inline-flex items-center gap-1 font-medium">
+                    {theme === 'dark' ? (
+                      <>
+                        <Moon className="w-3 h-3" /> Koyu
+                      </>
+                    ) : (
+                      <>
+                        <Sun className="w-3 h-3 text-[#FF9500]" /> Aydınlık
+                      </>
+                    )}
+                  </span>
+                </button>
+
+                <span className="hidden sm:inline text-black/15 dark:text-white/15">|</span>
+
+                <div className="hidden sm:flex items-center gap-3 text-[#6E6E73] dark:text-[#A1A1A6]">
+                  <a
+                    href="https://alacayazilim.com.tr"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 hover:text-[#1D1D1F] dark:hover:text-white transition"
+                  >
+                    <span>alacayazilim.com.tr</span>
+                    <ExternalLink className="w-2.5 h-2.5 opacity-60" />
+                  </a>
+                  <span className="text-black/15 dark:text-white/15">·</span>
+                  <a
+                    href="https://www.aysyazilim.com/"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 hover:text-[#1D1D1F] dark:hover:text-white transition"
+                  >
+                    <span>aysyazilim.com</span>
+                    <ExternalLink className="w-2.5 h-2.5 opacity-60" />
+                  </a>
+                </div>
+              </div>
 
               <a
                 href={SUPPORT_PHONE_HREF}
@@ -197,7 +236,7 @@ export default function App() {
             </div>
           </div>
 
-          {/* Ana Navigasyon */}
+          {/* Ana Kurumsal Navigasyon (Her kategori benzersiz bir adrese gider) */}
           <div className="max-w-6xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
             <div className="flex items-center gap-7">
               <button
@@ -222,9 +261,9 @@ export default function App() {
                 </div>
               </button>
 
-              {/* Açılır Kategoriler */}
+              {/* Kategoriler */}
               <nav className="hidden md:flex items-center gap-1.5">
-                {/* 1. Ürünler */}
+                {/* 1. Ürünler (4 ürün sayfası — hiçbir link tekrarlanmaz) */}
                 <div
                   className="relative"
                   onMouseEnter={() => setOpenMenu('products')}
@@ -232,14 +271,16 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => setOpenMenu((m) => (m === 'products' ? null : 'products'))}
-                    className={`inline-flex items-center gap-1 rounded-lg px-3 py-2 text-[13px] font-medium transition ${
-                      openMenu === 'products'
+                    className={`inline-flex items-center gap-1 rounded-lg px-3.5 py-2 text-[13px] font-medium transition ${
+                      openMenu === 'products' || isProductRoute
                         ? 'text-[#0A84FF] bg-black/[0.04] dark:bg-white/[0.08]'
                         : 'text-[#1D1D1F] dark:text-[#E5E5EA] hover:bg-black/[0.04] dark:hover:bg-white/[0.06]'
                     }`}
                   >
                     <span>Ürünler</span>
-                    <ChevronDown className={`w-3.5 h-3.5 transition-transform ${openMenu === 'products' ? 'rotate-180' : ''}`} />
+                    <ChevronDown
+                      className={`w-3.5 h-3.5 transition-transform ${openMenu === 'products' ? 'rotate-180' : ''}`}
+                    />
                   </button>
                   {openMenu === 'products' && (
                     <div className="absolute left-0 top-full pt-1.5 w-64 z-50">
@@ -252,7 +293,9 @@ export default function App() {
                           <Monitor className="w-4 h-4 text-[#0A84FF]" />
                           <div>
                             <div className="font-semibold">AysDesk</div>
-                            <div className="text-[11px] text-[#6E6E73] dark:text-[#8E8E93]">Hızlı ve kurulumsuz erişim</div>
+                            <div className="text-[11px] text-[#6E6E73] dark:text-[#8E8E93]">
+                              Hızlı ve kurulumsuz erişim
+                            </div>
                           </div>
                         </button>
                         <button
@@ -263,7 +306,9 @@ export default function App() {
                           <ShieldCheck className="w-4 h-4 text-[#5856D6]" />
                           <div>
                             <div className="font-semibold">AysDesk Professional</div>
-                            <div className="text-[11px] text-[#6E6E73] dark:text-[#8E8E93]">Destek ekipleri ve cihaz yönetimi</div>
+                            <div className="text-[11px] text-[#6E6E73] dark:text-[#8E8E93]">
+                              Destek ekipleri ve cihaz yönetimi
+                            </div>
                           </div>
                         </button>
                         <button
@@ -274,7 +319,9 @@ export default function App() {
                           <Sliders className="w-4 h-4 text-[#5E5CE6]" />
                           <div>
                             <div className="font-semibold">Özel Marka</div>
-                            <div className="text-[11px] text-[#6E6E73] dark:text-[#8E8E93]">Firmanıza özel EXE üretin</div>
+                            <div className="text-[11px] text-[#6E6E73] dark:text-[#8E8E93]">
+                              Firmanıza özel EXE oluşturun
+                            </div>
                           </div>
                         </button>
                         <button
@@ -285,7 +332,9 @@ export default function App() {
                           <Server className="w-4 h-4 text-[#30D158]" />
                           <div>
                             <div className="font-semibold">AysDesk Server</div>
-                            <div className="text-[11px] text-[#6E6E73] dark:text-[#8E8E93]">Kendi sunucunuzda barındırın</div>
+                            <div className="text-[11px] text-[#6E6E73] dark:text-[#8E8E93]">
+                              Kendi sunucunuzda barındırın
+                            </div>
                           </div>
                         </button>
                       </div>
@@ -293,92 +342,84 @@ export default function App() {
                   )}
                 </div>
 
-                {/* 2. İndir (her biri ilgili ürünün detay sayfasına gider) */}
+                {/* 2. Web & Kullanım (Web Bağlantısı, Destek Web Konsolu ve Kullanım Kılavuzu) */}
                 <div
                   className="relative"
-                  onMouseEnter={() => setOpenMenu('download')}
+                  onMouseEnter={() => setOpenMenu('web')}
                 >
                   <button
                     type="button"
-                    onClick={() => setOpenMenu((m) => (m === 'download' ? null : 'download'))}
-                    className={`inline-flex items-center gap-1 rounded-lg px-3 py-2 text-[13px] font-medium transition ${
-                      openMenu === 'download'
+                    onClick={() => setOpenMenu((m) => (m === 'web' ? null : 'web'))}
+                    className={`inline-flex items-center gap-1 rounded-lg px-3.5 py-2 text-[13px] font-medium transition ${
+                      openMenu === 'web' || isWebRoute
                         ? 'text-[#0A84FF] bg-black/[0.04] dark:bg-white/[0.08]'
                         : 'text-[#1D1D1F] dark:text-[#E5E5EA] hover:bg-black/[0.04] dark:hover:bg-white/[0.06]'
                     }`}
                   >
-                    <span>İndirmeler</span>
-                    <ChevronDown className={`w-3.5 h-3.5 transition-transform ${openMenu === 'download' ? 'rotate-180' : ''}`} />
+                    <span>Web &amp; Kullanım</span>
+                    <ChevronDown
+                      className={`w-3.5 h-3.5 transition-transform ${openMenu === 'web' ? 'rotate-180' : ''}`}
+                    />
                   </button>
-                  {openMenu === 'download' && (
-                    <div className="absolute left-0 top-full pt-1.5 w-60 z-50">
+                  {openMenu === 'web' && (
+                    <div className="absolute left-0 top-full pt-1.5 w-64 z-50">
                       <div className="rounded-2xl bg-white dark:bg-[#171821] border border-black/10 dark:border-white/15 shadow-2xl p-2 space-y-1">
                         <button
                           type="button"
-                          onClick={() => navigateTo('/aysdesk')}
+                          onClick={() => navigateTo('/connect')}
                           className="w-full flex items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-medium text-[#1D1D1F] dark:text-white hover:bg-black/[0.05] dark:hover:bg-white/[0.08] transition"
                         >
-                          <Download className="w-4 h-4 text-[#0A84FF]" />
+                          <Globe className="w-4 h-4 text-[#0A84FF]" />
                           <div>
-                            <div className="font-semibold">AysDesk</div>
-                            <div className="text-[11px] text-[#6E6E73] dark:text-[#8E8E93]">Standart masaüstü sayfası</div>
+                            <div className="font-semibold">Web Bağlantısı</div>
+                            <div className="text-[11px] text-[#6E6E73] dark:text-[#8E8E93]">
+                              Tarayıcıdan 9 haneli kodla bağlanın
+                            </div>
                           </div>
                         </button>
                         <button
                           type="button"
-                          onClick={() => navigateTo('/pro')}
+                          onClick={() => navigateTo('/pro/connect')}
                           className="w-full flex items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-medium text-[#1D1D1F] dark:text-white hover:bg-black/[0.05] dark:hover:bg-white/[0.08] transition"
                         >
-                          <Download className="w-4 h-4 text-[#5856D6]" />
+                          <Headset className="w-4 h-4 text-[#5856D6]" />
                           <div>
-                            <div className="font-semibold">AysDesk Professional</div>
-                            <div className="text-[11px] text-[#6E6E73] dark:text-[#8E8E93]">Kurumsal destek sayfası</div>
+                            <div className="font-semibold">Destek Web Konsolu</div>
+                            <div className="text-[11px] text-[#6E6E73] dark:text-[#8E8E93]">
+                              AysDesk Pro tarayıcı çalışma alanı
+                            </div>
                           </div>
                         </button>
                         <button
                           type="button"
-                          onClick={() => navigateTo('/server')}
+                          onClick={() => navigateTo('/guide')}
                           className="w-full flex items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-medium text-[#1D1D1F] dark:text-white hover:bg-black/[0.05] dark:hover:bg-white/[0.08] transition"
                         >
-                          <Download className="w-4 h-4 text-[#30D158]" />
+                          <BookOpen className="w-4 h-4 text-[#FF9500]" />
                           <div>
-                            <div className="font-semibold">AysDesk Server</div>
-                            <div className="text-[11px] text-[#6E6E73] dark:text-[#8E8E93]">Sunucu indirme &amp; kılavuz</div>
+                            <div className="font-semibold">Kullanım Kılavuzu</div>
+                            <div className="text-[11px] text-[#6E6E73] dark:text-[#8E8E93]">
+                              Adım adım web ve masaüstü kullanımı
+                            </div>
                           </div>
                         </button>
                       </div>
                     </div>
                   )}
                 </div>
-
-                {/* 3. Destek Ekibi Web Konsolu (Pro sayfası değil doğrudan /pro/connect) */}
-                <button
-                  type="button"
-                  onClick={() => navigateTo('/pro')}
-                  className={`rounded-lg px-3 py-2 text-[13px] font-medium transition ${
-                    route === 'pro-promo'
-                      ? 'text-[#5856D6] dark:text-[#A5A4FF] bg-black/[0.04] dark:bg-white/[0.08]'
-                      : 'text-[#1D1D1F] dark:text-[#E5E5EA] hover:bg-black/[0.04] dark:hover:bg-white/[0.06]'
-                  }`}
-                >
-                  AysDesk Pro
-                </button>
               </nav>
             </div>
 
-            {/* Sağ Aksiyonlar */}
+            {/* Sağ Aksiyon: Sadece Store İndirme Sayfasına Gider */}
             <div className="flex items-center gap-2.5">
-              <a
-                href={SUPPORT_PHONE_HREF}
-                className="hidden sm:inline-flex items-center gap-1.5 rounded-lg bg-[#0A84FF] hover:bg-[#1E8FFF] text-white px-4 py-2 text-xs font-semibold shadow-sm transition"
-              >
-                <Phone className="w-3.5 h-3.5" />
-                <span>Bize Ulaşın</span>
-              </a>
               <button
                 type="button"
-                onClick={() => navigateTo('/aysdesk')}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-black/15 dark:border-white/25 hover:bg-black/[0.04] dark:hover:bg-white/[0.08] text-[#1D1D1F] dark:text-white px-4 py-2 text-xs font-semibold transition"
+                onClick={() => navigateTo('/downloads')}
+                className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold shadow-sm transition ${
+                  route === 'downloads'
+                    ? 'bg-[#1E8FFF] text-white ring-2 ring-[#0A84FF]/35'
+                    : 'bg-[#0A84FF] hover:bg-[#1E8FFF] text-white'
+                }`}
               >
                 <Download className="w-3.5 h-3.5" />
                 <span>İndir</span>
@@ -396,11 +437,11 @@ export default function App() {
           {/* Mobil Menü */}
           {mobileMenuOpen && (
             <div className="md:hidden border-t border-black/10 dark:border-white/10 bg-white dark:bg-[#13141B] px-4 py-3 space-y-2 text-xs font-medium">
-              <button type="button" onClick={() => navigateTo('/')} className="block w-full text-left py-1.5">
-                Ana Sayfa
+              <button type="button" onClick={() => navigateTo('/downloads')} className="block w-full text-left py-1.5 font-semibold text-[#0A84FF]">
+                İndirme Mağazası
               </button>
-              <button type="button" onClick={() => navigateTo('/aysdesk')} className="block w-full text-left py-1.5 font-semibold text-[#0A84FF]">
-                AysDesk (İndir)
+              <button type="button" onClick={() => navigateTo('/aysdesk')} className="block w-full text-left py-1.5">
+                AysDesk
               </button>
               <button type="button" onClick={() => navigateTo('/pro')} className="block w-full text-left py-1.5">
                 AysDesk Professional
@@ -411,9 +452,23 @@ export default function App() {
               <button type="button" onClick={() => navigateTo('/server')} className="block w-full text-left py-1.5">
                 AysDesk Server
               </button>
-              <a href={SUPPORT_PHONE_HREF} className="inline-flex items-center gap-1.5 py-1.5 text-[#0A84FF] font-semibold">
-                <Phone className="w-3.5 h-3.5" /> Müşteri Hattı: {SUPPORT_PHONE_DISPLAY}
-              </a>
+              <button type="button" onClick={() => navigateTo('/connect')} className="block w-full text-left py-1.5">
+                Web Bağlantısı
+              </button>
+              <button type="button" onClick={() => navigateTo('/pro/connect')} className="block w-full text-left py-1.5">
+                Destek Web Konsolu
+              </button>
+              <button type="button" onClick={() => navigateTo('/guide')} className="block w-full text-left py-1.5">
+                Kullanım Kılavuzu
+              </button>
+              <div className="pt-2 border-t border-black/10 dark:border-white/10 flex flex-wrap gap-3 text-[11px] text-[#6E6E73] dark:text-[#A1A1A6]">
+                <a href="https://alacayazilim.com.tr" target="_blank" rel="noopener noreferrer">
+                  alacayazilim.com.tr
+                </a>
+                <a href="https://www.aysyazilim.com/" target="_blank" rel="noopener noreferrer">
+                  aysyazilim.com
+                </a>
+              </div>
             </div>
           )}
         </header>
@@ -426,7 +481,15 @@ export default function App() {
         }`}
       >
         {route === 'landing' && <LandingPage onNavigate={navigateTo} />}
-        {route === 'aysdesk' && <AysDeskProductPage />}
+        {route === 'downloads' && (
+          <DownloadsStorePage
+            latestVersion={serverStatus?.latestVersion}
+            githubRepoUrl={serverStatus?.githubRepoUrl}
+            onNavigate={navigateTo}
+          />
+        )}
+        {route === 'aysdesk' && <AysDeskProductPage onNavigate={navigateTo} />}
+        {route === 'guide' && <GuidePage onNavigate={navigateTo} />}
         {route === 'connect' && (
           <WebViewerTab
             serverUrl={defaultServerUrl}
@@ -489,23 +552,35 @@ export default function App() {
             </span>
             <div className="flex flex-wrap items-center gap-4">
               <a
+                href="https://alacayazilim.com.tr"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 hover:text-[#1D1D1F] dark:hover:text-white hover:underline"
+              >
+                <span>alacayazilim.com.tr</span>
+                <ExternalLink className="w-3 h-3 opacity-60" />
+              </a>
+              <a
+                href="https://www.aysyazilim.com/"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 hover:text-[#1D1D1F] dark:hover:text-white hover:underline"
+              >
+                <span>aysyazilim.com</span>
+                <ExternalLink className="w-3 h-3 opacity-60" />
+              </a>
+              <a
                 href={SUPPORT_PHONE_HREF}
                 className="inline-flex items-center gap-1.5 font-medium text-[#1D1D1F] dark:text-[#E5E5EA] hover:underline"
               >
                 <Phone className="w-3.5 h-3.5 text-[#0A84FF]" />
                 <span className="tabular-nums">{SUPPORT_PHONE_DISPLAY}</span>
               </a>
-              <button type="button" onClick={() => navigateTo('/aysdesk')} className="hover:underline">
-                AysDesk
+              <button type="button" onClick={() => navigateTo('/downloads')} className="hover:underline">
+                İndirme Mağazası
               </button>
-              <button type="button" onClick={() => navigateTo('/pro')} className="hover:underline">
-                Professional
-              </button>
-              <button type="button" onClick={() => navigateTo('/custom')} className="hover:underline">
-                Özel Marka
-              </button>
-              <button type="button" onClick={() => navigateTo('/server')} className="hover:underline">
-                Sunucu
+              <button type="button" onClick={() => navigateTo('/guide')} className="hover:underline">
+                Kullanım Kılavuzu
               </button>
             </div>
           </div>

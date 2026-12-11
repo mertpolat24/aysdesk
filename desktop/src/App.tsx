@@ -85,7 +85,9 @@ declare global {
       getStartupEnrollCode?: () => Promise<string | null>;
       getStartupConnectUri?: () => Promise<string | null>;
       isProMode?: () => Promise<boolean>;
-      openViewerPopout?: (popoutKey: string, title: string, x?: number, y?: number) => Promise<string>;
+      openViewerPopout?: (popoutKey: string, title: string, x?: number, y?: number, payloadJson?: string) => Promise<string>;
+      takePopoutPayload?: (popoutKey: string) => Promise<string | null>;
+      closeCurrentWindow?: () => Promise<void>;
       getServiceStatus?: () => Promise<{ installed: boolean; running: boolean; secureDesktop: boolean }>;
       installSystemService?: () => Promise<{ installed: boolean; running: boolean; secureDesktop: boolean }>;
       onConnectUri?: (cb: (uri: string) => void) => () => void;
@@ -685,7 +687,9 @@ function MainDesktopApp() {
 
   const popoutViewerTab = async (tab: ViewerTabEntry, screenX?: number, screenY?: number) => {
     const key = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-    const payload: PopoutPayload = {
+    const h = viewerHandlesRef.current.get(tab.tabId);
+    const activeSid = h?.getSessionId() || tab.sessionId || '';
+    let payload: PopoutPayload = {
       targetId: tab.targetId,
       label: tab.label,
       password: tab.password,
@@ -697,24 +701,49 @@ function MainDesktopApp() {
       hostname,
       theme,
     };
-    try {
-      localStorage.setItem(`aysdesk_popout_${key}`, JSON.stringify(payload));
-    } catch {
-      return;
-    }
-    const h = viewerHandlesRef.current.get(tab.tabId);
-    if (h) {
+
+    if (h && activeSid) {
+      const handoffToken =
+        typeof crypto !== 'undefined' && crypto.randomUUID
+          ? crypto.randomUUID()
+          : `${Date.now()}-${Math.random().toString(36).slice(2)}-${Math.random().toString(36).slice(2)}`;
+      sendSignal({
+        type: 'session-handoff-prepare',
+        sessionId: activeSid,
+        handoffToken,
+      });
+      const snap = h.detachForPopout();
+      payload = {
+        ...payload,
+        label: snap.targetName || tab.label,
+        password: snap.passwordUsed || tab.password,
+        handoffSessionId: activeSid,
+        handoffToken,
+        targetAvatar: snap.targetAvatar,
+        perms: snap.perms,
+        canUsePrivacy: snap.canUsePrivacy,
+        chatLogs: snap.chatLogs,
+        preChatLogs: snap.preChatLogs,
+      };
+    } else if (h) {
       h.disconnect();
-    } else {
-      const remaining = viewerTabsRef.current.filter((x) => x.tabId !== tab.tabId);
-      setViewerTabs(remaining);
-      if (activeTabIdRef.current === tab.tabId) {
-        setActiveTabId(remaining.length > 0 ? remaining[remaining.length - 1].tabId : 'home');
-      }
     }
-    await new Promise((r) => setTimeout(r, 90));
+
+    const remaining = viewerTabsRef.current.filter((x) => x.tabId !== tab.tabId);
+    setViewerTabs(remaining);
+    if (activeTabIdRef.current === tab.tabId) {
+      setActiveTabId(remaining.length > 0 ? remaining[remaining.length - 1].tabId : 'home');
+    }
+
+    const payloadJson = JSON.stringify(payload);
     try {
-      await window.aysDesktop?.openViewerPopout?.(key, `${tab.label} — AysDesk`, screenX, screenY);
+      localStorage.setItem(`aysdesk_popout_${key}`, payloadJson);
+    } catch {
+      // ignore storage quota errors; Tauri memory bridge still carries payloadJson
+    }
+    await new Promise((r) => setTimeout(r, 110));
+    try {
+      await window.aysDesktop?.openViewerPopout?.(key, `${payload.label || tab.label} — AysDesk`, screenX, screenY, payloadJson);
     } catch (err) {
       localStorage.removeItem(`aysdesk_popout_${key}`);
       const detail = err instanceof Error ? err.message : typeof err === 'string' ? err : '';
@@ -1309,6 +1338,72 @@ function MainDesktopApp() {
     return btoa(bin);
   };
 
+  const setupHostPeerConnection = (remoteId: string, sid: string, screens: ScreenInfo[], stream: MediaStream | null) => {
+    if (framesDcRef.current) {
+      framesDcRef.current.onclose = null;
+      framesDcRef.current.close();
+      framesDcRef.current = null;
+    }
+    if (dcRef.current) {
+      dcRef.current.onclose = null;
+      dcRef.current.close();
+      dcRef.current = null;
+    }
+    if (pcRef.current) {
+      pcRef.current.onconnectionstatechange = null;
+      pcRef.current.oniceconnectionstatechange = null;
+      pcRef.current.close();
+      pcRef.current = null;
+    }
+    pendingIceRef.current = [];
+    const pc = createPc(remoteId, sid);
+    if (stream) {
+      stream.getTracks().forEach((t) => {
+        const sender = pc.addTrack(t, stream);
+        if (t.kind === 'video') {
+          const p = sender.getParameters();
+          if (!p.encodings || p.encodings.length === 0) p.encodings = [{}];
+          p.encodings[0].maxBitrate = 4_500_000;
+          p.encodings[0].maxFramerate = 60;
+          p.degradationPreference = 'maintain-framerate';
+          sender.setParameters(p).catch(() => {});
+        }
+      });
+    }
+    pc.ondatachannel = (ev) => {
+      ev.channel.binaryType = 'arraybuffer';
+      if (ev.channel.label === 'aysdesk-frames') {
+        framesDcRef.current = ev.channel;
+        return;
+      }
+      dcRef.current = ev.channel;
+      const onDcOpen = () => {
+        relayModeRef.current = false;
+        if (relayFallbackTimerRef.current) {
+          window.clearTimeout(relayFallbackTimerRef.current);
+          relayFallbackTimerRef.current = null;
+        }
+        if (screens.length > 0) {
+          sendControl({ type: 'screens-list', screens, activeIndex: 0 });
+        }
+      };
+      if (ev.channel.readyState === 'open') {
+        onDcOpen();
+      } else {
+        ev.channel.onopen = onDcOpen;
+      }
+      ev.channel.onmessage = (m) => {
+        if (typeof m.data !== 'string') return;
+        try {
+          handleIncomingDataEvent(JSON.parse(m.data) as RemoteControlEvent);
+        } catch {
+          // ignore
+        }
+      };
+    };
+    return pc;
+  };
+
   const acceptSessionAsHost = async (req: IncomingReq) => {
     try {
       if (req.passwordValid) {
@@ -1352,20 +1447,7 @@ function MainDesktopApp() {
         }
       })();
 
-      const pc = createPc(req.fromId, req.sessionId);
-      if (stream) {
-        stream.getTracks().forEach((t) => {
-          const sender = pc.addTrack(t, stream);
-          if (t.kind === 'video') {
-            const p = sender.getParameters();
-            if (!p.encodings || p.encodings.length === 0) p.encodings = [{}];
-            p.encodings[0].maxBitrate = 4_500_000;
-            p.encodings[0].maxFramerate = 60;
-            p.degradationPreference = 'maintain-framerate';
-            sender.setParameters(p).catch(() => {});
-          }
-        });
-      }
+      setupHostPeerConnection(req.fromId, req.sessionId, screens, stream);
 
       // Tek birleşik kare pompası: DataChannel açıksa P2P, 4 sn içinde açılmazsa otomatik Sunucu Relay!
       if (useNativeFrames) {
@@ -1436,7 +1518,7 @@ function MainDesktopApp() {
                 sendSignal({
                   type: 'relay-frame',
                   sessionId: req.sessionId,
-                  targetId: req.fromId,
+                  targetId: peerIdRef.current,
                   dataBase64: uint8ToBase64(frame),
                 });
               }
@@ -1450,38 +1532,6 @@ function MainDesktopApp() {
         };
         pump();
       }
-
-      pc.ondatachannel = (ev) => {
-        ev.channel.binaryType = 'arraybuffer';
-        if (ev.channel.label === 'aysdesk-frames') {
-          framesDcRef.current = ev.channel;
-          return;
-        }
-        dcRef.current = ev.channel;
-        const onDcOpen = () => {
-          relayModeRef.current = false;
-          if (relayFallbackTimerRef.current) {
-            window.clearTimeout(relayFallbackTimerRef.current);
-            relayFallbackTimerRef.current = null;
-          }
-          if (screens.length > 0) {
-            sendControl({ type: 'screens-list', screens, activeIndex: 0 });
-          }
-        };
-        if (ev.channel.readyState === 'open') {
-          onDcOpen();
-        } else {
-          ev.channel.onopen = onDcOpen;
-        }
-        ev.channel.onmessage = (m) => {
-          if (typeof m.data !== 'string') return;
-          try {
-            handleIncomingDataEvent(JSON.parse(m.data) as RemoteControlEvent);
-          } catch {
-            // ignore
-          }
-        };
-      };
 
       sendSignal({
         type: 'connect-response',
@@ -1739,6 +1789,28 @@ function MainDesktopApp() {
           }
         } else if (msg.type === 'connect-response') {
           findViewerHandleForSignal(msg)?.handleSignal(msg);
+        } else if (msg.type === 'session-handoff-reset') {
+          if (sessionIdRef.current === msg.sessionId) {
+            peerIdRef.current = msg.newCallerId;
+            setActivePeerId(msg.newCallerId);
+            inFlightFrameRef.current = 0;
+            relayModeRef.current = false;
+            setupHostPeerConnection(
+              msg.newCallerId,
+              msg.sessionId,
+              hostScreensRef.current,
+              localStreamRef.current,
+            );
+            if (relayFallbackTimerRef.current) window.clearTimeout(relayFallbackTimerRef.current);
+            relayFallbackTimerRef.current = window.setTimeout(() => {
+              if (sessionIdRef.current === msg.sessionId && dcRef.current?.readyState !== 'open') {
+                relayModeRef.current = true;
+                if (hostScreensRef.current.length > 0) {
+                  sendControl({ type: 'screens-list', screens: hostScreensRef.current, activeIndex: 0 });
+                }
+              }
+            }, 3500);
+          }
         } else if (msg.type === 'webrtc-offer') {
           const vh = findViewerHandleForSignal(msg);
           if (vh) {
@@ -3118,7 +3190,7 @@ function MainDesktopApp() {
         <div className="fixed inset-0 z-50 bg-black/30 backdrop-blur-sm flex items-center justify-center p-4">
           <form
             onSubmit={saveSettings}
-            className="w-full max-w-md max-h-[88vh] overflow-y-auto rounded-[24px] bg-white p-6 shadow-2xl space-y-4"
+            className="w-full max-w-2xl max-h-[92vh] overflow-y-auto rounded-[24px] bg-white p-5 shadow-2xl space-y-3"
           >
             <div className="flex items-center justify-between">
               <h3 className="text-base font-semibold">Profil, Güvenlik & Ayarlar</h3>
@@ -3127,231 +3199,238 @@ function MainDesktopApp() {
               </button>
             </div>
 
-            {/* Profil Resmi & Takma Ad */}
-            <div className="rounded-2xl bg-[#F5F5F7] p-3.5 space-y-3">
-              <div className="flex items-center gap-3">
-                <label className="relative cursor-pointer group shrink-0">
-                  {avatarDataUrl ? (
-                    <img src={avatarDataUrl} alt="Profil" className="h-12 w-12 rounded-full object-cover border border-black/10" />
-                  ) : (
-                    <div className="h-12 w-12 rounded-full bg-white border border-black/10 flex items-center justify-center text-[#86868B]">
-                      <User className="w-5 h-5" />
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3 items-start">
+              {/* Sol Sütun: Profil + Şifre (+ Özel Sunucu) */}
+              <div className="space-y-3">
+                {/* Profil Resmi & Takma Ad */}
+                <div className="rounded-2xl bg-[#F5F5F7] p-3 space-y-2">
+                  <div className="flex items-center gap-3">
+                    <label className="relative cursor-pointer group shrink-0">
+                      {avatarDataUrl ? (
+                        <img src={avatarDataUrl} alt="Profil" className="h-11 w-11 rounded-full object-cover border border-black/10" />
+                      ) : (
+                        <div className="h-11 w-11 rounded-full bg-white border border-black/10 flex items-center justify-center text-[#86868B]">
+                          <User className="w-5 h-5" />
+                        </div>
+                      )}
+                      <input
+                        type="file"
+                        accept="image/*"
+                        className="hidden"
+                        onChange={async (e) => {
+                          const f = e.target.files?.[0];
+                          if (f) {
+                            try {
+                              const data = await resizeAvatarFile(f);
+                              setAvatarDataUrl(data);
+                            } catch {
+                              showToast('Profil resmi yüklenemedi.');
+                            }
+                          }
+                          e.target.value = '';
+                        }}
+                      />
+                    </label>
+                    <div className="flex-1 min-w-0">
+                      <label className="block text-[11px] font-medium text-[#6E6E73] mb-1">
+                        Takma Ad (Bağlantılarda Görünür)
+                      </label>
+                      <input
+                        value={nickname}
+                        onChange={(e) => setNickname(e.target.value)}
+                        placeholder={hostname}
+                        maxLength={32}
+                        className="w-full apple-input bg-white px-3 py-1.5 text-xs"
+                      />
                     </div>
+                  </div>
+                  {avatarDataUrl && (
+                    <button
+                      type="button"
+                      onClick={() => setAvatarDataUrl('')}
+                      className="text-[11px] text-[#FF3B30] hover:underline"
+                    >
+                      Profil resmini kaldır
+                    </button>
                   )}
-                  <input
-                    type="file"
-                    accept="image/*"
-                    className="hidden"
-                    onChange={async (e) => {
-                      const f = e.target.files?.[0];
-                      if (f) {
-                        try {
-                          const data = await resizeAvatarFile(f);
-                          setAvatarDataUrl(data);
-                        } catch {
-                          showToast('Profil resmi yüklenemedi.');
-                        }
-                      }
-                      e.target.value = '';
-                    }}
-                  />
-                </label>
-                <div className="flex-1 min-w-0">
-                  <label className="block text-[11px] font-medium text-[#6E6E73] mb-1">
-                    Takma Ad (Bağlantılarda Görünür)
+                </div>
+
+                {/* Gözetimsiz Şifre + Aç/Kapa Anahtarı */}
+                <div className="rounded-2xl bg-[#F5F5F7] p-3 space-y-2">
+                  <label className="flex items-center justify-between text-xs font-medium cursor-pointer">
+                    <span>Şifre ile girişe izin ver</span>
+                    <input
+                      type="checkbox"
+                      checked={unattendedEnabled}
+                      onChange={(e) => setUnattendedEnabled(e.target.checked)}
+                      className="accent-[#0071E3] h-4 w-4"
+                    />
                   </label>
                   <input
-                    value={nickname}
-                    onChange={(e) => setNickname(e.target.value)}
-                    placeholder={hostname}
-                    maxLength={32}
+                    type="password"
+                    value={unattendedPass}
+                    onChange={(e) => setUnattendedPass(e.target.value)}
+                    placeholder="Gözetimsiz erişim şifresi"
                     className="w-full apple-input bg-white px-3 py-1.5 text-xs"
                   />
+                  {!unattendedEnabled && unattendedPass && (
+                    <p className="text-[10px] text-[#86868B]">
+                      Şifre ile giriş kapalı — mevcut şifreniz korunur ancak kimse şifreyle bağlanamaz.
+                    </p>
+                  )}
                 </div>
-              </div>
-              {avatarDataUrl && (
-                <button
-                  type="button"
-                  onClick={() => setAvatarDataUrl('')}
-                  className="text-[11px] text-[#FF3B30] hover:underline"
-                >
-                  Profil resmini kaldır
-                </button>
-              )}
-            </div>
 
-            {branding.isCustomClient && (
-              <>
-                <div>
-                  <div className="flex items-center justify-between mb-1">
-                    <label className="text-xs font-medium text-[#6E6E73]">Sunucu Adresi (IP / URL)</label>
-                    {branding.lockServerConfig && (
-                      <span className="inline-flex items-center gap-1 text-[10px] font-medium text-[#FF9500]">
-                        <Lock className="w-3 h-3" /> Yönetici tarafından kilitli
-                      </span>
-                    )}
+                {branding.isCustomClient && (
+                  <div className="rounded-2xl bg-[#F5F5F7] p-3 space-y-2">
+                    <div>
+                      <div className="flex items-center justify-between mb-1">
+                        <label className="text-[11px] font-medium text-[#6E6E73]">Sunucu Adresi</label>
+                        {branding.lockServerConfig && (
+                          <span className="inline-flex items-center gap-1 text-[10px] font-medium text-[#FF9500]">
+                            <Lock className="w-3 h-3" /> Kilitli
+                          </span>
+                        )}
+                      </div>
+                      <input
+                        disabled={branding.lockServerConfig}
+                        value={editServerUrl}
+                        onChange={(e) => setEditServerUrl(e.target.value)}
+                        placeholder="ws://192.168.1.10:8787"
+                        className="w-full apple-input bg-white px-3 py-1.5 text-xs font-mono disabled:opacity-60"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-medium text-[#6E6E73] mb-1">
+                        Sunucu Public Key
+                      </label>
+                      <input
+                        disabled={branding.lockServerConfig}
+                        value={editPublicKey}
+                        onChange={(e) => setEditPublicKey(e.target.value)}
+                        placeholder="AYSDESK-PUB-..."
+                        className="w-full apple-input bg-white px-3 py-1.5 text-xs font-mono disabled:opacity-60"
+                      />
+                    </div>
                   </div>
-                  <input
-                    disabled={branding.lockServerConfig}
-                    value={editServerUrl}
-                    onChange={(e) => setEditServerUrl(e.target.value)}
-                    placeholder="ws://192.168.1.10:8787"
-                    className="w-full apple-input px-3.5 py-2.5 text-xs font-mono disabled:opacity-60"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-xs font-medium text-[#6E6E73] mb-1">
-                    Sunucu Public Key
-                  </label>
-                  <input
-                    disabled={branding.lockServerConfig}
-                    value={editPublicKey}
-                    onChange={(e) => setEditPublicKey(e.target.value)}
-                    placeholder="AYSDESK-PUB-..."
-                    className="w-full apple-input px-3.5 py-2.5 text-xs font-mono disabled:opacity-60"
-                  />
-                </div>
-              </>
-            )}
-
-            {/* Gözetimsiz Şifre + Aç/Kapa Anahtarı */}
-            <div className="rounded-2xl bg-[#F5F5F7] p-3.5 space-y-2.5">
-              <label className="flex items-center justify-between text-xs font-medium cursor-pointer">
-                <span>Şifre ile girişe izin ver</span>
-                <input
-                  type="checkbox"
-                  checked={unattendedEnabled}
-                  onChange={(e) => setUnattendedEnabled(e.target.checked)}
-                  className="accent-[#0071E3] h-4 w-4"
-                />
-              </label>
-              <input
-                type="password"
-                value={unattendedPass}
-                onChange={(e) => setUnattendedPass(e.target.value)}
-                placeholder="Gözetimsiz erişim şifresi"
-                className="w-full apple-input bg-white px-3 py-2 text-xs"
-              />
-              {!unattendedEnabled && unattendedPass && (
-                <p className="text-[10px] text-[#86868B]">
-                  Şifre ile giriş kapalı — mevcut şifreniz korunur ancak kimse şifreyle bağlanamaz.
-                </p>
-              )}
-            </div>
-
-            {/* Entegrasyon Kodu (Mevcut Cihazı Müşteri / ERP Hesabına Bağlama) */}
-            <div className="rounded-2xl bg-[#F5F5F7] p-3.5 space-y-2">
-              <label className="block text-xs font-semibold text-[#1D1D1F]">
-                Entegrasyon / Kurulum Kodu
-              </label>
-              <div className="flex items-center gap-1.5">
-                <input
-                  value={enrollCodeInput}
-                  onChange={(e) => setEnrollCodeInput(e.target.value.toUpperCase())}
-                  placeholder="Örn: 2NDYFMQC"
-                  maxLength={24}
-                  className="flex-1 apple-input bg-white px-3 py-1.5 text-xs font-mono uppercase"
-                />
-                <button
-                  type="button"
-                  disabled={enrollingFromSettings || !enrollCodeInput.trim()}
-                  onClick={() => enrollWithCodeFromSettings(enrollCodeInput)}
-                  className="rounded-full bg-[#1D1D1F] hover:bg-[#333336] disabled:opacity-45 text-white px-3.5 py-1.5 text-[11px] font-medium shrink-0"
-                >
-                  {enrollingFromSettings ? 'Bağlanıyor...' : 'Kodu Bağla'}
-                </button>
-              </div>
-              {enrollSettingsMsg && (
-                <p className={`text-[11px] font-medium ${enrollSettingsMsg.ok ? 'text-[#34C759]' : 'text-[#D70015]'}`}>
-                  {enrollSettingsMsg.text}
-                </p>
-              )}
-            </div>
-
-            {/* Kilit Ekranı & UAC Sistem Servisi */}
-            {window.aysDesktop?.getServiceStatus && (
-              <div className="rounded-2xl bg-[#F5F5F7] p-3.5 flex items-center justify-between gap-2">
-                <div className="min-w-0">
-                  <div className="text-xs font-semibold text-[#1D1D1F]">
-                    Kilit Ekranı & Yönetici Erişimi (Windows Servisi)
-                  </div>
-                  <div className="text-[11px] text-[#6E6E73]">
-                    {serviceStatus?.running
-                      ? 'Aktif — Ekran kilitliyken tıklama, şifre girme ve Ctrl+Alt+Del çalışır.'
-                      : 'Kurulu değil — Windows kilitliyken uzak kontrol için tek seferlik kurulum gerekir.'}
-                  </div>
-                </div>
-                {serviceStatus?.running ? (
-                  <span className="shrink-0 rounded-full bg-[#34C759]/15 text-[#1F8A3A] px-2.5 py-1 text-[11px] font-semibold">
-                    Aktif
-                  </span>
-                ) : (
-                  <button
-                    type="button"
-                    disabled={installingService}
-                    onClick={async () => {
-                      setInstallingService(true);
-                      try {
-                        const s = await window.aysDesktop?.installSystemService?.();
-                        if (s) setServiceStatus(s);
-                        showToast(s?.running ? 'Sistem servisi başlatıldı.' : 'Servis başlatılamadı.');
-                      } catch (err) {
-                        showToast(err instanceof Error ? err.message : 'Servis kurulumu başarısız');
-                      } finally {
-                        setInstallingService(false);
-                      }
-                    }}
-                    className="shrink-0 rounded-full bg-[#0071E3] text-white px-3 py-1.5 text-[11px] font-semibold disabled:opacity-50"
-                  >
-                    {installingService ? 'Kuruluyor...' : 'Servisi Kur'}
-                  </button>
                 )}
               </div>
-            )}
 
-            {/* Engellenen Cihazlar */}
-            <div className="rounded-2xl bg-[#F5F5F7] p-3.5 space-y-2.5">
-              <div className="text-xs font-semibold text-[#1D1D1F] flex items-center gap-1.5">
-                <Ban className="w-3.5 h-3.5 text-[#FF3B30]" /> Engellenen Cihazlar ({blockedIds.length})
-              </div>
-              <div className="flex items-center gap-1.5">
-                <input
-                  value={newBlockId}
-                  onChange={(e) => setNewBlockId(formatAysId(e.target.value))}
-                  placeholder="9 haneli kod ekle..."
-                  maxLength={11}
-                  className="flex-1 apple-input bg-white px-3 py-1.5 text-xs font-mono tabular-nums"
-                />
-                <button
-                  type="button"
-                  onClick={() => {
-                    const clean = newBlockId.replace(/\D/g, '');
-                    if (clean.length !== 9) return;
-                    if (!blockedIds.includes(clean)) setBlockedIds((prev) => [clean, ...prev]);
-                    setNewBlockId('');
-                  }}
-                  className="rounded-full bg-[#FF3B30] text-white px-3 py-1.5 text-[11px] font-medium"
-                >
-                  Engelle
-                </button>
-              </div>
-              {blockedIds.length > 0 && (
-                <div className="max-h-24 overflow-y-auto space-y-1">
-                  {blockedIds.map((bid) => (
-                    <div key={bid} className="flex items-center justify-between rounded-xl bg-white px-3 py-1.5 text-xs">
-                      <span className="font-mono tabular-nums">{formatAysId(bid)}</span>
+              {/* Sağ Sütun: Entegrasyon + Servis + Engellenen Cihazlar */}
+              <div className="space-y-3">
+                {/* Entegrasyon Kodu */}
+                <div className="rounded-2xl bg-[#F5F5F7] p-3 space-y-2">
+                  <label className="block text-xs font-semibold text-[#1D1D1F]">
+                    Entegrasyon / Kurulum Kodu
+                  </label>
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      value={enrollCodeInput}
+                      onChange={(e) => setEnrollCodeInput(e.target.value.toUpperCase())}
+                      placeholder="Örn: 2NDYFMQC"
+                      maxLength={24}
+                      className="flex-1 apple-input bg-white px-3 py-1.5 text-xs font-mono uppercase"
+                    />
+                    <button
+                      type="button"
+                      disabled={enrollingFromSettings || !enrollCodeInput.trim()}
+                      onClick={() => enrollWithCodeFromSettings(enrollCodeInput)}
+                      className="rounded-full bg-[#1D1D1F] hover:bg-[#333336] disabled:opacity-45 text-white px-3 py-1.5 text-[11px] font-medium shrink-0"
+                    >
+                      {enrollingFromSettings ? 'Bağlanıyor...' : 'Kodu Bağla'}
+                    </button>
+                  </div>
+                  {enrollSettingsMsg && (
+                    <p className={`text-[11px] font-medium ${enrollSettingsMsg.ok ? 'text-[#34C759]' : 'text-[#D70015]'}`}>
+                      {enrollSettingsMsg.text}
+                    </p>
+                  )}
+                </div>
+
+                {/* Kilit Ekranı & UAC Sistem Servisi */}
+                {window.aysDesktop?.getServiceStatus && (
+                  <div className="rounded-2xl bg-[#F5F5F7] p-3 flex items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="text-xs font-semibold text-[#1D1D1F]">
+                        Kilit Ekranı Servisi
+                      </div>
+                      <div className="text-[11px] text-[#6E6E73]">
+                        {serviceStatus?.running
+                          ? 'Aktif — Ekran kilitliyken ve Ctrl+Alt+Del ile çalışır.'
+                          : 'Kilit ekranında kontrol için tek seferlik kurulum gerekir.'}
+                      </div>
+                    </div>
+                    {serviceStatus?.running ? (
+                      <span className="shrink-0 rounded-full bg-[#34C759]/15 text-[#1F8A3A] px-2.5 py-1 text-[11px] font-semibold">
+                        Aktif
+                      </span>
+                    ) : (
                       <button
                         type="button"
-                        onClick={() => setBlockedIds((prev) => prev.filter((x) => x !== bid))}
-                        className="text-[11px] text-[#0071E3] hover:underline"
+                        disabled={installingService}
+                        onClick={async () => {
+                          setInstallingService(true);
+                          try {
+                            const s = await window.aysDesktop?.installSystemService?.();
+                            if (s) setServiceStatus(s);
+                            showToast(s?.running ? 'Sistem servisi başlatıldı.' : 'Servis başlatılamadı.');
+                          } catch (err) {
+                            showToast(err instanceof Error ? err.message : 'Servis kurulumu başarısız');
+                          } finally {
+                            setInstallingService(false);
+                          }
+                        }}
+                        className="shrink-0 rounded-full bg-[#0071E3] text-white px-3 py-1.5 text-[11px] font-semibold disabled:opacity-50"
                       >
-                        Kaldır
+                        {installingService ? 'Kuruluyor...' : 'Servisi Kur'}
                       </button>
+                    )}
+                  </div>
+                )}
+
+                {/* Engellenen Cihazlar */}
+                <div className="rounded-2xl bg-[#F5F5F7] p-3 space-y-2">
+                  <div className="text-xs font-semibold text-[#1D1D1F] flex items-center gap-1.5">
+                    <Ban className="w-3.5 h-3.5 text-[#FF3B30]" /> Engellenen Cihazlar ({blockedIds.length})
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      value={newBlockId}
+                      onChange={(e) => setNewBlockId(formatAysId(e.target.value))}
+                      placeholder="9 haneli kod ekle..."
+                      maxLength={11}
+                      className="flex-1 apple-input bg-white px-3 py-1.5 text-xs font-mono tabular-nums"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const clean = newBlockId.replace(/\D/g, '');
+                        if (clean.length !== 9) return;
+                        if (!blockedIds.includes(clean)) setBlockedIds((prev) => [clean, ...prev]);
+                        setNewBlockId('');
+                      }}
+                      className="rounded-full bg-[#FF3B30] text-white px-3 py-1.5 text-[11px] font-medium"
+                    >
+                      Engelle
+                    </button>
+                  </div>
+                  {blockedIds.length > 0 && (
+                    <div className="max-h-20 overflow-y-auto space-y-1">
+                      {blockedIds.map((bid) => (
+                        <div key={bid} className="flex items-center justify-between rounded-xl bg-white px-3 py-1 text-xs">
+                          <span className="font-mono tabular-nums">{formatAysId(bid)}</span>
+                          <button
+                            type="button"
+                            onClick={() => setBlockedIds((prev) => prev.filter((x) => x !== bid))}
+                            className="text-[11px] text-[#0071E3] hover:underline"
+                          >
+                            Kaldır
+                          </button>
+                        </div>
+                      ))}
                     </div>
-                  ))}
+                  )}
                 </div>
-              )}
+              </div>
             </div>
 
             <div className="pt-1 flex items-center justify-between gap-2">

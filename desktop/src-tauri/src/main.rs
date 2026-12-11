@@ -297,9 +297,34 @@ fn focus_session_window(app: AppHandle) {
 }
 
 #[tauri::command]
+fn close_current_window(window: tauri::WebviewWindow) {
+    let _ = window.close();
+}
+
+#[tauri::command]
 fn set_fullscreen(window: tauri::WebviewWindow, enabled: bool) -> bool {
     let _ = window.set_fullscreen(enabled);
     window.is_fullscreen().unwrap_or(enabled)
+}
+
+static POPOUT_PAYLOADS: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, String>>> =
+    std::sync::OnceLock::new();
+
+fn popout_payload_store() -> &'static std::sync::Mutex<std::collections::HashMap<String, String>> {
+    POPOUT_PAYLOADS.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+#[tauri::command]
+fn take_popout_payload(popout_key: String) -> Option<String> {
+    let safe_key: String = popout_key
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .take(48)
+        .collect();
+    if safe_key.is_empty() {
+        return None;
+    }
+    popout_payload_store().lock().ok()?.remove(&safe_key)
 }
 
 #[tauri::command]
@@ -309,6 +334,7 @@ async fn open_viewer_popout(
     title: String,
     x: Option<i32>,
     y: Option<i32>,
+    payload_json: Option<String>,
 ) -> Result<String, String> {
     let safe_key: String = popout_key
         .chars()
@@ -317,6 +343,14 @@ async fn open_viewer_popout(
         .collect();
     if safe_key.is_empty() {
         return Err("Geçersiz pencere anahtarı".into());
+    }
+    if let Some(json) = payload_json {
+        if let Ok(mut guard) = popout_payload_store().lock() {
+            if guard.len() > 32 {
+                guard.clear();
+            }
+            guard.insert(safe_key.clone(), json);
+        }
     }
     let ts = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -336,7 +370,15 @@ async fn open_viewer_popout(
     } else {
         builder.center()
     };
-    let win = builder.build().map_err(|e| e.to_string())?;
+    let win = match builder.build() {
+        Ok(w) => w,
+        Err(e) => {
+            if let Ok(mut guard) = popout_payload_store().lock() {
+                guard.remove(&safe_key);
+            }
+            return Err(e.to_string());
+        }
+    };
     if detect_pro_mode() {
         if let Some(ic) = build_pro_icon() {
             let _ = win.set_icon(ic);
@@ -1058,7 +1100,9 @@ fn main() {
             focus_window,
             focus_session_window,
             set_fullscreen,
+            take_popout_payload,
             open_viewer_popout,
+            close_current_window,
             get_service_status,
             install_system_service,
             is_window_hidden,

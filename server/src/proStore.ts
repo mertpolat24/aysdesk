@@ -265,29 +265,14 @@ export function ensureBootstrapOrganization(): {
   createdBootstrap: boolean;
 } {
   const db = loadDb();
-  const orgName = (process.env.AYSDESK_BOOTSTRAP_ORG || 'Alaca Yazılım').trim();
-  const ownerEmail = (process.env.AYSDESK_BOOTSTRAP_EMAIL || 'administrator@forcewe.com').trim().toLowerCase();
-  const ownerPass = (process.env.AYSDESK_BOOTSTRAP_PASSWORD || 'ForceWe_321.*').trim();
-
   if (db.organizations.length > 0) {
-    const org = db.organizations[0];
-    const hasTargetAdmin = db.users.some((u) => u.email === ownerEmail);
-    if (!hasTargetAdmin) {
-      db.users.push({
-        id: crypto.randomUUID(),
-        organizationId: org.id,
-        email: ownerEmail,
-        fullName: 'Administrator',
-        role: 'owner',
-        passwordHash: hashPassword(ownerPass),
-        isActive: true,
-        tokenVersion: 1,
-        createdAt: new Date().toISOString(),
-      });
-      saveDb();
-    }
-    return { organization: org, createdBootstrap: false };
+    return { organization: db.organizations[0], createdBootstrap: false };
   }
+
+  const orgName = (process.env.AYSDESK_BOOTSTRAP_ORG || 'Alaca Yazılım').trim();
+  const ownerEmail = (process.env.AYSDESK_BOOTSTRAP_EMAIL || 'admin@aysdesk.local').trim().toLowerCase();
+  const envPass = (process.env.AYSDESK_BOOTSTRAP_PASSWORD || '').trim();
+  const ownerPass = envPass || crypto.randomBytes(12).toString('base64url');
 
   const apiKey = (process.env.AYSDESK_INTEGRATION_KEY || '').trim() || `ays_${crypto.randomBytes(24).toString('hex')}`;
   const webhookSecret = crypto.randomBytes(24).toString('hex');
@@ -317,6 +302,19 @@ export function ensureBootstrapOrganization(): {
   db.organizations.push(org);
   db.users.push(owner);
   saveDb();
+
+  if (!envPass) {
+    try {
+      const credFile = path.join(dataDir(), 'bootstrap-owner.txt');
+      fs.writeFileSync(
+        credFile,
+        `Organization: ${org.name}\nEmail: ${ownerEmail}\nPassword: ${ownerPass}\n`,
+        { encoding: 'utf-8', mode: 0o600 },
+      );
+    } catch {
+      // ignore
+    }
+  }
 
   return { organization: org, createdBootstrap: true };
 }
@@ -748,7 +746,10 @@ export function createProEnrollLink(input: {
 }): ProEnrollLink {
   const db = loadDb();
   let code = (input.code || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
-  if (!code || code.length < 6) {
+  const collidesWithOtherOrg =
+    Boolean(code) &&
+    db.enrollLinks.some((l) => l.code === code && l.organizationId !== input.organizationId);
+  if (!code || code.length < 6 || collidesWithOtherOrg) {
     do {
       code = generateCode(8);
     } while (db.enrollLinks.some((l) => l.code === code));
@@ -758,7 +759,9 @@ export function createProEnrollLink(input: {
     ? new Date(input.expiresAt).toISOString()
     : new Date(Date.now() + Math.min(Math.max(input.expiresInHours || 72, 1), 720) * 3_600_000).toISOString();
 
-  const existingIdx = db.enrollLinks.findIndex((l) => l.code === code);
+  const existingIdx = db.enrollLinks.findIndex(
+    (l) => l.code === code && l.organizationId === input.organizationId,
+  );
   const record: ProEnrollLink = {
     code,
     organizationId: input.organizationId,
@@ -803,6 +806,12 @@ export function listOrganizationEnrollLinks(orgId: string, limit = 30): ProEnrol
   return loadDb()
     .enrollLinks.filter((l) => l.organizationId === orgId)
     .slice(0, limit);
+}
+
+export function findOrganizationEnrollLinkByCode(orgId: string, code: string): ProEnrollLink | null {
+  const normalized = (code || '').trim().toUpperCase();
+  if (!normalized) return null;
+  return loadDb().enrollLinks.find((l) => l.organizationId === orgId && l.code === normalized) || null;
 }
 
 export function deleteProEnrollLink(orgId: string, code: string): boolean {

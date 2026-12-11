@@ -86,7 +86,8 @@ export interface AuditLogEntry {
     | 'SESSION_REJECTED'
     | 'SESSION_ENDED'
     | 'IP_BLOCKED'
-    | 'CUSTOM_BUILD';
+    | 'CUSTOM_BUILD'
+    | 'ADMIN_LOGIN';
   sourceId?: string;
   targetId?: string;
   ip?: string;
@@ -196,6 +197,21 @@ export type SignalMessage =
       sessionId: string;
       targetId: string;
       reason?: string;
+    }
+  | {
+      type: 'session-handoff-prepare';
+      sessionId: string;
+      handoffToken: string;
+    }
+  | {
+      type: 'session-handoff-claim';
+      sessionId: string;
+      handoffToken: string;
+    }
+  | {
+      type: 'session-handoff-reset';
+      sessionId: string;
+      newCallerId: string;
     }
   | {
       type: 'relay-control';

@@ -8,6 +8,7 @@ import { DEFAULT_BRANDING } from '@aysdesk/shared';
 import { loadOrCreateServerIdentity } from './keys.js';
 import {
   loadSecuritySettings,
+  normalizeIp,
   saveSecuritySettings,
   type SecuritySettings,
 } from './security.js';
@@ -193,7 +194,20 @@ function startMainSignalingAndPortal(cfg: ServerRuntimeConfig) {
     res.send(JSON.stringify(config, null, 2));
   });
 
+  const customBuildRateWindow = new Map<string, number[]>();
+
   app.post('/api/build-custom', (req, res) => {
+    const clientIp = normalizeIp(req.ip);
+    const now = Date.now();
+    const recentBuilds = (customBuildRateWindow.get(clientIp) || []).filter((ts) => now - ts < 5 * 60_000);
+    if (recentBuilds.length >= 5) {
+      customBuildRateWindow.set(clientIp, recentBuilds);
+      res.status(429).json({ error: 'Çok fazla özel istemci üretme isteği. Lütfen birkaç dakika bekleyin.' });
+      return;
+    }
+    recentBuilds.push(now);
+    customBuildRateWindow.set(clientIp, recentBuilds);
+
     const input = req.body as Partial<BrandingConfig>;
     const config = sanitizeBranding({ ...input, isCustomClient: true }, identity.publicKey);
     const safeFileBase = slugifyExeName(config.appName);

@@ -12,6 +12,7 @@ import {
   ensureFolder,
   findOrganizationByApiKey,
   findOrganizationDeviceByAysDeskId,
+  findOrganizationEnrollLinkByCode,
   findOrganizationIdsByAysDeskId,
   getActiveProUserFromToken,
   getOrganizationById,
@@ -32,6 +33,50 @@ import {
   type ProUser,
   type ProUserRole,
 } from './proStore.js';
+import { validateWebhookUrl } from './security.js';
+
+async function postWebhookWithRetry(
+  url: string,
+  headers: Record<string, string>,
+  payload: unknown,
+  timeoutMs = 8000,
+  maxAttempts = 2,
+): Promise<globalThis.Response | null> {
+  const check = validateWebhookUrl(url);
+  if (!check.ok) {
+    console.warn(`[AysDesk Webhook] Engellendi (${url}): ${check.error}`);
+    return null;
+  }
+  const body = JSON.stringify(payload);
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const resp = await fetch(url, {
+        method: 'POST',
+        headers,
+        body,
+        signal: controller.signal,
+      });
+      clearTimeout(timer);
+      if (resp.ok || (resp.status < 500 && resp.status !== 429) || attempt === maxAttempts) {
+        if (!resp.ok) {
+          console.warn(`[AysDesk Webhook] Hata (${url}): HTTP ${resp.status}`);
+        }
+        return resp;
+      }
+    } catch (err) {
+      clearTimeout(timer);
+      if (attempt === maxAttempts) {
+        const msg = err instanceof Error ? err.message : String(err);
+        console.warn(`[AysDesk Webhook] Teslimat başarısız (${url}): ${msg}`);
+        return null;
+      }
+    }
+    await new Promise((r) => setTimeout(r, 400 * attempt));
+  }
+  return null;
+}
 
 interface AuthedProRequest extends Request {
   proUser?: ProUser;
@@ -522,6 +567,13 @@ export function registerProAndIntegrationRoutes(app: Express, deps: ProRoutesDep
 
   app.patch('/api/pro/org/integration', requireProAuth, requireAdmin, (req: AuthedProRequest, res) => {
     const body = req.body as { name?: string; webhookUrl?: string; webhookSecret?: string; rotateApiKey?: boolean };
+    if (typeof body?.webhookUrl === 'string' && body.webhookUrl.trim()) {
+      const check = validateWebhookUrl(body.webhookUrl);
+      if (!check.ok) {
+        res.status(400).json({ error: check.error || 'Geçersiz Webhook URL.' });
+        return;
+      }
+    }
     const updated = updateOrganizationIntegration(req.proOrg!.id, body || {});
     if (!updated) {
       res.status(404).json({ error: 'Organizasyon bulunamadı.' });
@@ -544,6 +596,11 @@ export function registerProAndIntegrationRoutes(app: Express, deps: ProRoutesDep
 
     if (!targetUrl) {
       res.status(400).json({ ok: false, message: 'Test etmek için önce geçerli bir Webhook URL girin.' });
+      return;
+    }
+    const urlCheck = validateWebhookUrl(targetUrl);
+    if (!urlCheck.ok) {
+      res.status(400).json({ ok: false, message: urlCheck.error || 'Geçersiz Webhook URL.' });
       return;
     }
 
@@ -624,6 +681,13 @@ export function registerProAndIntegrationRoutes(app: Express, deps: ProRoutesDep
     if (!folderName) {
       res.status(400).json({ error: 'folderName (veya customerName) zorunludur.' });
       return;
+    }
+    if (typeof body?.callbackUrl === 'string' && body.callbackUrl.trim()) {
+      const check = validateWebhookUrl(body.callbackUrl);
+      if (!check.ok) {
+        res.status(400).json({ error: check.error || 'Geçersiz callbackUrl.' });
+        return;
+      }
     }
     const folder = ensureFolder({
       organizationId: org.id,
@@ -709,8 +773,7 @@ export function registerProAndIntegrationRoutes(app: Express, deps: ProRoutesDep
 
   app.get('/api/v1/integration/enroll-links/:code', requireIntegrationKey, (req: IntegrationRequest, res) => {
     const code = String(req.params.code || '').trim().toUpperCase();
-    const links = listOrganizationEnrollLinks(req.integrationOrg!.id, 200);
-    const link = links.find((l) => l.code === code);
+    const link = findOrganizationEnrollLinkByCode(req.integrationOrg!.id, code);
     if (!link) {
       res.status(404).json({ found: false });
       return;
@@ -812,47 +875,39 @@ export function registerProAndIntegrationRoutes(app: Express, deps: ProRoutesDep
     const webhookSecret = link.callbackSecret || org?.webhookSecret || org?.apiKey || '';
 
     if (webhookUrl) {
-      try {
-        const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-        if (webhookSecret) {
-          headers['X-AysDesk-Integration-Key'] = webhookSecret;
-        }
-        const upstream = await fetch(webhookUrl, {
-          method: 'POST',
-          headers,
-          body: JSON.stringify({
-            enrollCode: link.code,
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (webhookSecret) {
+        headers['X-AysDesk-Integration-Key'] = webhookSecret;
+      }
+      const upstream = await postWebhookWithRetry(webhookUrl, headers, {
+        enrollCode: link.code,
+        aysDeskId,
+        machineAlias: effectiveAlias,
+        unattendedPassword: effectivePassword || undefined,
+        preferClientValues: preferClient,
+        machineName: body.machineName || '',
+        windowsUser: body.windowsUser || '',
+        appVersion: body.appVersion || '',
+      });
+      if (upstream && upstream.ok) {
+        const data = (await upstream.json().catch(() => ({}))) as {
+          customerName?: string;
+          machineAlias?: string;
+          unattendedPassword?: string;
+        };
+        if (data.customerName) resolvedCustomer = data.customerName;
+        if (!preferClient && data.machineAlias) resolvedAlias = data.machineAlias;
+        if (!preferClient && data.unattendedPassword) {
+          resolvedPassword = data.unattendedPassword;
+          upsertOrganizationDevice({
+            organizationId: link.organizationId,
+            folderId: link.folderId,
             aysDeskId,
-            machineAlias: effectiveAlias,
-            unattendedPassword: effectivePassword || undefined,
-            preferClientValues: preferClient,
-            machineName: body.machineName || '',
-            windowsUser: body.windowsUser || '',
-            appVersion: body.appVersion || '',
-          }),
-        });
-        if (upstream.ok) {
-          const data = (await upstream.json().catch(() => ({}))) as {
-            customerName?: string;
-            machineAlias?: string;
-            unattendedPassword?: string;
-          };
-          if (data.customerName) resolvedCustomer = data.customerName;
-          if (!preferClient && data.machineAlias) resolvedAlias = data.machineAlias;
-          if (!preferClient && data.unattendedPassword) {
-            resolvedPassword = data.unattendedPassword;
-            upsertOrganizationDevice({
-              organizationId: link.organizationId,
-              folderId: link.folderId,
-              aysDeskId,
-              machineAlias: resolvedAlias,
-              unattendedPassword: resolvedPassword,
-              updatePassword: true,
-            });
-          }
+            machineAlias: resolvedAlias,
+            unattendedPassword: resolvedPassword,
+            updatePassword: true,
+          });
         }
-      } catch {
-        // ERP erişilemese bile AysDesk Pro kaydı başarılı oldu
       }
     }
 
@@ -908,22 +963,14 @@ export function registerProAndIntegrationRoutes(app: Express, deps: ProRoutesDep
       const webhookUrl = (org?.webhookUrl || '').trim();
       const webhookSecret = (org?.webhookSecret || org?.apiKey || '').trim();
       if (webhookUrl) {
-        try {
-          const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-          if (webhookSecret) headers['X-AysDesk-Integration-Key'] = webhookSecret;
-          await fetch(webhookUrl, {
-            method: 'POST',
-            headers,
-            body: JSON.stringify({
-              syncOnly: true,
-              aysDeskId: norm,
-              machineAlias: resolvedAlias,
-              unattendedPassword: cleanPass,
-            }),
-          });
-        } catch {
-          // ignore transient webhook errors
-        }
+        const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+        if (webhookSecret) headers['X-AysDesk-Integration-Key'] = webhookSecret;
+        await postWebhookWithRetry(webhookUrl, headers, {
+          syncOnly: true,
+          aysDeskId: norm,
+          machineAlias: resolvedAlias,
+          unattendedPassword: cleanPass,
+        });
       }
     },
   };

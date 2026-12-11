@@ -27,14 +27,13 @@ const DEFAULT_SETTINGS: SecuritySettings = {
   turnUrls: [
     'stun:stun.l.google.com:19302',
     'stun:stun1.l.google.com:19302',
-    'stun:stun.relay.metered.ca:80',
-    'turn:global.relay.metered.ca:80',
-    'turn:global.relay.metered.ca:80?transport=tcp',
-    'turn:global.relay.metered.ca:443',
-    'turns:global.relay.metered.ca:443?transport=tcp',
+    ...(process.env.AYSDESK_TURN_URLS || '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean),
   ],
-  turnUsername: 'e8dd65c92f6c1a2e4c7f23a9',
-  turnCredential: 'uWdWNmkhvyqTWag2',
+  turnUsername: (process.env.AYSDESK_TURN_USERNAME || '').trim(),
+  turnCredential: (process.env.AYSDESK_TURN_CREDENTIAL || '').trim(),
 };
 
 export function loadSecuritySettings(): SecuritySettings {
@@ -105,4 +104,47 @@ export function isIpAllowed(ip: string, settings: SecuritySettings): boolean {
     return true;
   }
   return settings.ipWhitelist.some((rule) => matchCidr(cleanIp, rule.trim()));
+}
+
+export function validateWebhookUrl(
+  rawUrl: string,
+  allowPrivate = process.env.AYSDESK_ALLOW_PRIVATE_WEBHOOKS === 'true',
+): { ok: boolean; error?: string } {
+  const trimmed = (rawUrl || '').trim();
+  if (!trimmed) return { ok: false, error: 'Webhook URL boş olamaz.' };
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return { ok: false, error: 'Geçersiz Webhook URL formatı.' };
+  }
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+    return { ok: false, error: 'Webhook URL yalnızca http veya https protokolünü destekler.' };
+  }
+  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  // Bulut metadata uç noktaları her zaman engellenir (SSRF koruması)
+  if (
+    host === '169.254.169.254' ||
+    host === 'metadata.google.internal' ||
+    host === 'metadata.goog' ||
+    matchCidr(host, '169.254.0.0/16')
+  ) {
+    return { ok: false, error: 'Bulut metadata adreslerine webhook gönderilemez.' };
+  }
+  if (!allowPrivate) {
+    if (
+      host === 'localhost' ||
+      host === '::1' ||
+      host === '0.0.0.0' ||
+      host.endsWith('.local') ||
+      host.endsWith('.internal') ||
+      isPrivateLanIp(host)
+    ) {
+      return {
+        ok: false,
+        error: 'Yerel/özel ağ adreslerine webhook kapalıdır (AYSDESK_ALLOW_PRIVATE_WEBHOOKS=true ile açılabilir).',
+      };
+    }
+  }
+  return { ok: true };
 }

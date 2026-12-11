@@ -17,6 +17,7 @@ mod imp {
     use super::*;
     use std::ffi::c_void;
     use std::mem::{size_of, zeroed};
+    use std::sync::atomic::AtomicUsize;
     use windows_sys::Win32::Foundation::{
         CloseHandle, GetLastError, LocalFree, BOOL, ERROR_ALREADY_EXISTS, ERROR_PIPE_CONNECTED,
         GENERIC_ALL, GENERIC_READ, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE,
@@ -32,14 +33,16 @@ mod imp {
     };
     use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
     use windows_sys::Win32::System::Pipes::{
-        ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, WaitNamedPipeW, PIPE_READMODE_BYTE,
-        PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT,
+        ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, GetNamedPipeClientProcessId,
+        WaitNamedPipeW, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT,
     };
     use windows_sys::Win32::System::Registry::{
         RegCloseKey, RegCreateKeyExW, RegSetValueExW, HKEY, HKEY_LOCAL_MACHINE, KEY_WRITE,
         REG_DWORD, REG_OPTION_NON_VOLATILE,
     };
-    use windows_sys::Win32::System::RemoteDesktop::WTSGetActiveConsoleSessionId;
+    use windows_sys::Win32::System::RemoteDesktop::{
+        ProcessIdToSessionId, WTSGetActiveConsoleSessionId,
+    };
     use windows_sys::Win32::System::Services::{
         ChangeServiceConfigW, CloseServiceHandle, ControlService, CreateServiceW, DeleteService,
         OpenSCManagerW, OpenServiceW, QueryServiceStatusEx, RegisterServiceCtrlHandlerExW,
@@ -54,8 +57,9 @@ mod imp {
         CloseDesktop, OpenInputDesktop, SetThreadDesktop,
     };
     use windows_sys::Win32::System::Threading::{
-        CreateProcessAsUserW, GetCurrentProcess, OpenProcessToken, TerminateProcess,
-        WaitForSingleObject, CREATE_NO_WINDOW, PROCESS_INFORMATION, STARTUPINFOW,
+        CreateProcessAsUserW, GetCurrentProcess, OpenProcess, OpenProcessToken,
+        QueryFullProcessImageNameW, TerminateProcess, WaitForSingleObject, CREATE_NO_WINDOW,
+        PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION, STARTUPINFOW,
     };
     use windows_sys::Win32::UI::Shell::ShellExecuteW;
 
@@ -380,11 +384,62 @@ mod imp {
         }
     }
 
+    fn is_authorized_pipe_client(h_pipe: HANDLE) -> bool {
+        unsafe {
+            let mut client_pid: u32 = 0;
+            if GetNamedPipeClientProcessId(h_pipe, &mut client_pid) == 0 || client_pid == 0 {
+                return false;
+            }
+            let mut client_sid: u32 = u32::MAX;
+            if ProcessIdToSessionId(client_pid, &mut client_sid) == 0 {
+                return false;
+            }
+            let active_sid = WTSGetActiveConsoleSessionId();
+            if active_sid == 0xFFFF_FFFF || client_sid != active_sid {
+                return false;
+            }
+            let h_proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, client_pid);
+            if h_proc.is_null() {
+                return false;
+            }
+            let mut buf = vec![0u16; 1024];
+            let mut len = buf.len() as u32;
+            let ok = QueryFullProcessImageNameW(h_proc, 0, buf.as_mut_ptr(), &mut len) != 0;
+            CloseHandle(h_proc);
+            if !ok || len == 0 {
+                return false;
+            }
+            let path_str = String::from_utf16_lossy(&buf[..len as usize]).to_ascii_lowercase();
+            let file_name = std::path::Path::new(&path_str)
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("");
+            const BLOCKED_INTERPRETERS: &[&str] = &[
+                "cmd.exe",
+                "powershell.exe",
+                "pwsh.exe",
+                "python.exe",
+                "pythonw.exe",
+                "wscript.exe",
+                "cscript.exe",
+                "mshta.exe",
+                "rundll32.exe",
+                "node.exe",
+            ];
+            if file_name.is_empty() || BLOCKED_INTERPRETERS.contains(&file_name) {
+                return false;
+            }
+            true
+        }
+    }
+
     pub fn run_secure_agent() {
         IS_SECURE_AGENT.store(true, Ordering::SeqCst);
         let pipe_w = to_wide(PIPE_PATH);
-        let sddl_w = to_wide("D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;AU)");
-        let mut prev_desk: isize = 0;
+        // Sadece SYSTEM, Built-in Administrators ve aktif etkileşimli oturum (IU) erişebilir
+        let sddl_w = to_wide("D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;IU)");
+        static ACTIVE_CLIENTS: AtomicUsize = AtomicUsize::new(0);
+        const MAX_PIPE_CLIENTS: usize = 8;
 
         loop {
             unsafe {
@@ -409,7 +464,7 @@ mod imp {
                     pipe_w.as_ptr(),
                     PIPE_ACCESS_DUPLEX,
                     PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
-                    16,
+                    MAX_PIPE_CLIENTS as u32,
                     1024 * 1024,
                     64 * 1024,
                     0,
@@ -426,11 +481,32 @@ mod imp {
                 let connected =
                     ConnectNamedPipe(h_pipe, null_mut()) != 0 || GetLastError() == ERROR_PIPE_CONNECTED;
                 if connected {
-                    handle_pipe_connection(h_pipe, &mut prev_desk);
-                    let _ = FlushFileBuffers(h_pipe);
-                    let _ = DisconnectNamedPipe(h_pipe);
+                    if !is_authorized_pipe_client(h_pipe)
+                        || ACTIVE_CLIENTS.load(Ordering::Acquire) >= MAX_PIPE_CLIENTS
+                    {
+                        let _ = DisconnectNamedPipe(h_pipe);
+                        CloseHandle(h_pipe);
+                        continue;
+                    }
+                    ACTIVE_CLIENTS.fetch_add(1, Ordering::AcqRel);
+                    let raw_handle = h_pipe as isize;
+                    std::thread::spawn(move || {
+                        let h = raw_handle as HANDLE;
+                        let mut prev_desk: isize = 0;
+                        handle_pipe_connection(h, &mut prev_desk);
+                        unsafe {
+                            if prev_desk != 0 {
+                                CloseDesktop(prev_desk as *mut _);
+                            }
+                            let _ = FlushFileBuffers(h);
+                            let _ = DisconnectNamedPipe(h);
+                            CloseHandle(h);
+                        }
+                        ACTIVE_CLIENTS.fetch_sub(1, Ordering::AcqRel);
+                    });
+                } else {
+                    CloseHandle(h_pipe);
                 }
-                CloseHandle(h_pipe);
             }
         }
     }
@@ -631,9 +707,10 @@ mod imp {
     }
 
     fn service_target_exe_path() -> std::path::PathBuf {
-        let base = std::env::var_os("ProgramData")
+        // Yönetici yazma izinli Program Files dizini kullanılır (ProgramData LPE önlenir)
+        let base = std::env::var_os("ProgramFiles")
             .map(std::path::PathBuf::from)
-            .unwrap_or_else(|| std::path::PathBuf::from(r"C:\ProgramData"));
+            .unwrap_or_else(|| std::path::PathBuf::from(r"C:\Program Files"));
         base.join("AysDesk").join("AysDeskService.exe")
     }
 
@@ -675,7 +752,10 @@ mod imp {
             }
 
             if current != dest {
-                let _ = std::fs::copy(&current, &dest);
+                if let Err(e) = std::fs::copy(&current, &dest) {
+                    CloseServiceHandle(scm);
+                    return Err(format!("Servis dosyası kopyalanamadı: {}", e));
+                }
             }
             enable_software_sas_policy();
 

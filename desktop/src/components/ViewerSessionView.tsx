@@ -27,7 +27,7 @@ import {
   normalizeVideoPointer,
 } from '@aysdesk/shared';
 
-interface ChatItem {
+export interface ChatItem {
   id: string;
   sender: string;
   isMe: boolean;
@@ -41,6 +41,18 @@ interface ChatItem {
   };
 }
 
+export interface PopoutDetachSnapshot {
+  sessionId: string;
+  status: 'pending' | 'active';
+  targetName: string;
+  targetAvatar?: string;
+  passwordUsed: string;
+  perms: SessionPermissions;
+  canUsePrivacy: boolean;
+  chatLogs: ChatItem[];
+  preChatLogs: ChatItem[];
+}
+
 export interface ViewerTabHandle {
   getSessionId: () => string;
   getTargetId: () => string;
@@ -48,6 +60,7 @@ export interface ViewerTabHandle {
   handleSignal: (msg: SignalMessage) => void;
   sendControl: (evt: RemoteControlEvent) => void;
   disconnect: () => void;
+  detachForPopout: () => PopoutDetachSnapshot;
   canSendClipboard: () => boolean;
 }
 
@@ -56,6 +69,13 @@ interface Props {
   targetId: string;
   initialLabel?: string;
   initialPassword?: string;
+  handoffSessionId?: string;
+  handoffToken?: string;
+  initialTargetAvatar?: string;
+  initialPerms?: SessionPermissions;
+  initialCanUsePrivacy?: boolean;
+  initialChatLogs?: ChatItem[];
+  initialPreChatLogs?: ChatItem[];
   isActive: boolean;
   branding: BrandingConfig;
   effectiveDisplayName: string;
@@ -94,6 +114,13 @@ export const ViewerSessionView: React.FC<Props> = ({
   targetId,
   initialLabel,
   initialPassword,
+  handoffSessionId,
+  handoffToken,
+  initialTargetAvatar,
+  initialPerms,
+  initialCanUsePrivacy,
+  initialChatLogs,
+  initialPreChatLogs,
   isActive,
   branding,
   effectiveDisplayName,
@@ -110,17 +137,19 @@ export const ViewerSessionView: React.FC<Props> = ({
   registerHandle,
 }) => {
   const [status, setStatus] = useState<'pending' | 'active'>('pending');
-  const [sessionId, setSessionId] = useState('');
+  const [sessionId, setSessionId] = useState(handoffSessionId || '');
   const [targetName, setTargetName] = useState(initialLabel || formatAysId(targetId));
-  const [targetAvatar, setTargetAvatar] = useState<string | undefined>(undefined);
-  const [autoConnecting, setAutoConnecting] = useState(Boolean(initialPassword));
+  const [targetAvatar, setTargetAvatar] = useState<string | undefined>(initialTargetAvatar);
+  const [autoConnecting, setAutoConnecting] = useState(
+    Boolean(initialPassword || (handoffSessionId && handoffToken)),
+  );
   const [modalPassword, setModalPassword] = useState('');
   const [modalPasswordErr, setModalPasswordErr] = useState('');
-  const [preChatLogs, setPreChatLogs] = useState<ChatItem[]>([]);
+  const [preChatLogs, setPreChatLogs] = useState<ChatItem[]>(initialPreChatLogs || []);
   const [preChatInput, setPreChatInput] = useState('');
 
   const [perms, setPerms] = useState<SessionPermissions>(
-    branding.defaultPermissions || DEFAULT_BRANDING.defaultPermissions,
+    initialPerms || branding.defaultPermissions || DEFAULT_BRANDING.defaultPermissions,
   );
   const [remoteStream, setRemoteStream] = useState<MediaStream | null>(null);
   const [remoteFrameUrl, setRemoteFrameUrl] = useState('');
@@ -130,15 +159,15 @@ export const ViewerSessionView: React.FC<Props> = ({
   const [remoteScreens, setRemoteScreens] = useState<ScreenInfo[]>([]);
   const [activeScreenIdx, setActiveScreenIdx] = useState(0);
   const [privacyEnabled, setPrivacyEnabled] = useState(false);
-  const [canUsePrivacy, setCanUsePrivacy] = useState(false);
+  const [canUsePrivacy, setCanUsePrivacy] = useState(Boolean(initialCanUsePrivacy));
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [chatOpen, setChatOpen] = useState(false);
   const [unreadChat, setUnreadChat] = useState(0);
   const [chatInput, setChatInput] = useState('');
-  const [chatLogs, setChatLogs] = useState<ChatItem[]>([]);
+  const [chatLogs, setChatLogs] = useState<ChatItem[]>(initialChatLogs || []);
 
   const statusRef = useRef<'pending' | 'active'>('pending');
-  const sessionIdRef = useRef('');
+  const sessionIdRef = useRef(handoffSessionId || '');
   const pcRef = useRef<RTCPeerConnection | null>(null);
   const dcRef = useRef<RTCDataChannel | null>(null);
   const framesDcRef = useRef<RTCDataChannel | null>(null);
@@ -608,6 +637,21 @@ export const ViewerSessionView: React.FC<Props> = ({
       },
       sendControl: (e) => sendControlRef.current(e),
       disconnect: () => disconnectRef.current(),
+      detachForPopout: () => {
+        closedRef.current = true;
+        cleanupResources();
+        return {
+          sessionId: sessionIdRef.current,
+          status: statusRef.current,
+          targetName,
+          targetAvatar,
+          passwordUsed: passwordUsedRef.current,
+          perms: permsRef.current,
+          canUsePrivacy,
+          chatLogs,
+          preChatLogs,
+        };
+      },
       canSendClipboard: () =>
         statusRef.current === 'active' &&
         permsRef.current.clipboard &&
@@ -620,10 +664,18 @@ export const ViewerSessionView: React.FC<Props> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tabId]);
 
-  // Mount olduğunda ilk bağlantı isteğini gönder
+  // Mount olduğunda ilk bağlantı isteğini veya pencere devralma isteğini gönder
   useEffect(() => {
     if (!wsConnected || requestSentRef.current) return;
     requestSentRef.current = true;
+    if (handoffSessionId && handoffToken) {
+      sendSignal({
+        type: 'session-handoff-claim',
+        sessionId: handoffSessionId,
+        handoffToken,
+      });
+      return;
+    }
     sendSignal({
       type: 'connect-request',
       targetId,

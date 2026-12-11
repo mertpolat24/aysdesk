@@ -11,9 +11,15 @@ import {
   packFrameChunks,
   type SignalMessage,
 } from '../shared/src/index.ts';
-import { isIpAllowed, isPrivateLanIp, normalizeIp, type SecuritySettings } from '../server/src/security.ts';
+import { isIpAllowed, isPrivateLanIp, normalizeIp, validateWebhookUrl, type SecuritySettings } from '../server/src/security.ts';
 import { sanitizeBranding, slugifyExeName } from '../server/src/builder.ts';
 import { AysSignalingServer } from '../server/src/signaling.ts';
+import { hashAdminPassword, verifyAdminPassword } from '../server/src/adminServer.ts';
+import {
+  createProEnrollLink,
+  ensureFolder,
+  findOrganizationEnrollLinkByCode,
+} from '../server/src/proStore.ts';
 
 test('formatAysId: 9 haneli ID formatlama ve temizleme', () => {
   assert.equal(formatAysId('482910334'), '482 910 334');
@@ -273,6 +279,281 @@ test('AysSignalingServer: ID kaydı, heartbeat, şifreli gizlilik yetkisi ve kap
   assert.equal(rateErr.code, 'RATE_LIMITED');
 
   viewer2Ws.close();
+  hostWs.close();
+  await new Promise<void>((resolve) => srv.close(() => resolve()));
+});
+
+test('validateWebhookUrl: SSRF ve bulut metadata adreslerini engeller', () => {
+  assert.equal(validateWebhookUrl('https://erp.alacayazilim.com.tr/api/webhook', false).ok, true);
+  assert.equal(validateWebhookUrl('file:///etc/passwd', false).ok, false);
+  assert.equal(validateWebhookUrl('http://169.254.169.254/latest/meta-data', true).ok, false);
+  assert.equal(validateWebhookUrl('http://metadata.google.internal/computeMetadata/v1/', true).ok, false);
+  assert.equal(validateWebhookUrl('http://127.0.0.1:8788/admin-api/status', false).ok, false);
+  assert.equal(validateWebhookUrl('http://192.168.1.10:5000/webhook', false).ok, false);
+  assert.equal(validateWebhookUrl('http://192.168.1.10:5000/webhook', true).ok, true);
+});
+
+test('adminServer şifre hashleme: scrypt doğrulama ve eski SHA-256 migrasyon işareti', () => {
+  const hash = hashAdminPassword('GucluSifre123!');
+  assert.ok(hash.startsWith('scrypt:'));
+  assert.deepEqual(verifyAdminPassword('GucluSifre123!', hash), { valid: true, needsUpgrade: false });
+  assert.deepEqual(verifyAdminPassword('YanlisSifre', hash), { valid: false, needsUpgrade: false });
+
+  const legacySha = crypto.createHash('sha256').update('EskiSifre99').digest('hex');
+  assert.deepEqual(verifyAdminPassword('EskiSifre99', legacySha), { valid: true, needsUpgrade: true });
+  assert.deepEqual(verifyAdminPassword('Yanlis', legacySha), { valid: false, needsUpgrade: false });
+});
+
+test('proStore: multi-tenant enroll-link kod izolasyonu ve limitsiz kod sorgusu', () => {
+  const orgA = `test-org-a-${crypto.randomUUID()}`;
+  const orgB = `test-org-b-${crypto.randomUUID()}`;
+  const folderA = ensureFolder({ organizationId: orgA, name: 'Müşteri A' });
+  const folderB = ensureFolder({ organizationId: orgB, name: 'Müşteri B' });
+
+  const sharedCode = `TST${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+  const linkA = createProEnrollLink({
+    organizationId: orgA,
+    folderId: folderA.id,
+    customerName: 'Müşteri A',
+    machineAlias: 'PC-A',
+    code: sharedCode,
+  });
+  assert.equal(linkA.code, sharedCode);
+
+  // Org B aynı kodu göndermeye çalışırsa Org A'nın linkinin üzerine yazmamalı, yeni kod üretmeli
+  const linkB = createProEnrollLink({
+    organizationId: orgB,
+    folderId: folderB.id,
+    customerName: 'Müşteri B',
+    machineAlias: 'PC-B',
+    code: sharedCode,
+  });
+  assert.notEqual(linkB.code, sharedCode);
+
+  const foundA = findOrganizationEnrollLinkByCode(orgA, sharedCode);
+  assert.equal(foundA?.organizationId, orgA);
+  assert.equal(foundA?.machineAlias, 'PC-A');
+  assert.equal(findOrganizationEnrollLinkByCode(orgB, sharedCode), null);
+});
+
+test('AysSignalingServer: submit-password brute-force kilidi ve oturum dışı müdahale engeli', async () => {
+  const srv = http.createServer();
+  const sec: SecuritySettings = {
+    ipWhitelist: [],
+    lanOnlyMode: false,
+    publicServerUrl: '',
+    githubRepoUrl: '',
+    turnUrls: [],
+    turnUsername: '',
+    turnCredential: '',
+  };
+  new AysSignalingServer(
+    srv,
+    { publicKey: 'AYSDESK-PUB-SEC', publicKeyPem: '', privateKeyPem: '', createdAt: '' },
+    () => sec,
+  );
+  await new Promise<void>((resolve) => srv.listen(0, '127.0.0.1', () => resolve()));
+  const addr = srv.address() as { port: number };
+  const wsUrl = `ws://127.0.0.1:${addr.port}/ws`;
+
+  const waitMsg = (ws: WebSocket, type: SignalMessage['type']) =>
+    new Promise<SignalMessage>((resolve) => {
+      const handler = (raw: WebSocket.RawData) => {
+        const parsed = JSON.parse(raw.toString()) as SignalMessage;
+        if (parsed.type === type) {
+          ws.off('message', handler);
+          resolve(parsed);
+        }
+      };
+      ws.on('message', handler);
+    });
+
+  const hostWs = new WebSocket(wsUrl);
+  const viewerWs = new WebSocket(wsUrl);
+  const attackerWs = new WebSocket(wsUrl);
+  await Promise.all([
+    new Promise<void>((r) => hostWs.once('open', () => r())),
+    new Promise<void>((r) => viewerWs.once('open', () => r())),
+    new Promise<void>((r) => attackerWs.once('open', () => r())),
+  ]);
+
+  const passHash = crypto.createHash('sha256').update('DogruSifre!').digest('hex');
+  const hRegP = waitMsg(hostWs, 'registered');
+  hostWs.send(
+    JSON.stringify({
+      type: 'register',
+      displayName: 'Host',
+      appVersion: '2.2.16',
+      platform: 'windows',
+      hasUnattendedPassword: true,
+      unattendedPasswordHash: passHash,
+    }),
+  );
+  const hReg = (await hRegP) as Extract<SignalMessage, { type: 'registered' }>;
+
+  const vRegP = waitMsg(viewerWs, 'registered');
+  viewerWs.send(JSON.stringify({ type: 'register', displayName: 'Viewer', platform: 'web' }));
+  await vRegP;
+
+  const aRegP = waitMsg(attackerWs, 'registered');
+  attackerWs.send(JSON.stringify({ type: 'register', displayName: 'Attacker', platform: 'web' }));
+  await aRegP;
+
+  const pendP = waitMsg(viewerWs, 'session-pending');
+  viewerWs.send(JSON.stringify({ type: 'connect-request', targetId: hReg.id, requesterName: 'Viewer' }));
+  const pend = (await pendP) as Extract<SignalMessage, { type: 'session-pending' }>;
+
+  // 5 hatalı şifre denemesi sonrası 6. deneme kilitlenmeli
+  for (let i = 0; i < 5; i++) {
+    const resP = waitMsg(viewerWs, 'password-result');
+    viewerWs.send(
+      JSON.stringify({
+        type: 'submit-password',
+        sessionId: pend.sessionId,
+        targetId: hReg.id,
+        password: `yanlis-${i}`,
+      }),
+    );
+    const res = (await resP) as Extract<SignalMessage, { type: 'password-result' }>;
+    assert.equal(res.valid, false);
+  }
+  // 6. denemede doğru şifre bile kilitli olmalı
+  const lockedP = waitMsg(viewerWs, 'password-result');
+  viewerWs.send(
+    JSON.stringify({
+      type: 'submit-password',
+      sessionId: pend.sessionId,
+      targetId: hReg.id,
+      password: 'DogruSifre!',
+    }),
+  );
+  const locked = (await lockedP) as Extract<SignalMessage, { type: 'password-result' }>;
+  assert.equal(locked.valid, false);
+  assert.match(locked.message || '', /kilitlendi/i);
+
+  // Üçüncü taraf attacker oturuma sahte connect-response gönderememeli
+  let gotSpoofed = false;
+  const onViewerMsg = (raw: WebSocket.RawData) => {
+    const m = JSON.parse(raw.toString()) as SignalMessage;
+    if (m.type === 'connect-response') gotSpoofed = true;
+  };
+  viewerWs.on('message', onViewerMsg);
+  attackerWs.send(
+    JSON.stringify({
+      type: 'connect-response',
+      sessionId: pend.sessionId,
+      targetId: hReg.id,
+      accepted: true,
+    }),
+  );
+  await new Promise((r) => setTimeout(r, 80));
+  viewerWs.off('message', onViewerMsg);
+  assert.equal(gotSpoofed, false);
+
+  attackerWs.close();
+  viewerWs.close();
+  hostWs.close();
+  await new Promise<void>((resolve) => srv.close(() => resolve()));
+});
+
+test('AysSignalingServer: session handoff transfers active session to popout window seamlessly', async () => {
+  const srv = http.createServer();
+  const sec: SecuritySettings = {
+    ipWhitelist: [],
+    lanOnlyMode: false,
+    publicServerUrl: '',
+    githubRepoUrl: '',
+    turnUrls: ['stun:stun.l.google.com:19302'],
+    turnUsername: '',
+    turnCredential: '',
+  };
+  new AysSignalingServer(
+    srv,
+    { publicKey: 'AYSDESK-PUB-UNIT', publicKeyPem: '', privateKeyPem: '', createdAt: '' },
+    () => sec,
+  );
+  await new Promise<void>((resolve) => srv.listen(0, '127.0.0.1', () => resolve()));
+  const addr = srv.address() as { port: number };
+  const wsUrl = `ws://127.0.0.1:${addr.port}/ws`;
+
+  const waitMsg = (ws: WebSocket, type: SignalMessage['type']) =>
+    new Promise<SignalMessage>((resolve) => {
+      const handler = (raw: WebSocket.RawData) => {
+        const parsed = JSON.parse(raw.toString()) as SignalMessage;
+        if (parsed.type === type) {
+          ws.off('message', handler);
+          resolve(parsed);
+        }
+      };
+      ws.on('message', handler);
+    });
+
+  const hostWs = new WebSocket(wsUrl);
+  const viewerWs = new WebSocket(wsUrl);
+  const popoutWs = new WebSocket(wsUrl);
+  await Promise.all([
+    new Promise<void>((r) => hostWs.once('open', () => r())),
+    new Promise<void>((r) => viewerWs.once('open', () => r())),
+    new Promise<void>((r) => popoutWs.once('open', () => r())),
+  ]);
+
+  const hostRegP = waitMsg(hostWs, 'registered');
+  hostWs.send(JSON.stringify({ type: 'register', displayName: 'Host', appVersion: '2.2.17', platform: 'windows' }));
+  const hostReg = (await hostRegP) as Extract<SignalMessage, { type: 'registered' }>;
+
+  const vRegP = waitMsg(viewerWs, 'registered');
+  viewerWs.send(JSON.stringify({ type: 'register', displayName: 'Viewer', appVersion: '2.2.17', platform: 'windows' }));
+  await vRegP;
+
+  const pRegP = waitMsg(popoutWs, 'registered');
+  popoutWs.send(JSON.stringify({ type: 'register', displayName: 'Viewer', appVersion: '2.2.17', platform: 'windows' }));
+  const popReg = (await pRegP) as Extract<SignalMessage, { type: 'registered' }>;
+
+  const incP = waitMsg(hostWs, 'incoming-request');
+  viewerWs.send(JSON.stringify({ type: 'connect-request', targetId: hostReg.id, requesterName: 'Viewer' }));
+  const inc = (await incP) as Extract<SignalMessage, { type: 'incoming-request' }>;
+
+  const vRespP = waitMsg(viewerWs, 'connect-response');
+  hostWs.send(
+    JSON.stringify({
+      type: 'connect-response',
+      sessionId: inc.sessionId,
+      targetId: inc.fromId,
+      accepted: true,
+      authenticatedByPassword: false,
+      permissions: { controlInput: true, clipboard: true, fileTransfer: true, audio: false, privacyScreen: false },
+    }),
+  );
+  await vRespP;
+
+  const token = 'handoff-token-1234567890';
+  viewerWs.send(
+    JSON.stringify({ type: 'session-handoff-prepare', sessionId: inc.sessionId, handoffToken: token }),
+  );
+  await new Promise((r) => setTimeout(r, 40));
+
+  // Yanlış token ile ele geçirme reddedilmeli
+  const hijackEndP = waitMsg(popoutWs, 'session-end');
+  popoutWs.send(
+    JSON.stringify({ type: 'session-handoff-claim', sessionId: inc.sessionId, handoffToken: 'wrong-token-00000000' }),
+  );
+  await hijackEndP;
+
+  // Doğru token ile popout penceresi oturumu devralmalı ve host şifre/onay sormadan reset almalı
+  const resetP = waitMsg(hostWs, 'session-handoff-reset');
+  const popRespP = waitMsg(popoutWs, 'connect-response');
+  popoutWs.send(
+    JSON.stringify({ type: 'session-handoff-claim', sessionId: inc.sessionId, handoffToken: token }),
+  );
+  const resetMsg = (await resetP) as Extract<SignalMessage, { type: 'session-handoff-reset' }>;
+  const popResp = (await popRespP) as Extract<SignalMessage, { type: 'connect-response' }>;
+  assert.equal(resetMsg.sessionId, inc.sessionId);
+  assert.equal(resetMsg.newCallerId, popReg.id);
+  assert.equal(popResp.accepted, true);
+  assert.equal(popResp.permissions?.audio, false);
+
+  popoutWs.close();
+  viewerWs.close();
   hostWs.close();
   await new Promise<void>((resolve) => srv.close(() => resolve()));
 });

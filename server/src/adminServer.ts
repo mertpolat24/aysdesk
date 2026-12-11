@@ -31,8 +31,29 @@ const DATA_DIR = path.resolve(process.cwd(), 'data');
 const AUTH_FILE = path.join(DATA_DIR, 'admin-auth.json');
 const CONFIG_FILE = path.join(DATA_DIR, 'server-config.json');
 
-function hashPass(pass: string): string {
-  return crypto.createHash('sha256').update(pass).digest('hex');
+export function hashAdminPassword(pass: string): string {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const derived = crypto.scryptSync(pass, salt, 64).toString('hex');
+  return `scrypt:${salt}:${derived}`;
+}
+
+export function verifyAdminPassword(pass: string, storedHash: string): { valid: boolean; needsUpgrade: boolean } {
+  if (!pass || !storedHash) return { valid: false, needsUpgrade: false };
+  if (storedHash.startsWith('scrypt:')) {
+    const [, salt, hex] = storedHash.split(':');
+    if (!salt || !hex) return { valid: false, needsUpgrade: false };
+    const derived = crypto.scryptSync(pass, salt, 64);
+    const expected = Buffer.from(hex, 'hex');
+    if (derived.length !== expected.length) return { valid: false, needsUpgrade: false };
+    return { valid: crypto.timingSafeEqual(derived, expected), needsUpgrade: false };
+  }
+  // Eski tuzsuz SHA-256 hash'leri geriye dönük doğrula ve girişte scrypt'e yükselt
+  const legacyHex = crypto.createHash('sha256').update(pass).digest('hex');
+  const a = Buffer.from(legacyHex, 'utf8');
+  const b = Buffer.from(storedHash, 'utf8');
+  if (a.length !== b.length) return { valid: false, needsUpgrade: false };
+  const valid = crypto.timingSafeEqual(a, b);
+  return { valid, needsUpgrade: valid };
 }
 
 export function loadServerRuntimeConfig(): ServerRuntimeConfig | null {
@@ -60,11 +81,11 @@ export function loadAdminAuth(): AdminAuthData | null {
 
 export function saveAdminPassword(newPassword: string): AdminAuthData {
   const auth: AdminAuthData = {
-    passwordHash: hashPass(newPassword),
+    passwordHash: hashAdminPassword(newPassword),
     updatedAt: new Date().toISOString(),
   };
   fs.mkdirSync(DATA_DIR, { recursive: true });
-  fs.writeFileSync(AUTH_FILE, JSON.stringify(auth, null, 2), 'utf-8');
+  fs.writeFileSync(AUTH_FILE, JSON.stringify(auth, null, 2), { encoding: 'utf-8', mode: 0o600 });
   return auth;
 }
 
@@ -328,6 +349,15 @@ document.getElementById('loginForm').addEventListener('submit', async (e) => {
   loadAll();
 });
 
+function esc(v) {
+  return String(v ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
 async function loadAll() {
   try {
     const [st, pr, ss, lg, sec] = await Promise.all([
@@ -335,7 +365,7 @@ async function loadAll() {
     ]);
     document.getElementById('subInfo').textContent = 'Signaling Portu: ' + st.port + ' · Admin Portu: ' + st.adminPort + ' · Tek Aktif Oturum';
     const svcText = st.serviceState === 'RUNNING' ? 'Windows Servisi (Çalışıyor)' : st.serviceState === 'STOPPED' ? 'Windows Servisi (Durdurulmuş)' : 'Aktif (' + st.runMode + ')';
-    document.getElementById('mService').innerHTML = '<span class="dot"></span>' + svcText;
+    document.getElementById('mService').innerHTML = '<span class="dot"></span>' + esc(svcText);
     const up = st.uptimeSeconds || 0;
     const hrs = Math.floor(up / 3600), mins = Math.floor((up % 3600) / 60), secs = up % 60;
     document.getElementById('mUptime').textContent = 'Çalışma süresi: ' + hrs + 'sa ' + mins + 'dk ' + secs + 'sn';
@@ -349,13 +379,13 @@ async function loadAll() {
     document.getElementById('turnUser').value = sec.turnUsername || '';
     document.getElementById('turnCred').value = sec.turnCredential || '';
     document.getElementById('peersList').innerHTML = pr.peers.length ? pr.peers.map(p =>
-      '<div class="row"><div><span class="dot"></span><b>' + p.id + '</b> <span class="badge">' + p.platform + '</span><div class="muted">' + p.displayName + ' · ' + p.ip + '</div></div></div>'
+      '<div class="row"><div><span class="dot"></span><b>' + esc(p.id) + '</b> <span class="badge">' + esc(p.platform) + '</span><div class="muted">' + esc(p.displayName) + ' · ' + esc(p.ip) + '</div></div></div>'
     ).join('') : '<div class="muted">Bağlı cihaz yok.</div>';
     document.getElementById('sessionsList').innerHTML = ss.sessions.length ? ss.sessions.map(s =>
-      '<div class="row"><div><b>' + s.callerId + ' → ' + s.calleeId + '</b><div class="muted">' + s.sessionId + '</div></div><button class="btn btn-red" onclick="killSession(\\'' + s.sessionId + '\\')">Sonlandır</button></div>'
+      '<div class="row"><div><b>' + esc(s.callerId) + ' → ' + esc(s.calleeId) + '</b><div class="muted">' + esc(s.sessionId) + '</div></div><button class="btn btn-red" onclick="killSession(\\'' + esc(s.sessionId) + '\\')">Sonlandır</button></div>'
     ).join('') : '<div class="muted">Aktif oturum yok.</div>';
     document.getElementById('logsList').innerHTML = lg.logs.map(l =>
-      '<div class="row"><div><span class="badge">' + l.event + '</span> ' + l.detail + '</div><div class="muted">' + new Date(l.timestamp).toLocaleTimeString('tr-TR') + '</div></div>'
+      '<div class="row"><div><span class="badge">' + esc(l.event) + '</span> ' + esc(l.detail) + '</div><div class="muted">' + esc(new Date(l.timestamp).toLocaleTimeString('tr-TR')) + '</div></div>'
     ).join('') || '<div class="muted">Kayıt yok.</div>';
   } catch {}
 }
@@ -420,6 +450,7 @@ export function startAdminServer(opts: {
   // Tek aktif oturum (farklı cihaz/kullanıcı girerse öncekini anında düşürür)
   let activeSession: ActiveAdminSession | null = null;
   let serverInstance: ReturnType<typeof app.listen> | null = null;
+  const loginFailWindow = new Map<string, number[]>();
 
   const requireAuth: express.RequestHandler = (req, res, next) => {
     if (!opts.getRuntimeConfig()?.setupCompleted) {
@@ -523,12 +554,28 @@ export function startAdminServer(opts: {
   });
 
   app.post('/admin-api/login', (req, res) => {
+    const ip = normalizeIp(req.ip);
+    const now = Date.now();
+    const recentFails = (loginFailWindow.get(ip) || []).filter((ts) => now - ts < 15 * 60_000);
+    if (recentFails.length >= 5) {
+      loginFailWindow.set(ip, recentFails);
+      res.status(429).json({ error: 'Çok fazla hatalı giriş denemesi. Lütfen 15 dakika sonra tekrar deneyin.' });
+      return;
+    }
+
     const { password } = req.body as { password?: string };
-    if (!auth || !password || hashPass(password) !== auth.passwordHash) {
+    const check = auth && password ? verifyAdminPassword(password, auth.passwordHash) : { valid: false, needsUpgrade: false };
+    if (!check.valid) {
+      recentFails.push(now);
+      loginFailWindow.set(ip, recentFails);
       res.status(401).json({ error: 'Yönetici şifresi hatalı.' });
       return;
     }
-    const ip = normalizeIp(req.ip);
+    loginFailWindow.delete(ip);
+    if (check.needsUpgrade && password) {
+      auth = saveAdminPassword(password);
+    }
+
     const hadPrev = Boolean(activeSession);
     const token = crypto.randomBytes(24).toString('hex');
     activeSession = {
@@ -538,7 +585,7 @@ export function startAdminServer(opts: {
       loggedInAt: new Date().toISOString(),
     };
     opts.getSignaling()?.addAuditLog({
-      event: 'PEER_REGISTER',
+      event: 'ADMIN_LOGIN',
       ip,
       detail: hadPrev
         ? `Yeni yönetici girişi yapıldı (${ip}) — önceki yönetici oturumu düşürüldü.`

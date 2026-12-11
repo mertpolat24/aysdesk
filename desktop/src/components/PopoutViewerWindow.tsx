@@ -1,6 +1,12 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { DEFAULT_BRANDING, type BrandingConfig, type RemoteControlEvent, type SignalMessage } from '@aysdesk/shared';
-import { ViewerSessionView, type ViewerTabHandle } from './ViewerSessionView';
+import {
+  DEFAULT_BRANDING,
+  type BrandingConfig,
+  type RemoteControlEvent,
+  type SessionPermissions,
+  type SignalMessage,
+} from '@aysdesk/shared';
+import { ViewerSessionView, type ChatItem, type ViewerTabHandle } from './ViewerSessionView';
 
 export interface PopoutPayload {
   targetId: string;
@@ -13,18 +19,44 @@ export interface PopoutPayload {
   avatarDataUrl: string;
   hostname: string;
   theme?: 'light' | 'dark';
+  handoffSessionId?: string;
+  handoffToken?: string;
+  targetAvatar?: string;
+  perms?: SessionPermissions;
+  canUsePrivacy?: boolean;
+  chatLogs?: ChatItem[];
+  preChatLogs?: ChatItem[];
+}
+
+function closePopoutWindow() {
+  try {
+    void window.aysDesktop?.closeCurrentWindow?.();
+  } catch {
+    // ignore
+  }
+  try {
+    window.close();
+  } catch {
+    // ignore
+  }
 }
 
 export const PopoutViewerWindow: React.FC<{ popoutKey: string }> = ({ popoutKey }) => {
-  const [payload] = useState<PopoutPayload | null>(() => {
+  const [payload, setPayload] = useState<PopoutPayload | null>(() => {
     try {
       const storageKey = `aysdesk_popout_${popoutKey}`;
       const raw = localStorage.getItem(storageKey);
       if (!raw) return null;
-      localStorage.removeItem(storageKey);
       return JSON.parse(raw) as PopoutPayload;
     } catch {
       return null;
+    }
+  });
+  const [payloadReady, setPayloadReady] = useState<boolean>(() => {
+    try {
+      return Boolean(localStorage.getItem(`aysdesk_popout_${popoutKey}`));
+    } catch {
+      return false;
     }
   });
 
@@ -34,6 +66,49 @@ export const PopoutViewerWindow: React.FC<{ popoutKey: string }> = ({ popoutKey 
   const wsRef = useRef<WebSocket | null>(null);
   const iceRef = useRef<RTCIceServer[]>([{ urls: 'stun:stun.l.google.com:19302' }]);
   const handleRef = useRef<ViewerTabHandle | null>(null);
+  const registeredRef = useRef(false);
+
+  // Tauri Rust belleğindeki payload'u da kontrol et (localStorage boşsa veya ana pencereden doğrudan IPC ile gönderildiyse)
+  useEffect(() => {
+    let cancelled = false;
+    const cleanupTimer = window.setTimeout(() => {
+      try {
+        localStorage.removeItem(`aysdesk_popout_${popoutKey}`);
+      } catch {
+        // ignore
+      }
+    }, 5000);
+
+    if (payload) {
+      setPayloadReady(true);
+      void window.aysDesktop?.takePopoutPayload?.(popoutKey).catch(() => null);
+      return () => {
+        cancelled = true;
+        window.clearTimeout(cleanupTimer);
+      };
+    }
+
+    (async () => {
+      try {
+        const raw = await window.aysDesktop?.takePopoutPayload?.(popoutKey);
+        if (cancelled) return;
+        if (raw) {
+          setPayload(JSON.parse(raw) as PopoutPayload);
+          setPayloadReady(true);
+        } else {
+          setPayloadReady(true);
+        }
+      } catch {
+        if (!cancelled) setPayloadReady(true);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(cleanupTimer);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [popoutKey]);
 
   useEffect(() => {
     if (payload?.theme === 'dark') document.documentElement.classList.add('dark');
@@ -41,8 +116,9 @@ export const PopoutViewerWindow: React.FC<{ popoutKey: string }> = ({ popoutKey 
   }, [payload]);
 
   useEffect(() => {
+    if (!payloadReady) return;
     if (!payload) {
-      window.close();
+      closePopoutWindow();
       return;
     }
     let closedByEffect = false;
@@ -51,12 +127,16 @@ export const PopoutViewerWindow: React.FC<{ popoutKey: string }> = ({ popoutKey 
 
     const connect = () => {
       if (closedByEffect) return;
-      const ws = new WebSocket(payload.serverUrl);
+      registeredRef.current = false;
+      setWsConnected(false);
+      const base = payload.serverUrl.replace(/\/$/, '');
+      const wsUrl = base.endsWith('/ws') ? base : `${base}/ws`;
+      const ws = new WebSocket(wsUrl);
       wsRef.current = ws;
 
       ws.onopen = async () => {
-        setWsConnected(true);
-        const appVer = (await window.aysDesktop?.getAppVersion?.()) || '2.2.14';
+        const appVer = (await window.aysDesktop?.getAppVersion?.()) || '2.2.17';
+        if (closedByEffect || wsRef.current !== ws || ws.readyState !== WebSocket.OPEN) return;
         // Ana pencerenin ID'sini devralmamak için preferredId göndermiyoruz (salt-viewer ephemeral oturum)
         ws.send(
           JSON.stringify({
@@ -73,6 +153,7 @@ export const PopoutViewerWindow: React.FC<{ popoutKey: string }> = ({ popoutKey 
       };
 
       ws.onclose = () => {
+        registeredRef.current = false;
         setWsConnected(false);
         if (hb) {
           window.clearInterval(hb);
@@ -92,6 +173,8 @@ export const PopoutViewerWindow: React.FC<{ popoutKey: string }> = ({ popoutKey 
           }
           if (msg.type === 'registered') {
             if (msg.iceServers?.length) iceRef.current = msg.iceServers;
+            registeredRef.current = true;
+            setWsConnected(true);
             return;
           }
           if (msg.type === 'error') {
@@ -118,7 +201,7 @@ export const PopoutViewerWindow: React.FC<{ popoutKey: string }> = ({ popoutKey 
       if (hb) window.clearInterval(hb);
       wsRef.current?.close();
     };
-  }, [payload]);
+  }, [payloadReady, payload]);
 
   useEffect(() => {
     const syncShortcut = () => {
@@ -190,6 +273,13 @@ export const PopoutViewerWindow: React.FC<{ popoutKey: string }> = ({ popoutKey 
     return () => window.clearInterval(timer);
   }, [tabStatus]);
 
+  if (!payloadReady) {
+    return (
+      <div className="h-screen w-screen flex items-center justify-center bg-[#111113] text-white/70 text-xs">
+        Pencere hazırlanıyor...
+      </div>
+    );
+  }
   if (!payload) return null;
 
   return (
@@ -199,6 +289,13 @@ export const PopoutViewerWindow: React.FC<{ popoutKey: string }> = ({ popoutKey 
         targetId={payload.targetId}
         initialLabel={payload.label}
         initialPassword={payload.password}
+        handoffSessionId={payload.handoffSessionId}
+        handoffToken={payload.handoffToken}
+        initialTargetAvatar={payload.targetAvatar}
+        initialPerms={payload.perms}
+        initialCanUsePrivacy={payload.canUsePrivacy}
+        initialChatLogs={payload.chatLogs}
+        initialPreChatLogs={payload.preChatLogs}
         isActive={true}
         branding={payload.branding || DEFAULT_BRANDING}
         effectiveDisplayName={payload.effectiveDisplayName}
@@ -218,7 +315,7 @@ export const PopoutViewerWindow: React.FC<{ popoutKey: string }> = ({ popoutKey 
         }}
         onClosed={(_tid, reason) => {
           if (reason) setToastText(reason);
-          window.setTimeout(() => window.close(), reason ? 900 : 50);
+          window.setTimeout(closePopoutWindow, reason ? 800 : 40);
         }}
         showToast={(msg) => {
           setToastText(msg);

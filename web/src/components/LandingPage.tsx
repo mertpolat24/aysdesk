@@ -2,8 +2,9 @@ import React from 'react';
 import {
   ArrowRight,
   Building2,
-  Laptop,
-  Monitor,
+  Download,
+  ExternalLink,
+  Globe,
   ShieldCheck,
   Sliders,
   Zap,
@@ -15,105 +16,131 @@ interface LandingPageProps {
 
 export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
   return (
-    <div className="space-y-16 sm:space-y-24 pb-10">
-      {/* 1. BÖLÜM: SADE, GÖRSELLİ, REKLAM ODAKLI HERO */}
-      <section className="pt-4 sm:pt-10 grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-14 items-center">
-        {/* Sol: Temiz ve Sade İllüstrasyon */}
-        <div className="lg:col-span-6 relative order-2 lg:order-1">
-          <div className="relative mx-auto max-w-lg">
-            <div className="absolute -inset-8 rounded-full bg-gradient-to-tr from-[#0A84FF]/25 via-[#5856D6]/20 to-transparent blur-3xl pointer-events-none" />
-
-            <div className="relative rounded-[32px] bg-gradient-to-br from-[#0F172A] via-[#131C31] to-[#1B1D36] border border-white/15 p-8 sm:p-10 shadow-2xl overflow-hidden">
-              {/* Arka plan hafif grid */}
-              <div
-                aria-hidden="true"
-                className="absolute inset-0 opacity-20"
-                style={{
-                  backgroundImage:
-                    'radial-gradient(rgba(255,255,255,0.22) 1px, transparent 1px)',
-                  backgroundSize: '22px 22px',
-                }}
-              />
-
-              <div className="relative z-10 flex flex-col items-center text-center gap-7 py-4">
-                <div className="flex items-center justify-center gap-5 sm:gap-8 w-full">
-                  <div className="h-16 w-16 sm:h-20 sm:w-20 rounded-2xl bg-white/[0.08] border border-white/15 flex items-center justify-center shadow-lg">
-                    <Laptop className="w-8 h-8 sm:w-9 sm:h-9 text-[#64D2FF]" />
-                  </div>
-
-                  <div className="flex items-center gap-1.5">
-                    <span className="h-2 w-2 rounded-full bg-[#30D158] animate-pulse" />
-                    <span className="h-[2px] w-10 sm:w-16 bg-gradient-to-r from-[#30D158] via-[#0A84FF] to-[#5856D6]" />
-                    <span className="h-2 w-2 rounded-full bg-[#0A84FF]" />
-                  </div>
-
-                  <div className="h-16 w-16 sm:h-20 sm:w-20 rounded-2xl bg-white/[0.08] border border-white/15 flex items-center justify-center shadow-lg">
-                    <Monitor className="w-8 h-8 sm:w-9 sm:h-9 text-[#A5A4FF]" />
-                  </div>
-                </div>
-
-                <div className="inline-flex items-center gap-3 rounded-2xl bg-white/[0.08] border border-white/15 px-5 py-3 backdrop-blur-md">
-                  <img
-                    src="/alaca-logo.svg"
-                    alt="AysDesk"
-                    className="h-6 w-6 object-contain brightness-0 invert"
-                  />
-                  <div className="text-left">
-                    <div className="text-xs font-bold text-white leading-tight">AysDesk Platformu</div>
-                    <div className="text-[11px] text-white/65">Hızlı · Hafif · Güvenli</div>
-                  </div>
-                </div>
-              </div>
-            </div>
+    <div className="space-y-16 sm:space-y-24 pb-12">
+      {/* 1. KURUMSAL HERO */}
+      <section className="pt-4 sm:pt-8 grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-12 items-center">
+        <div className="lg:col-span-6 space-y-6">
+          <div className="inline-flex items-center gap-2 rounded-full bg-[#0A84FF]/10 border border-[#0A84FF]/25 text-[#0A84FF] px-3.5 py-1 text-xs font-semibold">
+            <ShieldCheck className="w-3.5 h-3.5" />
+            <span>Alaca Yazılım · Kurumsal Uzak Masaüstü Platformu</span>
           </div>
-        </div>
 
-        {/* Sağ: Net Başlık + Detay Sayfasına Yönlendiren Aksiyon */}
-        <div className="lg:col-span-6 space-y-6 order-1 lg:order-2">
           <h1 className="text-4xl sm:text-5xl lg:text-[52px] font-bold tracking-tight text-[#1D1D1F] dark:text-white leading-[1.08]">
-            Anında Bağlan.
+            Hızlı. Güvenli.
             <br />
-            <span className="text-[#0A84FF]">Her Yerden Yönet.</span>
+            <span className="text-[#0A84FF]">Kurumsal Uzak Erişim.</span>
           </h1>
 
-          <p className="text-base sm:text-lg text-[#6E6E73] dark:text-[#A1A1A6] leading-relaxed max-w-lg">
-            Bireysel uzak erişimden kurumsal destek ekiplerine ve kendi sunucunuza kadar tüm uzak
-            masaüstü çözümleri tek çatı altında.
+          <p className="text-base sm:text-lg text-[#6E6E73] dark:text-[#A1A1A6] leading-relaxed max-w-xl">
+            Bireysel bağlantılardan kurumsal destek ekiplerine ve kendi altyapınıza kadar tüm uzak
+            yönetim ihtiyaçlarınızı tek ve şık bir platformda birleştirin.
           </p>
 
           <div className="flex flex-wrap items-center gap-3 pt-1">
             <button
               type="button"
-              onClick={() => onNavigate('/aysdesk')}
+              onClick={() => onNavigate('/downloads')}
               className="inline-flex items-center gap-2 rounded-xl bg-[#0A84FF] hover:bg-[#1E8FFF] text-white px-7 py-3.5 text-sm sm:text-base font-semibold shadow-xl shadow-[#0A84FF]/25 transition active:scale-95"
             >
-              <span>AysDesk&apos;i İncele &amp; İndir</span>
-              <ArrowRight className="w-4 h-4" />
+              <Download className="w-4 h-4" />
+              <span>İndirme Mağazası</span>
             </button>
 
             <button
               type="button"
-              onClick={() => onNavigate('/pro')}
+              onClick={() => onNavigate('/connect')}
               className="inline-flex items-center gap-2 rounded-xl border border-black/15 dark:border-white/20 hover:bg-black/[0.04] dark:hover:bg-white/[0.08] text-[#1D1D1F] dark:text-white px-6 py-3.5 text-sm font-semibold transition"
             >
-              <span>Professional&apos;ı Keşfet</span>
+              <Globe className="w-4 h-4 text-[#0A84FF]" />
+              <span>Web Bağlantısı</span>
             </button>
           </div>
 
           <p className="text-xs text-[#86868B] dark:text-[#8E8E93]">
-            Alaca Yazılım güvencesiyle · Windows 10 / 11 uyumlu · Kurulumsuz tek dosya
+            Windows 10 / 11 uyumlu · Çoklu sekme &amp; yan yana pencere · Kendi sunucunuzda barındırma
           </p>
+        </div>
+
+        {/* Sağ: Stüdyo Ürün Görseli */}
+        <div className="lg:col-span-6 relative">
+          <div className="absolute -inset-6 rounded-full bg-gradient-to-tr from-[#0A84FF]/25 via-[#5856D6]/20 to-transparent blur-3xl pointer-events-none" />
+          <div className="relative rounded-[30px] overflow-hidden border border-black/10 dark:border-white/15 bg-[#0B0E17] shadow-2xl">
+            <img
+              src="/images/hero-remote-workstation.jpg"
+              alt="AysDesk Uzak Masaüstü Çalışma Alanı"
+              className="w-full h-auto object-cover block"
+            />
+          </div>
         </div>
       </section>
 
-      {/* 2. BÖLÜM: 4 NET ÜRÜN KARTI (HER BİRİ KENDİ DETAY SAYFASINA GİDER) */}
+      {/* 2. ÜRÜN EKRAN VİTRİNİ (GERÇEKÇİ STÜDYO GÖRSELLERİ) */}
+      <section className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        <div className="apple-card overflow-hidden flex flex-col justify-between">
+          <div className="bg-[#0F1420] border-b border-black/10 dark:border-white/10">
+            <img
+              src="/images/aysdesk-client-showcase.jpg"
+              alt="AysDesk Masaüstü Çoklu Sekme ve Güvenlik"
+              className="w-full aspect-[16/10] object-cover block"
+            />
+          </div>
+          <div className="p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div className="space-y-1">
+              <h2 className="text-base font-bold text-[#1D1D1F] dark:text-white">
+                Çoklu Sekme &amp; Kilit Ekranı Kontrolü
+              </h2>
+              <p className="text-xs text-[#6E6E73] dark:text-[#A1A1A6]">
+                Aynı anda birden fazla oturumu yönetin, sekmeyi dışarı sürükleyip yan yana çalışın.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => onNavigate('/aysdesk')}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-[#0A84FF]/12 text-[#0A84FF] hover:bg-[#0A84FF]/20 px-4 py-2 text-xs font-semibold shrink-0 transition"
+            >
+              <span>AysDesk İncele</span>
+              <ArrowRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+
+        <div className="apple-card overflow-hidden flex flex-col justify-between">
+          <div className="bg-[#0D101B] border-b border-black/10 dark:border-white/10">
+            <img
+              src="/images/pro-console-ecosystem.jpg"
+              alt="AysDesk Professional ve Sunucu Altyapısı"
+              className="w-full aspect-[16/10] object-cover block"
+            />
+          </div>
+          <div className="p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div className="space-y-1">
+              <h2 className="text-base font-bold text-[#1D1D1F] dark:text-white">
+                Destek Ekipleri &amp; Kendi Sunucu Altyapınız
+              </h2>
+              <p className="text-xs text-[#6E6E73] dark:text-[#A1A1A6]">
+                Klasörlü cihaz ağacı, rol bazlı yetki ve self-host sunucu kontrolü tek ekosistemde.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => onNavigate('/pro')}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-[#5856D6]/15 text-[#5856D6] dark:text-[#A5A4FF] hover:bg-[#5856D6]/25 px-4 py-2 text-xs font-semibold shrink-0 transition"
+            >
+              <span>Professional&apos;a Git</span>
+              <ArrowRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      </section>
+
+      {/* 3. ÇÖZÜM AİLESİ (HER KART KENDİ ÜRÜN SAYFASINA GİDER) */}
       <section className="space-y-6">
         <div className="text-center max-w-xl mx-auto space-y-1.5">
           <h2 className="text-2xl sm:text-3xl font-bold tracking-tight text-[#1D1D1F] dark:text-[#F5F5F7]">
             İhtiyacınıza uygun çözümü seçin
           </h2>
           <p className="text-sm text-[#6E6E73] dark:text-[#A1A1A6]">
-            Detayları inceleyip size uygun sürümü kendi sayfasından indirin veya oluşturun.
+            Her ürün kendi özel sayfasından detaylı incelenebilir veya İndirme Mağazası üzerinden edinilebilir.
           </p>
         </div>
 
@@ -129,11 +156,11 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
               </div>
               <h3 className="text-lg font-bold text-[#1D1D1F] dark:text-[#F5F5F7]">AysDesk</h3>
               <p className="text-xs text-[#6E6E73] dark:text-[#A1A1A6] leading-relaxed">
-                Hızlı ve kurulumsuz bireysel uzak masaüstü bağlantıları.
+                Hızlı, hafif ve kurulumsuz bireysel uzak masaüstü bağlantıları.
               </p>
             </div>
             <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#0A84FF] group-hover:translate-x-0.5 transition">
-              <span>İncele &amp; İndir</span>
+              <span>Ürünü İncele</span>
               <ArrowRight className="w-3.5 h-3.5" />
             </span>
           </button>
@@ -151,11 +178,11 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
                 AysDesk Professional
               </h3>
               <p className="text-xs text-[#6E6E73] dark:text-[#A1A1A6] leading-relaxed">
-                Destek ekipleri için klasörlü cihaz yönetimi ve ekip yetkileri.
+                Destek ekipleri için klasörlü cihaz yönetimi, rol yetkileri ve ERP entegrasyonu.
               </p>
             </div>
             <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#5856D6] dark:text-[#A5A4FF] group-hover:translate-x-0.5 transition">
-              <span>İncele &amp; İndir</span>
+              <span>Profesyonel Çözüm</span>
               <ArrowRight className="w-3.5 h-3.5" />
             </span>
           </button>
@@ -171,11 +198,11 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
               </div>
               <h3 className="text-lg font-bold text-[#1D1D1F] dark:text-[#F5F5F7]">Özel Marka</h3>
               <p className="text-xs text-[#6E6E73] dark:text-[#A1A1A6] leading-relaxed">
-                Logonuz ve sunucu ayarlarınızla firmanıza özel istemci oluşturun.
+                Logonuz ve sunucu yapılandırmanızla firmanıza özel EXE istemci oluşturun.
               </p>
             </div>
             <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#5E5CE6] dark:text-[#8F8DFF] group-hover:translate-x-0.5 transition">
-              <span>Markanı Oluştur</span>
+              <span>Stüdyoyu Aç</span>
               <ArrowRight className="w-3.5 h-3.5" />
             </span>
           </button>
@@ -191,14 +218,50 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
               </div>
               <h3 className="text-lg font-bold text-[#1D1D1F] dark:text-[#F5F5F7]">AysDesk Server</h3>
               <p className="text-xs text-[#6E6E73] dark:text-[#A1A1A6] leading-relaxed">
-                Altyapıyı kendi sunucunuza kurup kapalı ağınızda barındırın.
+                Sunucu bileşenlerini kendi altyapınıza veya kapalı ağınıza kurun.
               </p>
             </div>
             <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#30D158] group-hover:translate-x-0.5 transition">
-              <span>İncele &amp; Kurulum</span>
+              <span>Kurulum &amp; Doküman</span>
               <ArrowRight className="w-3.5 h-3.5" />
             </span>
           </button>
+        </div>
+      </section>
+
+      {/* 4. KURUMSAL EKOSİSTEM */}
+      <section className="apple-card p-6 sm:p-8 flex flex-col md:flex-row items-start md:items-center justify-between gap-6">
+        <div className="space-y-1.5">
+          <div className="text-xs font-semibold uppercase tracking-wider text-[#0A84FF]">
+            Kurumsal Güvence
+          </div>
+          <h2 className="text-xl font-bold text-[#1D1D1F] dark:text-white">
+            Alaca Yazılım &amp; AYS Yazılım Mühendisliği
+          </h2>
+          <p className="text-xs sm:text-sm text-[#6E6E73] dark:text-[#A1A1A6] max-w-2xl">
+            AysDesk; kurumsal ERP, saha operasyonları ve teknik destek süreçleri için Alaca Yazılım
+            ve AYS Yazılım ekosistemi bünyesinde geliştirilmektedir.
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-3 shrink-0">
+          <a
+            href="https://alacayazilim.com.tr"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-1.5 rounded-xl border border-black/15 dark:border-white/20 hover:bg-black/[0.04] dark:hover:bg-white/[0.08] px-4 py-2.5 text-xs font-semibold text-[#1D1D1F] dark:text-white transition"
+          >
+            <span>alacayazilim.com.tr</span>
+            <ExternalLink className="w-3.5 h-3.5 opacity-70" />
+          </a>
+          <a
+            href="https://www.aysyazilim.com/"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-1.5 rounded-xl border border-black/15 dark:border-white/20 hover:bg-black/[0.04] dark:hover:bg-white/[0.08] px-4 py-2.5 text-xs font-semibold text-[#1D1D1F] dark:text-white transition"
+          >
+            <span>aysyazilim.com</span>
+            <ExternalLink className="w-3.5 h-3.5 opacity-70" />
+          </a>
         </div>
       </section>
     </div>

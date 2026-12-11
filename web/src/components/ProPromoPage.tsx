@@ -2,8 +2,6 @@ import React from 'react';
 import {
   ArrowRight,
   Download,
-  FolderKanban,
-  KeyRound,
   Lock,
   Monitor,
   ShieldCheck,
@@ -39,6 +37,7 @@ export const ProPromoPage: React.FC<ProPromoPageProps> = ({ onNavigate }) => {
           <div className="flex flex-wrap items-center gap-3 pt-1">
             <a
               href="/api/download/pro"
+              download="AysDeskPro.exe"
               className="inline-flex items-center gap-2.5 rounded-xl bg-[#5856D6] hover:bg-[#4947C6] text-white px-7 py-3.5 text-sm sm:text-base font-semibold shadow-xl shadow-[#5856D6]/25 transition active:scale-95"
             >
               <Download className="w-5 h-5" />
@@ -60,71 +59,16 @@ export const ProPromoPage: React.FC<ProPromoPageProps> = ({ onNavigate }) => {
           </p>
         </div>
 
-        {/* Sağ Vitrin */}
+        {/* Sağ Vitrin: Gerçek Kurumsal Ürün Görseli */}
         <div className="lg:col-span-6">
-          <div className="apple-card p-6 space-y-4 border border-black/10 dark:border-white/15 shadow-2xl">
-            <div className="flex items-center justify-between pb-3 border-b border-black/[0.06] dark:border-white/[0.08]">
-              <div className="flex items-center gap-2.5">
-                <div className="h-8 w-8 rounded-xl bg-[#5856D6] text-white flex items-center justify-center">
-                  <FolderKanban className="w-4 h-4" />
-                </div>
-                <div>
-                  <div className="text-xs font-bold text-[#1D1D1F] dark:text-white">AysDesk Professional</div>
-                  <div className="text-[10px] text-[#8E8E93]">Müşteri & Cihaz Ağacı</div>
-                </div>
-              </div>
-              <span className="inline-flex items-center gap-1.5 rounded-full bg-[#30D158]/15 text-[#1f9d45] dark:text-[#30D158] px-2.5 py-0.5 text-[11px] font-semibold">
-                <span className="w-1.5 h-1.5 rounded-full bg-[#30D158]" />
-                Canlı Durum
-              </span>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <div className="rounded-xl bg-black/[0.03] dark:bg-white/[0.04] p-3 space-y-1.5 text-xs">
-                <div className="rounded-lg bg-[#5856D6] text-white px-2.5 py-1.5 font-semibold truncate">
-                  Alaca Holding
-                </div>
-                <div className="px-2.5 py-1 text-[#6E6E73] dark:text-[#A1A1A6] truncate">
-                  ↳ Merkez Şube
-                </div>
-                <div className="px-2.5 py-1 text-[#6E6E73] dark:text-[#A1A1A6] truncate">
-                  ↳ Muhasebe
-                </div>
-                <div className="px-2.5 py-1 text-[#6E6E73] dark:text-[#A1A1A6] truncate">
-                  Mağaza Kasa
-                </div>
-              </div>
-
-              <div className="sm:col-span-2 space-y-2">
-                {[
-                  { name: 'Ana Sunucu', code: '318 492 110', online: true, pass: true },
-                  { name: 'Satış Terminali 01', code: '642 108 945', online: true, pass: false },
-                  { name: 'Yedek Kasa', code: '905 331 472', online: false, pass: true },
-                ].map((d) => (
-                  <div
-                    key={d.code}
-                    className="rounded-xl bg-black/[0.02] dark:bg-white/[0.04] border border-black/[0.06] dark:border-white/[0.08] px-3 py-2.5 flex items-center justify-between gap-2"
-                  >
-                    <div className="flex items-center gap-2 min-w-0">
-                      <span
-                        className={`w-2 h-2 rounded-full shrink-0 ${
-                          d.online ? 'bg-[#30D158]' : 'bg-[#8E8E93]'
-                        }`}
-                      />
-                      <div className="min-w-0">
-                        <div className="text-xs font-semibold text-[#1D1D1F] dark:text-white truncate flex items-center gap-1.5">
-                          <span>{d.name}</span>
-                          {d.pass && <KeyRound className="w-3 h-3 text-[#30D158] shrink-0" />}
-                        </div>
-                        <div className="text-[10px] font-mono text-[#8E8E93]">{d.code}</div>
-                      </div>
-                    </div>
-                    <span className="rounded-full bg-[#5856D6]/15 text-[#5856D6] dark:text-[#A5A4FF] px-2.5 py-1 text-[10px] font-semibold shrink-0">
-                      Bağlan
-                    </span>
-                  </div>
-                ))}
-              </div>
+          <div className="relative">
+            <div className="absolute -inset-6 rounded-[36px] bg-gradient-to-tr from-[#5856D6]/25 via-[#0A84FF]/15 to-transparent blur-2xl pointer-events-none" />
+            <div className="relative rounded-[28px] overflow-hidden border border-black/10 dark:border-white/15 bg-[#0D101B] shadow-2xl">
+              <img
+                src="/images/pro-console-ecosystem.jpg"
+                alt="AysDesk Professional Kurumsal Yönetim Ekosistemi"
+                className="w-full h-auto object-cover block"
+              />
             </div>
           </div>
         </div>
