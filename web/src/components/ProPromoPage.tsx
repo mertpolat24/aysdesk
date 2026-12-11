@@ -27,13 +27,13 @@ export const ProPromoPage: React.FC<ProPromoPageProps> = ({ onNavigate }) => {
           </div>
 
           <h1 className="text-4xl sm:text-5xl font-bold tracking-tight text-[#1D1D1F] dark:text-white leading-[1.08]">
-            Ekipler ve destek birimleri için{' '}
-            <span className="text-[#5856D6] dark:text-[#9D9BFF]">tek merkezden</span> yönetim.
+            Destek ekipleri için{' '}
+            <span className="text-[#5856D6] dark:text-[#9D9BFF]">merkezi cihaz</span> yönetimi.
           </h1>
 
           <p className="text-base sm:text-lg text-[#6E6E73] dark:text-[#A1A1A6] leading-relaxed max-w-xl">
-            Müşterilerinizi alt klasörlerde düzenleyin, ekip rolleriyle erişim şifrelerini güvenle
-            koruyun ve masaüstü uygulamasından tek tıkla destek oturumu başlatın.
+            IT ve teknik destek birimlerinizin tüm müşterileri klasörlerde takip etmesi, ekip
+            yetkilerini yönetmesi ve masaüstünden tek tıkla bağlanması için tasarlandı.
           </p>
 
           <div className="flex flex-wrap items-center gap-3 pt-1">
@@ -42,7 +42,7 @@ export const ProPromoPage: React.FC<ProPromoPageProps> = ({ onNavigate }) => {
               className="inline-flex items-center gap-2.5 rounded-xl bg-[#5856D6] hover:bg-[#4947C6] text-white px-7 py-3.5 text-sm sm:text-base font-semibold shadow-xl shadow-[#5856D6]/25 transition active:scale-95"
             >
               <Download className="w-5 h-5" />
-              <span>AysDesk Professional İndir</span>
+              <span>AysDesk Professional İndir (.exe)</span>
             </a>
 
             <button
@@ -50,7 +50,7 @@ export const ProPromoPage: React.FC<ProPromoPageProps> = ({ onNavigate }) => {
               onClick={() => onNavigate('/pro/connect')}
               className="inline-flex items-center gap-2 rounded-xl border border-black/15 dark:border-white/20 hover:bg-black/[0.04] dark:hover:bg-white/[0.08] text-[#1D1D1F] dark:text-white px-5 py-3.5 text-sm font-semibold transition"
             >
-              <span>Müşteri Portalına Git</span>
+              <span>Destek Web Konsolu</span>
               <ArrowRight className="w-4 h-4" />
             </button>
           </div>

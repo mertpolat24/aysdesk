@@ -303,7 +303,7 @@ fn set_fullscreen(window: tauri::WebviewWindow, enabled: bool) -> bool {
 }
 
 #[tauri::command]
-fn open_viewer_popout(
+async fn open_viewer_popout(
     app: AppHandle,
     popout_key: String,
     title: String,
@@ -324,24 +324,24 @@ fn open_viewer_popout(
         .unwrap_or(0);
     let label = format!("viewer-popout-{}", ts);
     let url = format!("index.html?popoutKey={}", safe_key);
-    let mut builder = WebviewWindowBuilder::new(&app, &label, WebviewUrl::App(url.into()))
+    let builder = WebviewWindowBuilder::new(&app, &label, WebviewUrl::App(url.into()))
         .title(&title)
         .inner_size(1060.0, 680.0)
         .min_inner_size(640.0, 420.0)
         .resizable(true)
         .decorations(true);
 
+    let builder = if let (Some(px), Some(py)) = (x, y) {
+        builder.position((px - 140).max(0) as f64, (py - 20).max(0) as f64)
+    } else {
+        builder.center()
+    };
+    let win = builder.build().map_err(|e| e.to_string())?;
     if detect_pro_mode() {
         if let Some(ic) = build_pro_icon() {
-            builder = builder.icon(ic).map_err(|e| e.to_string())?;
+            let _ = win.set_icon(ic);
         }
     }
-    if let (Some(px), Some(py)) = (x, y) {
-        builder = builder.position((px - 140).max(0) as f64, (py - 20).max(0) as f64);
-    } else {
-        builder = builder.center();
-    }
-    let win = builder.build().map_err(|e| e.to_string())?;
     let _ = win.set_focus();
     Ok(label)
 }

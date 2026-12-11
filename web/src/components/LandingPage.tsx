@@ -2,11 +2,10 @@ import React from 'react';
 import {
   ArrowRight,
   Building2,
-  Download,
-  MousePointer2,
+  Laptop,
+  Monitor,
   ShieldCheck,
   Sliders,
-  Wifi,
   Zap,
 } from 'lucide-react';
 
@@ -17,66 +16,51 @@ interface LandingPageProps {
 export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
   return (
     <div className="space-y-16 sm:space-y-24 pb-10">
-      {/* 1. BÖLÜM: ANYDESK TARZI SADE, İNDİRME ODAKLI HERO */}
-      <section className="pt-4 sm:pt-10 grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-12 items-center">
-        {/* Sol: AysDesk Uygulama Vitrin Görseli */}
+      {/* 1. BÖLÜM: SADE, GÖRSELLİ, REKLAM ODAKLI HERO */}
+      <section className="pt-4 sm:pt-10 grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-14 items-center">
+        {/* Sol: Temiz ve Sade İllüstrasyon */}
         <div className="lg:col-span-6 relative order-2 lg:order-1">
           <div className="relative mx-auto max-w-lg">
-            <div className="absolute -inset-6 rounded-[36px] bg-gradient-to-tr from-[#0A84FF]/25 via-[#5856D6]/15 to-transparent blur-2xl pointer-events-none" />
+            <div className="absolute -inset-8 rounded-full bg-gradient-to-tr from-[#0A84FF]/25 via-[#5856D6]/20 to-transparent blur-3xl pointer-events-none" />
 
-            <div className="relative rounded-3xl bg-white/95 dark:bg-[#14151D]/95 border border-black/10 dark:border-white/15 shadow-2xl overflow-hidden backdrop-blur-xl">
-              <div className="px-5 py-3.5 border-b border-black/[0.06] dark:border-white/[0.08] flex items-center justify-between bg-black/[0.02] dark:bg-white/[0.03]">
-                <div className="flex items-center gap-2.5">
-                  <div className="h-7 w-7 rounded-lg bg-[#0A84FF]/12 p-1 flex items-center justify-center">
-                    <img src="/alaca-logo.svg" alt="" className="alaca-logo-adaptive h-full w-full object-contain" />
-                  </div>
-                  <span className="text-xs font-bold text-[#1D1D1F] dark:text-[#F5F5F7]">AysDesk</span>
-                </div>
-                <span className="inline-flex items-center gap-1.5 rounded-full bg-[#30D158]/15 text-[#1f9d45] dark:text-[#30D158] px-2.5 py-0.5 text-[11px] font-semibold">
-                  <span className="w-1.5 h-1.5 rounded-full bg-[#30D158] animate-pulse" />
-                  Çevrimiçi
-                </span>
-              </div>
+            <div className="relative rounded-[32px] bg-gradient-to-br from-[#0F172A] via-[#131C31] to-[#1B1D36] border border-white/15 p-8 sm:p-10 shadow-2xl overflow-hidden">
+              {/* Arka plan hafif grid */}
+              <div
+                aria-hidden="true"
+                className="absolute inset-0 opacity-20"
+                style={{
+                  backgroundImage:
+                    'radial-gradient(rgba(255,255,255,0.22) 1px, transparent 1px)',
+                  backgroundSize: '22px 22px',
+                }}
+              />
 
-              <div className="p-5 space-y-4">
-                <div className="grid grid-cols-2 gap-3">
-                  <div className="rounded-2xl bg-[#F5F5F7] dark:bg-white/[0.05] p-3.5 space-y-1.5 border border-black/[0.04] dark:border-white/[0.06]">
-                    <div className="flex items-center justify-between text-[10px] font-semibold uppercase tracking-wider text-[#8E8E93]">
-                      <span>Bu Cihaz</span>
-                      <Wifi className="w-3.5 h-3.5 text-[#30D158]" />
-                    </div>
-                    <div className="text-xl font-bold tracking-tight tabular-nums text-[#1D1D1F] dark:text-white">
-                      482 910 334
-                    </div>
+              <div className="relative z-10 flex flex-col items-center text-center gap-7 py-4">
+                <div className="flex items-center justify-center gap-5 sm:gap-8 w-full">
+                  <div className="h-16 w-16 sm:h-20 sm:w-20 rounded-2xl bg-white/[0.08] border border-white/15 flex items-center justify-center shadow-lg">
+                    <Laptop className="w-8 h-8 sm:w-9 sm:h-9 text-[#64D2FF]" />
                   </div>
 
-                  <div className="rounded-2xl bg-[#F5F5F7] dark:bg-white/[0.05] p-3.5 space-y-2 border border-black/[0.04] dark:border-white/[0.06]">
-                    <div className="text-[10px] font-semibold uppercase tracking-wider text-[#8E8E93]">
-                      Uzak Adres
-                    </div>
-                    <div className="rounded-lg bg-white dark:bg-[#0D0E14] border border-black/10 dark:border-white/15 px-2.5 py-1 text-xs font-mono font-semibold text-[#1D1D1F] dark:text-white tabular-nums">
-                      719 304 825
-                    </div>
+                  <div className="flex items-center gap-1.5">
+                    <span className="h-2 w-2 rounded-full bg-[#30D158] animate-pulse" />
+                    <span className="h-[2px] w-10 sm:w-16 bg-gradient-to-r from-[#30D158] via-[#0A84FF] to-[#5856D6]" />
+                    <span className="h-2 w-2 rounded-full bg-[#0A84FF]" />
+                  </div>
+
+                  <div className="h-16 w-16 sm:h-20 sm:w-20 rounded-2xl bg-white/[0.08] border border-white/15 flex items-center justify-center shadow-lg">
+                    <Monitor className="w-8 h-8 sm:w-9 sm:h-9 text-[#A5A4FF]" />
                   </div>
                 </div>
 
-                <div className="relative rounded-2xl bg-gradient-to-br from-[#0F172A] via-[#17203A] to-[#1E1B4B] p-4 border border-white/10 overflow-hidden h-36 flex flex-col justify-between">
-                  <div className="flex items-center justify-between text-[10px] text-white/75">
-                    <span className="inline-flex items-center gap-1.5 font-medium">
-                      <span className="w-2 h-2 rounded-full bg-[#30D158]" />
-                      Merkez Bilgisayar
-                    </span>
-                    <span className="rounded-full bg-white/10 px-2 py-0.5 tabular-nums">16 ms</span>
-                  </div>
-                  <div className="grid grid-cols-3 gap-2">
-                    <div className="col-span-2 h-14 rounded-xl bg-white/[0.08] border border-white/10" />
-                    <div className="h-14 rounded-xl bg-white/[0.06] border border-white/10" />
-                  </div>
-                  <div className="absolute right-12 bottom-5 flex items-center gap-1.5 pointer-events-none">
-                    <MousePointer2 className="w-4 h-4 text-[#0A84FF] fill-[#0A84FF] drop-shadow-lg" />
-                    <span className="rounded-full bg-[#0A84FF] text-white px-2.5 py-0.5 text-[10px] font-semibold shadow-lg">
-                      Alaca Destek
-                    </span>
+                <div className="inline-flex items-center gap-3 rounded-2xl bg-white/[0.08] border border-white/15 px-5 py-3 backdrop-blur-md">
+                  <img
+                    src="/alaca-logo.svg"
+                    alt="AysDesk"
+                    className="h-6 w-6 object-contain brightness-0 invert"
+                  />
+                  <div className="text-left">
+                    <div className="text-xs font-bold text-white leading-tight">AysDesk Platformu</div>
+                    <div className="text-[11px] text-white/65">Hızlı · Hafif · Güvenli</div>
                   </div>
                 </div>
               </div>
@@ -84,131 +68,137 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
           </div>
         </div>
 
-        {/* Sağ: Net Başlık + Tek Ana İndirme Butonu */}
+        {/* Sağ: Net Başlık + Detay Sayfasına Yönlendiren Aksiyon */}
         <div className="lg:col-span-6 space-y-6 order-1 lg:order-2">
-          <h1 className="text-4xl sm:text-5xl lg:text-[54px] font-bold tracking-tight text-[#1D1D1F] dark:text-white leading-[1.08]">
-            <span className="text-[#0A84FF]">Saniyeler İçinde</span>
+          <h1 className="text-4xl sm:text-5xl lg:text-[52px] font-bold tracking-tight text-[#1D1D1F] dark:text-white leading-[1.08]">
+            Anında Bağlan.
             <br />
-            Uzaktan Erişim
+            <span className="text-[#0A84FF]">Her Yerden Yönet.</span>
           </h1>
 
           <p className="text-base sm:text-lg text-[#6E6E73] dark:text-[#A1A1A6] leading-relaxed max-w-lg">
-            Sizi bulunduğunuz yerden olmanız gereken yere kurulumsuz ve güvenle bağlıyoruz.
+            Bireysel uzak erişimden kurumsal destek ekiplerine ve kendi sunucunuza kadar tüm uzak
+            masaüstü çözümleri tek çatı altında.
           </p>
 
-          <div className="pt-1">
-            <a
-              href="/api/download/standard"
-              className="inline-flex items-center gap-2.5 rounded-xl bg-[#0A84FF] hover:bg-[#1E8FFF] text-white px-7 py-3.5 text-sm sm:text-base font-semibold shadow-xl shadow-[#0A84FF]/25 transition active:scale-95"
+          <div className="flex flex-wrap items-center gap-3 pt-1">
+            <button
+              type="button"
+              onClick={() => onNavigate('/aysdesk')}
+              className="inline-flex items-center gap-2 rounded-xl bg-[#0A84FF] hover:bg-[#1E8FFF] text-white px-7 py-3.5 text-sm sm:text-base font-semibold shadow-xl shadow-[#0A84FF]/25 transition active:scale-95"
             >
-              <Download className="w-5 h-5" />
-              <span>Hemen İndir</span>
-            </a>
+              <span>AysDesk&apos;i İncele &amp; İndir</span>
+              <ArrowRight className="w-4 h-4" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onNavigate('/pro')}
+              className="inline-flex items-center gap-2 rounded-xl border border-black/15 dark:border-white/20 hover:bg-black/[0.04] dark:hover:bg-white/[0.08] text-[#1D1D1F] dark:text-white px-6 py-3.5 text-sm font-semibold transition"
+            >
+              <span>Professional&apos;ı Keşfet</span>
+            </button>
           </div>
 
           <p className="text-xs text-[#86868B] dark:text-[#8E8E93]">
-            Windows 10 / 11 uyumlu · Kurulum gerektirmez · Tek tıkla çalışır
+            Alaca Yazılım güvencesiyle · Windows 10 / 11 uyumlu · Kurulumsuz tek dosya
           </p>
         </div>
       </section>
 
-      {/* 2. BÖLÜM: ALT 4 ÇÖZÜM KARTI (SADE VE İNDİRME ODAKLI) */}
+      {/* 2. BÖLÜM: 4 NET ÜRÜN KARTI (HER BİRİ KENDİ DETAY SAYFASINA GİDER) */}
       <section className="space-y-6">
         <div className="text-center max-w-xl mx-auto space-y-1.5">
           <h2 className="text-2xl sm:text-3xl font-bold tracking-tight text-[#1D1D1F] dark:text-[#F5F5F7]">
-            İhtiyacınıza uygun sürümü seçin
+            İhtiyacınıza uygun çözümü seçin
           </h2>
           <p className="text-sm text-[#6E6E73] dark:text-[#A1A1A6]">
-            Tek tıkla ücretsiz kullanın veya kendi markanız ve sunucunuzla kurumsal olarak yönetin.
+            Detayları inceleyip size uygun sürümü kendi sayfasından indirin veya oluşturun.
           </p>
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
-          <div className="apple-card p-6 flex flex-col justify-between gap-6">
+          <button
+            type="button"
+            onClick={() => onNavigate('/aysdesk')}
+            className="apple-card p-6 flex flex-col justify-between gap-6 text-left hover:border-[#0A84FF]/40 transition group"
+          >
             <div className="space-y-3">
               <div className="h-11 w-11 rounded-2xl bg-[#0A84FF]/15 text-[#0A84FF] flex items-center justify-center">
                 <Zap className="w-5 h-5" />
               </div>
-              <h3 className="text-lg font-bold text-[#1D1D1F] dark:text-[#F5F5F7]">
-                Ücretsiz İndir
-              </h3>
+              <h3 className="text-lg font-bold text-[#1D1D1F] dark:text-[#F5F5F7]">AysDesk</h3>
               <p className="text-xs text-[#6E6E73] dark:text-[#A1A1A6] leading-relaxed">
-                Hızlı bağlantılar için sade ve kurulumsuz standart masaüstü istemcisi.
+                Hızlı ve kurulumsuz bireysel uzak masaüstü bağlantıları.
               </p>
             </div>
-            <a
-              href="/api/download/standard"
-              className="w-full inline-flex items-center justify-center gap-2 rounded-full bg-[#0A84FF] hover:bg-[#1E8FFF] text-white py-3 px-4 text-xs font-semibold transition"
-            >
-              <Download className="w-3.5 h-3.5" />
-              <span>Ücretsiz İndir</span>
-            </a>
-          </div>
-
-          <div className="apple-card p-6 flex flex-col justify-between gap-6">
-            <div className="space-y-3">
-              <div className="h-11 w-11 rounded-2xl bg-[#5E5CE6]/18 text-[#5E5CE6] dark:text-[#8F8DFF] flex items-center justify-center">
-                <Sliders className="w-5 h-5" />
-              </div>
-              <h3 className="text-lg font-bold text-[#1D1D1F] dark:text-[#F5F5F7]">
-                Özel Marka
-              </h3>
-              <p className="text-xs text-[#6E6E73] dark:text-[#A1A1A6] leading-relaxed">
-                Logonuz, firma adınız ve özel ayarlarınızla kendi masaüstü uygulamanızı hazırlayın.
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={() => onNavigate('/custom')}
-              className="w-full inline-flex items-center justify-center gap-2 rounded-full bg-black/[0.06] hover:bg-black/[0.1] dark:bg-white/[0.08] dark:hover:bg-white/[0.14] text-[#1D1D1F] dark:text-white py-3 px-4 text-xs font-semibold transition"
-            >
-              <span>Özel Marka Oluştur</span>
+            <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#0A84FF] group-hover:translate-x-0.5 transition">
+              <span>İncele &amp; İndir</span>
               <ArrowRight className="w-3.5 h-3.5" />
-            </button>
-          </div>
+            </span>
+          </button>
 
-          <div className="apple-card p-6 flex flex-col justify-between gap-6">
-            <div className="space-y-3">
-              <div className="h-11 w-11 rounded-2xl bg-[#30D158]/15 text-[#30D158] flex items-center justify-center">
-                <Building2 className="w-5 h-5" />
-              </div>
-              <h3 className="text-lg font-bold text-[#1D1D1F] dark:text-[#F5F5F7]">
-                Kendi Sunucunu Kur
-              </h3>
-              <p className="text-xs text-[#6E6E73] dark:text-[#A1A1A6] leading-relaxed">
-                Tüm bağlantıları kendi sunucunuza kurup kapalı ağınızda yönetin.
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={() => onNavigate('/server')}
-              className="w-full inline-flex items-center justify-center gap-2 rounded-full bg-black/[0.06] hover:bg-black/[0.1] dark:bg-white/[0.08] dark:hover:bg-white/[0.14] text-[#1D1D1F] dark:text-white py-3 px-4 text-xs font-semibold transition"
-            >
-              <span>Kurulum & Kılavuz</span>
-              <ArrowRight className="w-3.5 h-3.5" />
-            </button>
-          </div>
-
-          <div className="apple-card p-6 flex flex-col justify-between gap-6 ring-1 ring-[#5856D6]/35">
+          <button
+            type="button"
+            onClick={() => onNavigate('/pro')}
+            className="apple-card p-6 flex flex-col justify-between gap-6 text-left ring-1 ring-[#5856D6]/30 hover:ring-[#5856D6]/60 transition group"
+          >
             <div className="space-y-3">
               <div className="h-11 w-11 rounded-2xl bg-[#5856D6]/18 text-[#5856D6] dark:text-[#A5A4FF] flex items-center justify-center">
                 <ShieldCheck className="w-5 h-5" />
               </div>
               <h3 className="text-lg font-bold text-[#1D1D1F] dark:text-[#F5F5F7]">
-                Profesyonel İndir
+                AysDesk Professional
               </h3>
               <p className="text-xs text-[#6E6E73] dark:text-[#A1A1A6] leading-relaxed">
-                Klasör yapısı, ekip yetkileri ve tek tıkla bağlantı içeren kurumsal sürüm.
+                Destek ekipleri için klasörlü cihaz yönetimi ve ekip yetkileri.
               </p>
             </div>
-            <a
-              href="/api/download/pro"
-              className="w-full inline-flex items-center justify-center gap-2 rounded-full bg-[#5856D6] hover:bg-[#4947C6] text-white py-3 px-4 text-xs font-semibold transition"
-            >
-              <Download className="w-3.5 h-3.5" />
-              <span>Profesyonel İndir</span>
-            </a>
-          </div>
+            <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#5856D6] dark:text-[#A5A4FF] group-hover:translate-x-0.5 transition">
+              <span>İncele &amp; İndir</span>
+              <ArrowRight className="w-3.5 h-3.5" />
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onNavigate('/custom')}
+            className="apple-card p-6 flex flex-col justify-between gap-6 text-left hover:border-[#5E5CE6]/40 transition group"
+          >
+            <div className="space-y-3">
+              <div className="h-11 w-11 rounded-2xl bg-[#5E5CE6]/18 text-[#5E5CE6] dark:text-[#8F8DFF] flex items-center justify-center">
+                <Sliders className="w-5 h-5" />
+              </div>
+              <h3 className="text-lg font-bold text-[#1D1D1F] dark:text-[#F5F5F7]">Özel Marka</h3>
+              <p className="text-xs text-[#6E6E73] dark:text-[#A1A1A6] leading-relaxed">
+                Logonuz ve sunucu ayarlarınızla firmanıza özel istemci oluşturun.
+              </p>
+            </div>
+            <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#5E5CE6] dark:text-[#8F8DFF] group-hover:translate-x-0.5 transition">
+              <span>Markanı Oluştur</span>
+              <ArrowRight className="w-3.5 h-3.5" />
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onNavigate('/server')}
+            className="apple-card p-6 flex flex-col justify-between gap-6 text-left hover:border-[#30D158]/40 transition group"
+          >
+            <div className="space-y-3">
+              <div className="h-11 w-11 rounded-2xl bg-[#30D158]/15 text-[#30D158] flex items-center justify-center">
+                <Building2 className="w-5 h-5" />
+              </div>
+              <h3 className="text-lg font-bold text-[#1D1D1F] dark:text-[#F5F5F7]">AysDesk Server</h3>
+              <p className="text-xs text-[#6E6E73] dark:text-[#A1A1A6] leading-relaxed">
+                Altyapıyı kendi sunucunuza kurup kapalı ağınızda barındırın.
+              </p>
+            </div>
+            <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#30D158] group-hover:translate-x-0.5 transition">
+              <span>İncele &amp; Kurulum</span>
+              <ArrowRight className="w-3.5 h-3.5" />
+            </span>
+          </button>
         </div>
       </section>
     </div>

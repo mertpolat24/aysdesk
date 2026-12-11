@@ -2,7 +2,6 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   ChevronDown,
   Download,
-  ExternalLink,
   Menu,
   Monitor,
   Moon,
@@ -19,10 +18,18 @@ import { CustomBuilderTab } from './components/CustomBuilderTab';
 import { EnrollDownloadPage } from './components/EnrollDownloadPage';
 import { ProWorkspacePage } from './components/ProWorkspacePage';
 import { ProPromoPage } from './components/ProPromoPage';
+import { AysDeskProductPage } from './components/AysDeskProductPage';
 import { LandingPage } from './components/LandingPage';
 
-type RouteKey = 'landing' | 'connect' | 'pro-promo' | 'pro-connect' | 'download' | 'builder';
-type DropdownKey = 'why' | 'solutions' | 'pro' | null;
+type RouteKey =
+  | 'landing'
+  | 'aysdesk'
+  | 'connect'
+  | 'pro-promo'
+  | 'pro-connect'
+  | 'download'
+  | 'builder';
+type DropdownKey = 'products' | 'download' | null;
 
 const SUPPORT_PHONE_DISPLAY = '+90 216 354 6400';
 const SUPPORT_PHONE_HREF = 'tel:+902163546400';
@@ -38,8 +45,9 @@ interface ServerStatus {
 function resolveRouteFromLocation(): RouteKey {
   const path = window.location.pathname.toLowerCase();
   const params = new URLSearchParams(window.location.search);
-  if (/^\/pro\/(connect|portal)(\/|$)/.test(path)) return 'pro-connect';
+  if (/^\/pro\/(connect|portal|console)(\/|$)/.test(path)) return 'pro-connect';
   if (/^\/pro(\/|$)/.test(path)) return 'pro-promo';
+  if (/^\/aysdesk(\/|$)/.test(path)) return 'aysdesk';
   if (/^\/(connect|baglan)(\/|$)/.test(path) || params.has('id') || params.has('connect')) return 'connect';
   if (/^\/(server|sunucu|self-host|download)(\/|$)/.test(path)) return 'download';
   if (/^\/(custom|ozel-marka|builder)(\/|$)/.test(path)) return 'builder';
@@ -141,22 +149,16 @@ export default function App() {
             background: 'radial-gradient(circle, rgba(88,86,214,0.35) 0%, transparent 70%)',
           }}
         />
-        <img
-          src="/alaca-logo.svg"
-          alt=""
-          aria-hidden="true"
-          className="alaca-logo-adaptive alaca-watermark-mask select-none absolute top-1/2 -translate-y-1/2 right-[-6%] w-[520px] sm:w-[660px] max-w-none object-contain opacity-[0.1] dark:opacity-[0.08]"
-        />
       </div>
 
-      {/* Profesyonel ekranında üstteki genel site kategorileri ve barı gizlenir */}
+      {/* Pro çalışma konsolunda üst genel site menüsü gizlenir */}
       {!isProView && (
         <header
           ref={navRef}
           onMouseLeave={() => setOpenMenu(null)}
           className="sticky top-0 z-40 apple-glass border-b border-black/[0.06] dark:border-white/[0.08]"
         >
-          {/* Üst Utility Şeridi: Tema Anahtarı + Müşteri Hattı + Müşteri Portalı */}
+          {/* Üst Bilgi Şeridi */}
           <div className="border-b border-black/[0.05] dark:border-white/[0.06] bg-black/[0.02] dark:bg-black/25">
             <div className="max-w-6xl mx-auto px-4 sm:px-6 h-9 flex items-center justify-between text-[11px] sm:text-xs">
               <button
@@ -184,30 +186,18 @@ export default function App() {
                 </span>
               </button>
 
-              <div className="flex items-center gap-4 text-[#6E6E73] dark:text-[#B8B8C2]">
-                <a
-                  href={SUPPORT_PHONE_HREF}
-                  className="inline-flex items-center gap-1.5 font-medium hover:text-[#1D1D1F] dark:hover:text-white transition"
-                >
-                  <Phone className="w-3 h-3 text-[#0A84FF]" />
-                  <span className="hidden xs:inline">Müşteri Hattı:</span>
-                  <span className="tabular-nums font-semibold">{SUPPORT_PHONE_DISPLAY}</span>
-                </a>
-                <span className="hidden sm:inline text-black/20 dark:text-white/20">|</span>
-                <a
-                  href="/pro/connect"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="hidden sm:inline-flex items-center gap-1 font-medium hover:text-[#1D1D1F] dark:hover:text-white transition"
-                >
-                  <span>Müşteri Portalı</span>
-                  <ExternalLink className="w-3 h-3 opacity-70" />
-                </a>
-              </div>
+              <a
+                href={SUPPORT_PHONE_HREF}
+                className="inline-flex items-center gap-1.5 font-medium text-[#6E6E73] dark:text-[#B8B8C2] hover:text-[#1D1D1F] dark:hover:text-white transition"
+              >
+                <Phone className="w-3 h-3 text-[#0A84FF]" />
+                <span>Müşteri Hattı:</span>
+                <span className="tabular-nums font-semibold">{SUPPORT_PHONE_DISPLAY}</span>
+              </a>
             </div>
           </div>
 
-          {/* Ana Menü Satırı: Logo + Açılır Kategoriler + Bize Ulaşın / İndir */}
+          {/* Ana Navigasyon */}
           <div className="max-w-6xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
             <div className="flex items-center gap-7">
               <button
@@ -232,75 +222,50 @@ export default function App() {
                 </div>
               </button>
 
-              {/* Desktop Açılır Kategori Menüleri */}
+              {/* Açılır Kategoriler */}
               <nav className="hidden md:flex items-center gap-1.5">
-                {/* 1. Neden AysDesk */}
+                {/* 1. Ürünler */}
                 <div
                   className="relative"
-                  onMouseEnter={() => setOpenMenu('why')}
+                  onMouseEnter={() => setOpenMenu('products')}
                 >
                   <button
                     type="button"
-                    onClick={() => setOpenMenu((m) => (m === 'why' ? null : 'why'))}
+                    onClick={() => setOpenMenu((m) => (m === 'products' ? null : 'products'))}
                     className={`inline-flex items-center gap-1 rounded-lg px-3 py-2 text-[13px] font-medium transition ${
-                      openMenu === 'why'
+                      openMenu === 'products'
                         ? 'text-[#0A84FF] bg-black/[0.04] dark:bg-white/[0.08]'
                         : 'text-[#1D1D1F] dark:text-[#E5E5EA] hover:bg-black/[0.04] dark:hover:bg-white/[0.06]'
                     }`}
                   >
-                    <span>Neden AysDesk</span>
-                    <ChevronDown className={`w-3.5 h-3.5 transition-transform ${openMenu === 'why' ? 'rotate-180' : ''}`} />
+                    <span>Ürünler</span>
+                    <ChevronDown className={`w-3.5 h-3.5 transition-transform ${openMenu === 'products' ? 'rotate-180' : ''}`} />
                   </button>
-                  {openMenu === 'why' && (
-                    <div className="absolute left-0 top-full pt-1.5 w-60 z-50">
+                  {openMenu === 'products' && (
+                    <div className="absolute left-0 top-full pt-1.5 w-64 z-50">
                       <div className="rounded-2xl bg-white dark:bg-[#171821] border border-black/10 dark:border-white/15 shadow-2xl p-2 space-y-1">
                         <button
                           type="button"
-                          onClick={() => navigateTo('/')}
+                          onClick={() => navigateTo('/aysdesk')}
                           className="w-full flex items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-medium text-[#1D1D1F] dark:text-white hover:bg-black/[0.05] dark:hover:bg-white/[0.08] transition"
                         >
                           <Monitor className="w-4 h-4 text-[#0A84FF]" />
                           <div>
-                            <div className="font-semibold">AysDesk Masaüstü</div>
-                            <div className="text-[11px] text-[#6E6E73] dark:text-[#8E8E93]">Kurulumsuz uzak erişim</div>
+                            <div className="font-semibold">AysDesk</div>
+                            <div className="text-[11px] text-[#6E6E73] dark:text-[#8E8E93]">Hızlı ve kurulumsuz erişim</div>
                           </div>
                         </button>
-                        <a
-                          href="/api/download/standard"
-                          onClick={() => setOpenMenu(null)}
+                        <button
+                          type="button"
+                          onClick={() => navigateTo('/pro')}
                           className="w-full flex items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-medium text-[#1D1D1F] dark:text-white hover:bg-black/[0.05] dark:hover:bg-white/[0.08] transition"
                         >
-                          <Download className="w-4 h-4 text-[#30D158]" />
+                          <ShieldCheck className="w-4 h-4 text-[#5856D6]" />
                           <div>
-                            <div className="font-semibold">Ücretsiz İndir</div>
-                            <div className="text-[11px] text-[#6E6E73] dark:text-[#8E8E93]">Windows için tek EXE</div>
+                            <div className="font-semibold">AysDesk Professional</div>
+                            <div className="text-[11px] text-[#6E6E73] dark:text-[#8E8E93]">Destek ekipleri ve cihaz yönetimi</div>
                           </div>
-                        </a>
-                      </div>
-                    </div>
-                  )}
-                </div>
-
-                {/* 2. Çözümler */}
-                <div
-                  className="relative"
-                  onMouseEnter={() => setOpenMenu('solutions')}
-                >
-                  <button
-                    type="button"
-                    onClick={() => setOpenMenu((m) => (m === 'solutions' ? null : 'solutions'))}
-                    className={`inline-flex items-center gap-1 rounded-lg px-3 py-2 text-[13px] font-medium transition ${
-                      openMenu === 'solutions'
-                        ? 'text-[#0A84FF] bg-black/[0.04] dark:bg-white/[0.08]'
-                        : 'text-[#1D1D1F] dark:text-[#E5E5EA] hover:bg-black/[0.04] dark:hover:bg-white/[0.06]'
-                    }`}
-                  >
-                    <span>Çözümler</span>
-                    <ChevronDown className={`w-3.5 h-3.5 transition-transform ${openMenu === 'solutions' ? 'rotate-180' : ''}`} />
-                  </button>
-                  {openMenu === 'solutions' && (
-                    <div className="absolute left-0 top-full pt-1.5 w-64 z-50">
-                      <div className="rounded-2xl bg-white dark:bg-[#171821] border border-black/10 dark:border-white/15 shadow-2xl p-2 space-y-1">
+                        </button>
                         <button
                           type="button"
                           onClick={() => navigateTo('/custom')}
@@ -319,8 +284,8 @@ export default function App() {
                         >
                           <Server className="w-4 h-4 text-[#30D158]" />
                           <div>
-                            <div className="font-semibold">Kendi Sunucunu Kur</div>
-                            <div className="text-[11px] text-[#6E6E73] dark:text-[#8E8E93]">Sunucu EXE ve kurulum kılavuzu</div>
+                            <div className="font-semibold">AysDesk Server</div>
+                            <div className="text-[11px] text-[#6E6E73] dark:text-[#8E8E93]">Kendi sunucunuzda barındırın</div>
                           </div>
                         </button>
                       </div>
@@ -328,69 +293,80 @@ export default function App() {
                   )}
                 </div>
 
-                {/* 3. Profesyonel */}
+                {/* 2. İndir (her biri ilgili ürünün detay sayfasına gider) */}
                 <div
                   className="relative"
-                  onMouseEnter={() => setOpenMenu('pro')}
+                  onMouseEnter={() => setOpenMenu('download')}
                 >
                   <button
                     type="button"
-                    onClick={() => setOpenMenu((m) => (m === 'pro' ? null : 'pro'))}
+                    onClick={() => setOpenMenu((m) => (m === 'download' ? null : 'download'))}
                     className={`inline-flex items-center gap-1 rounded-lg px-3 py-2 text-[13px] font-medium transition ${
-                      openMenu === 'pro'
+                      openMenu === 'download'
                         ? 'text-[#0A84FF] bg-black/[0.04] dark:bg-white/[0.08]'
                         : 'text-[#1D1D1F] dark:text-[#E5E5EA] hover:bg-black/[0.04] dark:hover:bg-white/[0.06]'
                     }`}
                   >
-                    <span>Profesyonel</span>
-                    <ChevronDown className={`w-3.5 h-3.5 transition-transform ${openMenu === 'pro' ? 'rotate-180' : ''}`} />
+                    <span>İndirmeler</span>
+                    <ChevronDown className={`w-3.5 h-3.5 transition-transform ${openMenu === 'download' ? 'rotate-180' : ''}`} />
                   </button>
-                  {openMenu === 'pro' && (
-                    <div className="absolute left-0 top-full pt-1.5 w-64 z-50">
+                  {openMenu === 'download' && (
+                    <div className="absolute left-0 top-full pt-1.5 w-60 z-50">
                       <div className="rounded-2xl bg-white dark:bg-[#171821] border border-black/10 dark:border-white/15 shadow-2xl p-2 space-y-1">
+                        <button
+                          type="button"
+                          onClick={() => navigateTo('/aysdesk')}
+                          className="w-full flex items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-medium text-[#1D1D1F] dark:text-white hover:bg-black/[0.05] dark:hover:bg-white/[0.08] transition"
+                        >
+                          <Download className="w-4 h-4 text-[#0A84FF]" />
+                          <div>
+                            <div className="font-semibold">AysDesk</div>
+                            <div className="text-[11px] text-[#6E6E73] dark:text-[#8E8E93]">Standart masaüstü sayfası</div>
+                          </div>
+                        </button>
                         <button
                           type="button"
                           onClick={() => navigateTo('/pro')}
                           className="w-full flex items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-medium text-[#1D1D1F] dark:text-white hover:bg-black/[0.05] dark:hover:bg-white/[0.08] transition"
                         >
-                          <ShieldCheck className="w-4 h-4 text-[#5856D6]" />
+                          <Download className="w-4 h-4 text-[#5856D6]" />
                           <div>
                             <div className="font-semibold">AysDesk Professional</div>
-                            <div className="text-[11px] text-[#6E6E73] dark:text-[#8E8E93]">Özellikler ve kurumsal sürüm</div>
+                            <div className="text-[11px] text-[#6E6E73] dark:text-[#8E8E93]">Kurumsal destek sayfası</div>
                           </div>
                         </button>
-                        <a
-                          href="/api/download/pro"
-                          onClick={() => setOpenMenu(null)}
+                        <button
+                          type="button"
+                          onClick={() => navigateTo('/server')}
                           className="w-full flex items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-medium text-[#1D1D1F] dark:text-white hover:bg-black/[0.05] dark:hover:bg-white/[0.08] transition"
                         >
                           <Download className="w-4 h-4 text-[#30D158]" />
                           <div>
-                            <div className="font-semibold">Profesyonel İndir</div>
-                            <div className="text-[11px] text-[#6E6E73] dark:text-[#8E8E93]">Klasörlü kurumsal masaüstü</div>
+                            <div className="font-semibold">AysDesk Server</div>
+                            <div className="text-[11px] text-[#6E6E73] dark:text-[#8E8E93]">Sunucu indirme &amp; kılavuz</div>
                           </div>
-                        </a>
-                        <a
-                          href="/pro/connect"
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          onClick={() => setOpenMenu(null)}
-                          className="w-full flex items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-medium text-[#1D1D1F] dark:text-white hover:bg-black/[0.05] dark:hover:bg-white/[0.08] transition"
-                        >
-                          <ExternalLink className="w-4 h-4 text-[#0A84FF]" />
-                          <div>
-                            <div className="font-semibold">Müşteri Portalı</div>
-                            <div className="text-[11px] text-[#6E6E73] dark:text-[#8E8E93]">Yönetim paneli oturum açma</div>
-                          </div>
-                        </a>
+                        </button>
                       </div>
                     </div>
                   )}
                 </div>
+
+                {/* 3. Destek Ekibi Web Konsolu (Pro sayfası değil doğrudan /pro/connect) */}
+                <button
+                  type="button"
+                  onClick={() => navigateTo('/pro')}
+                  className={`rounded-lg px-3 py-2 text-[13px] font-medium transition ${
+                    route === 'pro-promo'
+                      ? 'text-[#5856D6] dark:text-[#A5A4FF] bg-black/[0.04] dark:bg-white/[0.08]'
+                      : 'text-[#1D1D1F] dark:text-[#E5E5EA] hover:bg-black/[0.04] dark:hover:bg-white/[0.06]'
+                  }`}
+                >
+                  AysDesk Pro
+                </button>
               </nav>
             </div>
 
-            {/* Sağ Aksiyonlar: Bize Ulaşın + İndir */}
+            {/* Sağ Aksiyonlar */}
             <div className="flex items-center gap-2.5">
               <a
                 href={SUPPORT_PHONE_HREF}
@@ -399,13 +375,14 @@ export default function App() {
                 <Phone className="w-3.5 h-3.5" />
                 <span>Bize Ulaşın</span>
               </a>
-              <a
-                href="/api/download/standard"
+              <button
+                type="button"
+                onClick={() => navigateTo('/aysdesk')}
                 className="inline-flex items-center gap-1.5 rounded-lg border border-black/15 dark:border-white/25 hover:bg-black/[0.04] dark:hover:bg-white/[0.08] text-[#1D1D1F] dark:text-white px-4 py-2 text-xs font-semibold transition"
               >
                 <Download className="w-3.5 h-3.5" />
                 <span>İndir</span>
-              </a>
+              </button>
               <button
                 type="button"
                 onClick={() => setMobileMenuOpen((v) => !v)}
@@ -416,30 +393,24 @@ export default function App() {
             </div>
           </div>
 
-          {/* Mobil Açılır Menü */}
+          {/* Mobil Menü */}
           {mobileMenuOpen && (
             <div className="md:hidden border-t border-black/10 dark:border-white/10 bg-white dark:bg-[#13141B] px-4 py-3 space-y-2 text-xs font-medium">
               <button type="button" onClick={() => navigateTo('/')} className="block w-full text-left py-1.5">
                 Ana Sayfa
               </button>
-              <a href="/api/download/standard" className="block w-full text-left py-1.5 font-semibold text-[#0A84FF]">
-                Ücretsiz İndir
-              </a>
-              <button type="button" onClick={() => navigateTo('/custom')} className="block w-full text-left py-1.5">
-                Özel Marka
-              </button>
-              <button type="button" onClick={() => navigateTo('/server')} className="block w-full text-left py-1.5">
-                Kendi Sunucunu Kur
+              <button type="button" onClick={() => navigateTo('/aysdesk')} className="block w-full text-left py-1.5 font-semibold text-[#0A84FF]">
+                AysDesk (İndir)
               </button>
               <button type="button" onClick={() => navigateTo('/pro')} className="block w-full text-left py-1.5">
                 AysDesk Professional
               </button>
-              <a href="/api/download/pro" className="block w-full text-left py-1.5">
-                Profesyonel İndir
-              </a>
-              <a href="/pro/connect" target="_blank" rel="noopener noreferrer" className="block w-full text-left py-1.5 text-[#5856D6]">
-                Müşteri Portalı
-              </a>
+              <button type="button" onClick={() => navigateTo('/custom')} className="block w-full text-left py-1.5">
+                Özel Marka
+              </button>
+              <button type="button" onClick={() => navigateTo('/server')} className="block w-full text-left py-1.5">
+                AysDesk Server
+              </button>
               <a href={SUPPORT_PHONE_HREF} className="inline-flex items-center gap-1.5 py-1.5 text-[#0A84FF] font-semibold">
                 <Phone className="w-3.5 h-3.5" /> Müşteri Hattı: {SUPPORT_PHONE_DISPLAY}
               </a>
@@ -455,6 +426,7 @@ export default function App() {
         }`}
       >
         {route === 'landing' && <LandingPage onNavigate={navigateTo} />}
+        {route === 'aysdesk' && <AysDeskProductPage />}
         {route === 'connect' && (
           <WebViewerTab
             serverUrl={defaultServerUrl}
@@ -523,14 +495,17 @@ export default function App() {
                 <Phone className="w-3.5 h-3.5 text-[#0A84FF]" />
                 <span className="tabular-nums">{SUPPORT_PHONE_DISPLAY}</span>
               </a>
+              <button type="button" onClick={() => navigateTo('/aysdesk')} className="hover:underline">
+                AysDesk
+              </button>
+              <button type="button" onClick={() => navigateTo('/pro')} className="hover:underline">
+                Professional
+              </button>
               <button type="button" onClick={() => navigateTo('/custom')} className="hover:underline">
                 Özel Marka
               </button>
               <button type="button" onClick={() => navigateTo('/server')} className="hover:underline">
-                Sunucu Kurulumu
-              </button>
-              <button type="button" onClick={() => navigateTo('/pro')} className="hover:underline">
-                Profesyonel
+                Sunucu
               </button>
             </div>
           </div>

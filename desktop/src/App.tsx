@@ -715,9 +715,10 @@ function MainDesktopApp() {
     await new Promise((r) => setTimeout(r, 90));
     try {
       await window.aysDesktop?.openViewerPopout?.(key, `${tab.label} — AysDesk`, screenX, screenY);
-    } catch {
+    } catch (err) {
       localStorage.removeItem(`aysdesk_popout_${key}`);
-      showToast('Ayrı pencere açılamadı.');
+      const detail = err instanceof Error ? err.message : typeof err === 'string' ? err : '';
+      showToast(detail ? `Ayrı pencere açılamadı: ${detail}` : 'Ayrı pencere açılamadı.');
     }
   };
 
