@@ -312,10 +312,16 @@ fn sync_clipboard_seq() {
 }
 
 #[tauri::command]
-fn poll_clipboard(force: bool) -> ClipboardPollResult {
+async fn poll_clipboard(force: bool) -> ClipboardPollResult {
     #[cfg(windows)]
     {
-        return win_input::poll_clipboard(force);
+        return tokio::task::spawn_blocking(move || win_input::poll_clipboard(force))
+            .await
+            .unwrap_or(ClipboardPollResult {
+                changed: false,
+                text: None,
+                files: Vec::new(),
+            });
     }
     #[cfg(not(windows))]
     {
@@ -773,11 +779,27 @@ fn start_show_window_listener(app: AppHandle) {
     });
 }
 
+#[cfg(windows)]
+fn configure_webview_data_dir() {
+    if let Some(base) = dirs::data_local_dir() {
+        let folder = if detect_pro_mode() {
+            base.join("AysDeskPro").join("WebView2")
+        } else {
+            base.join("AysDesk").join("WebView2")
+        };
+        let _ = fs::create_dir_all(&folder);
+        std::env::set_var("WEBVIEW2_USER_DATA_FOLDER", &folder);
+    }
+}
+
 fn main() {
     #[cfg(windows)]
     if !ensure_single_instance() {
         return;
     }
+
+    #[cfg(windows)]
+    configure_webview_data_dir();
 
     tauri::Builder::default()
         .setup(|app| {

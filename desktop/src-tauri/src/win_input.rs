@@ -86,13 +86,14 @@ mod win {
         MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN,
         MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL, MOUSEINPUT,
     };
+    use windows_sys::Win32::System::Threading::GetCurrentThreadId;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         CallNextHookEx, DispatchMessageW, FindWindowW, GetAncestor, GetCursorPos,
-        GetForegroundWindow, GetMessageW, GetSystemMetrics, SendMessageW, SetCursorPos,
-        SetWindowDisplayAffinity, SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx,
-        WindowFromPoint, GA_ROOT, HHOOK, KBDLLHOOKSTRUCT, MSG, SM_CXSCREEN, SM_CXVIRTUALSCREEN,
-        SM_CYSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
-        WDA_EXCLUDEFROMCAPTURE, WH_KEYBOARD_LL, WM_KEYDOWN, WM_NCHITTEST, WM_SYSKEYDOWN,
+        GetForegroundWindow, GetMessageW, GetSystemMetrics, PostThreadMessageW, SendMessageW,
+        SetCursorPos, SetWindowDisplayAffinity, SetWindowsHookExW, TranslateMessage,
+        UnhookWindowsHookEx, WindowFromPoint, GA_ROOT, HHOOK, KBDLLHOOKSTRUCT, MSG, SM_CXSCREEN,
+        SM_CXVIRTUALSCREEN, SM_CYSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
+        WDA_EXCLUDEFROMCAPTURE, WH_KEYBOARD_LL, WM_KEYDOWN, WM_NCHITTEST, WM_QUIT, WM_SYSKEYDOWN,
     };
     use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
     use std::sync::OnceLock;
@@ -645,6 +646,7 @@ mod win {
     static HOOK_ACTIVE: AtomicBool = AtomicBool::new(false);
     static VIEWER_HWND: AtomicIsize = AtomicIsize::new(0);
     static HOOK_STARTED: AtomicBool = AtomicBool::new(false);
+    static HOOK_THREAD_ID: AtomicU32 = AtomicU32::new(0);
     static HOOK_APP: OnceLock<AppHandle> = OnceLock::new();
 
     unsafe extern "system" fn ll_keyboard_proc(code: i32, wparam: usize, lparam: isize) -> isize {
@@ -675,22 +677,41 @@ mod win {
     pub fn set_viewer_keyboard_hook(app: &AppHandle, main_hwnd: isize, enabled: bool) {
         let _ = HOOK_APP.set(app.clone());
         VIEWER_HWND.store(main_hwnd, Ordering::Relaxed);
-        HOOK_ACTIVE.store(enabled, Ordering::Relaxed);
-        if enabled && !HOOK_STARTED.swap(true, Ordering::SeqCst) {
-            std::thread::spawn(|| unsafe {
-                let hmod = GetModuleHandleW(null());
-                let hook: HHOOK = SetWindowsHookExW(WH_KEYBOARD_LL, Some(ll_keyboard_proc), hmod, 0);
-                if hook.is_null() {
+        HOOK_ACTIVE.store(enabled, Ordering::SeqCst);
+        if enabled {
+            if !HOOK_STARTED.swap(true, Ordering::SeqCst) {
+                std::thread::spawn(|| unsafe {
+                    let tid = GetCurrentThreadId();
+                    let hmod = GetModuleHandleW(null());
+                    let hook: HHOOK = SetWindowsHookExW(WH_KEYBOARD_LL, Some(ll_keyboard_proc), hmod, 0);
+                    if hook.is_null() {
+                        HOOK_STARTED.store(false, Ordering::SeqCst);
+                        return;
+                    }
+                    HOOK_THREAD_ID.store(tid, Ordering::SeqCst);
+                    if !HOOK_ACTIVE.load(Ordering::SeqCst) {
+                        UnhookWindowsHookEx(hook);
+                        HOOK_THREAD_ID.store(0, Ordering::SeqCst);
+                        HOOK_STARTED.store(false, Ordering::SeqCst);
+                        return;
+                    }
+                    let mut msg: MSG = std::mem::zeroed();
+                    while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
+                        TranslateMessage(&msg);
+                        DispatchMessageW(&msg);
+                    }
+                    UnhookWindowsHookEx(hook);
+                    HOOK_THREAD_ID.store(0, Ordering::SeqCst);
                     HOOK_STARTED.store(false, Ordering::SeqCst);
-                    return;
+                });
+            }
+        } else {
+            let tid = HOOK_THREAD_ID.swap(0, Ordering::SeqCst);
+            if tid != 0 {
+                unsafe {
+                    PostThreadMessageW(tid, WM_QUIT, 0, 0);
                 }
-                let mut msg: MSG = std::mem::zeroed();
-                while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
-                    TranslateMessage(&msg);
-                    DispatchMessageW(&msg);
-                }
-                UnhookWindowsHookEx(hook);
-            });
+            }
         }
     }
 

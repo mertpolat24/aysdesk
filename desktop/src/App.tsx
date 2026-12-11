@@ -775,11 +775,16 @@ export default function App() {
           }
         };
         runUpdateCheck();
-        window.setInterval(runUpdateCheck, 10 * 60 * 1000);
+        let updateIntervalId = window.setInterval(runUpdateCheck, 10 * 60 * 1000);
+        updateIntervalRef = updateIntervalId;
       }
       setUnattendedPass(localStorage.getItem('aysdesk_unattended_pass') || '');
     };
+    let updateIntervalRef: number | null = null;
     load();
+    return () => {
+      if (updateIntervalRef !== null) window.clearInterval(updateIntervalRef);
+    };
   }, []);
 
   const sendSignal = (msg: SignalMessage) => {
@@ -1371,8 +1376,13 @@ export default function App() {
         });
         if (heartbeatTimer) window.clearInterval(heartbeatTimer);
         measurePing();
+        let idlePingTicks = 0;
         heartbeatTimer = window.setInterval(() => {
-          measurePing();
+          idlePingTicks += 1;
+          // Boştayken 25 saniyede bir, aktif oturumda 5 saniyede bir ping ölç (gereksiz UI yeniden çizimini engelle)
+          if (sessionRoleRef.current || idlePingTicks % 5 === 0) {
+            measurePing();
+          }
         }, 5_000);
       };
 
@@ -1405,7 +1415,7 @@ export default function App() {
             const avg = Math.round(
               pingSamplesRef.current.reduce((a, b) => a + b, 0) / pingSamplesRef.current.length,
             );
-            setPingMs(avg);
+            setPingMs((prev) => (prev === null || Math.abs(prev - avg) >= 4 ? avg : prev));
             pingSentAtRef.current = null;
           }
           return;
