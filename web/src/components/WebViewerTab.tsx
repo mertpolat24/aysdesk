@@ -304,11 +304,11 @@ export const WebViewerTab: React.FC<Props> = ({
     }
   }, [initialTargetId, initialPassword]);
 
-  // URL (?connect=123456789&pass=...&auto=1) veya Pro panelinden gelen tek tıkla otomatik bağlantı
+  // URL (?id=123456789&pass=...&auto=1) veya Pro panelinden gelen tek tıkla otomatik bağlantı
   useEffect(() => {
     if (!wsConnected || !myId || inSession) return;
     const params = new URLSearchParams(window.location.search);
-    const urlConnect = (params.get('connect') || '').replace(/\D/g, '');
+    const urlConnect = (params.get('id') || params.get('connect') || '').replace(/\D/g, '');
     const urlPass = params.get('pass') || '';
     const urlAuto = params.get('auto') === '1' || Boolean(urlConnect);
 

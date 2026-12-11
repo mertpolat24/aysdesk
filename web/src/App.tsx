@@ -18,9 +18,10 @@ import { DownloadSelfHostTab } from './components/DownloadSelfHostTab';
 import { CustomBuilderTab } from './components/CustomBuilderTab';
 import { EnrollDownloadPage } from './components/EnrollDownloadPage';
 import { ProWorkspacePage } from './components/ProWorkspacePage';
+import { ProPromoPage } from './components/ProPromoPage';
 import { LandingPage } from './components/LandingPage';
 
-type RouteKey = 'landing' | 'connect' | 'pro' | 'download' | 'builder';
+type RouteKey = 'landing' | 'connect' | 'pro-promo' | 'pro-connect' | 'download' | 'builder';
 type DropdownKey = 'why' | 'solutions' | 'pro' | null;
 
 const SUPPORT_PHONE_DISPLAY = '+90 216 354 6400';
@@ -37,10 +38,11 @@ interface ServerStatus {
 function resolveRouteFromLocation(): RouteKey {
   const path = window.location.pathname.toLowerCase();
   const params = new URLSearchParams(window.location.search);
-  if (/^\/pro(\/|$)/.test(path)) return 'pro';
-  if (/^\/(baglan|connect)(\/|$)/.test(path) || params.has('connect')) return 'connect';
-  if (/^\/(sunucu|self-host|download)(\/|$)/.test(path)) return 'download';
-  if (/^\/(ozel-marka|builder)(\/|$)/.test(path)) return 'builder';
+  if (/^\/pro\/(connect|portal)(\/|$)/.test(path)) return 'pro-connect';
+  if (/^\/pro(\/|$)/.test(path)) return 'pro-promo';
+  if (/^\/(connect|baglan)(\/|$)/.test(path) || params.has('id') || params.has('connect')) return 'connect';
+  if (/^\/(server|sunucu|self-host|download)(\/|$)/.test(path)) return 'download';
+  if (/^\/(custom|ozel-marka|builder)(\/|$)/.test(path)) return 'builder';
   return 'landing';
 }
 
@@ -120,7 +122,7 @@ export default function App() {
     return <EnrollDownloadPage code={enrollMatch[1]} />;
   }
 
-  const isProView = route === 'pro';
+  const isProView = route === 'pro-connect';
 
   return (
     <div className="min-h-screen flex flex-col relative overflow-x-clip">
@@ -193,7 +195,7 @@ export default function App() {
                 </a>
                 <span className="hidden sm:inline text-black/20 dark:text-white/20">|</span>
                 <a
-                  href="/pro"
+                  href="/pro/connect"
                   target="_blank"
                   rel="noopener noreferrer"
                   className="hidden sm:inline-flex items-center gap-1 font-medium hover:text-[#1D1D1F] dark:hover:text-white transition"
@@ -257,23 +259,23 @@ export default function App() {
                           onClick={() => navigateTo('/')}
                           className="w-full flex items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-medium text-[#1D1D1F] dark:text-white hover:bg-black/[0.05] dark:hover:bg-white/[0.08] transition"
                         >
-                          <Download className="w-4 h-4 text-[#0A84FF]" />
+                          <Monitor className="w-4 h-4 text-[#0A84FF]" />
                           <div>
                             <div className="font-semibold">AysDesk Masaüstü</div>
                             <div className="text-[11px] text-[#6E6E73] dark:text-[#8E8E93]">Kurulumsuz uzak erişim</div>
                           </div>
                         </button>
-                        <button
-                          type="button"
-                          onClick={() => navigateTo('/baglan')}
+                        <a
+                          href="/api/download/standard"
+                          onClick={() => setOpenMenu(null)}
                           className="w-full flex items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-medium text-[#1D1D1F] dark:text-white hover:bg-black/[0.05] dark:hover:bg-white/[0.08] transition"
                         >
-                          <Monitor className="w-4 h-4 text-[#30D158]" />
+                          <Download className="w-4 h-4 text-[#30D158]" />
                           <div>
-                            <div className="font-semibold">Tarayıcıdan Bağlan</div>
-                            <div className="text-[11px] text-[#6E6E73] dark:text-[#8E8E93]">Web üzerinden anlık oturum</div>
+                            <div className="font-semibold">Ücretsiz İndir</div>
+                            <div className="text-[11px] text-[#6E6E73] dark:text-[#8E8E93]">Windows için tek EXE</div>
                           </div>
-                        </button>
+                        </a>
                       </div>
                     </div>
                   )}
@@ -301,7 +303,7 @@ export default function App() {
                       <div className="rounded-2xl bg-white dark:bg-[#171821] border border-black/10 dark:border-white/15 shadow-2xl p-2 space-y-1">
                         <button
                           type="button"
-                          onClick={() => navigateTo('/ozel-marka')}
+                          onClick={() => navigateTo('/custom')}
                           className="w-full flex items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-medium text-[#1D1D1F] dark:text-white hover:bg-black/[0.05] dark:hover:bg-white/[0.08] transition"
                         >
                           <Sliders className="w-4 h-4 text-[#5E5CE6]" />
@@ -312,7 +314,7 @@ export default function App() {
                         </button>
                         <button
                           type="button"
-                          onClick={() => navigateTo('/sunucu')}
+                          onClick={() => navigateTo('/server')}
                           className="w-full flex items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-medium text-[#1D1D1F] dark:text-white hover:bg-black/[0.05] dark:hover:bg-white/[0.08] transition"
                         >
                           <Server className="w-4 h-4 text-[#30D158]" />
@@ -346,28 +348,39 @@ export default function App() {
                   {openMenu === 'pro' && (
                     <div className="absolute left-0 top-full pt-1.5 w-64 z-50">
                       <div className="rounded-2xl bg-white dark:bg-[#171821] border border-black/10 dark:border-white/15 shadow-2xl p-2 space-y-1">
+                        <button
+                          type="button"
+                          onClick={() => navigateTo('/pro')}
+                          className="w-full flex items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-medium text-[#1D1D1F] dark:text-white hover:bg-black/[0.05] dark:hover:bg-white/[0.08] transition"
+                        >
+                          <ShieldCheck className="w-4 h-4 text-[#5856D6]" />
+                          <div>
+                            <div className="font-semibold">AysDesk Professional</div>
+                            <div className="text-[11px] text-[#6E6E73] dark:text-[#8E8E93]">Özellikler ve kurumsal sürüm</div>
+                          </div>
+                        </button>
                         <a
                           href="/api/download/pro"
                           onClick={() => setOpenMenu(null)}
                           className="w-full flex items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-medium text-[#1D1D1F] dark:text-white hover:bg-black/[0.05] dark:hover:bg-white/[0.08] transition"
                         >
-                          <Download className="w-4 h-4 text-[#5856D6]" />
+                          <Download className="w-4 h-4 text-[#30D158]" />
                           <div>
                             <div className="font-semibold">Profesyonel İndir</div>
                             <div className="text-[11px] text-[#6E6E73] dark:text-[#8E8E93]">Klasörlü kurumsal masaüstü</div>
                           </div>
                         </a>
                         <a
-                          href="/pro"
+                          href="/pro/connect"
                           target="_blank"
                           rel="noopener noreferrer"
                           onClick={() => setOpenMenu(null)}
                           className="w-full flex items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-medium text-[#1D1D1F] dark:text-white hover:bg-black/[0.05] dark:hover:bg-white/[0.08] transition"
                         >
-                          <ShieldCheck className="w-4 h-4 text-[#0A84FF]" />
+                          <ExternalLink className="w-4 h-4 text-[#0A84FF]" />
                           <div>
                             <div className="font-semibold">Müşteri Portalı</div>
-                            <div className="text-[11px] text-[#6E6E73] dark:text-[#8E8E93]">Web yönetim panelini aç</div>
+                            <div className="text-[11px] text-[#6E6E73] dark:text-[#8E8E93]">Yönetim paneli oturum açma</div>
                           </div>
                         </a>
                       </div>
@@ -409,19 +422,22 @@ export default function App() {
               <button type="button" onClick={() => navigateTo('/')} className="block w-full text-left py-1.5">
                 Ana Sayfa
               </button>
-              <button type="button" onClick={() => navigateTo('/ozel-marka')} className="block w-full text-left py-1.5">
+              <a href="/api/download/standard" className="block w-full text-left py-1.5 font-semibold text-[#0A84FF]">
+                Ücretsiz İndir
+              </a>
+              <button type="button" onClick={() => navigateTo('/custom')} className="block w-full text-left py-1.5">
                 Özel Marka
               </button>
-              <button type="button" onClick={() => navigateTo('/sunucu')} className="block w-full text-left py-1.5">
+              <button type="button" onClick={() => navigateTo('/server')} className="block w-full text-left py-1.5">
                 Kendi Sunucunu Kur
+              </button>
+              <button type="button" onClick={() => navigateTo('/pro')} className="block w-full text-left py-1.5">
+                AysDesk Professional
               </button>
               <a href="/api/download/pro" className="block w-full text-left py-1.5">
                 Profesyonel İndir
               </a>
-              <button type="button" onClick={() => navigateTo('/baglan')} className="block w-full text-left py-1.5">
-                Tarayıcıdan Bağlan
-              </button>
-              <a href="/pro" target="_blank" rel="noopener noreferrer" className="block w-full text-left py-1.5 text-[#5856D6]">
+              <a href="/pro/connect" target="_blank" rel="noopener noreferrer" className="block w-full text-left py-1.5 text-[#5856D6]">
                 Müşteri Portalı
               </a>
               <a href={SUPPORT_PHONE_HREF} className="inline-flex items-center gap-1.5 py-1.5 text-[#0A84FF] font-semibold">
@@ -448,7 +464,8 @@ export default function App() {
             onAutoConnectConsumed={() => setProConnectReq(null)}
           />
         )}
-        {route === 'pro' && (
+        {route === 'pro-promo' && <ProPromoPage onNavigate={navigateTo} />}
+        {route === 'pro-connect' && (
           <ProWorkspacePage
             latestVersion={serverStatus?.latestVersion}
             onConnect={(id, pass) => {
@@ -463,11 +480,11 @@ export default function App() {
                   // ignore
                 }
               }
-              const targetUrl = `/baglan?connect=${encodeURIComponent(clean)}&auto=1`;
+              const targetUrl = `/connect?id=${encodeURIComponent(clean)}&auto=1`;
               const opened = window.open(targetUrl, '_blank');
               if (!opened) {
                 setProConnectReq({ id: clean, pass });
-                navigateTo('/baglan');
+                navigateTo('/connect');
               }
             }}
           />
@@ -475,7 +492,7 @@ export default function App() {
         {route === 'download' && (
           <DownloadSelfHostTab
             serverStatus={serverStatus}
-            onGoCustomBuilder={() => navigateTo('/ozel-marka')}
+            onGoCustomBuilder={() => navigateTo('/custom')}
           />
         )}
         {route === 'builder' && (
@@ -506,15 +523,15 @@ export default function App() {
                 <Phone className="w-3.5 h-3.5 text-[#0A84FF]" />
                 <span className="tabular-nums">{SUPPORT_PHONE_DISPLAY}</span>
               </a>
-              <button type="button" onClick={() => navigateTo('/ozel-marka')} className="hover:underline">
+              <button type="button" onClick={() => navigateTo('/custom')} className="hover:underline">
                 Özel Marka
               </button>
-              <button type="button" onClick={() => navigateTo('/sunucu')} className="hover:underline">
+              <button type="button" onClick={() => navigateTo('/server')} className="hover:underline">
                 Sunucu Kurulumu
               </button>
-              <a href="/pro" target="_blank" rel="noopener noreferrer" className="hover:underline">
+              <button type="button" onClick={() => navigateTo('/pro')} className="hover:underline">
                 Profesyonel
-              </a>
+              </button>
             </div>
           </div>
         </footer>

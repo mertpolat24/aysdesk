@@ -159,7 +159,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
             </div>
             <button
               type="button"
-              onClick={() => onNavigate('/ozel-marka')}
+              onClick={() => onNavigate('/custom')}
               className="w-full inline-flex items-center justify-center gap-2 rounded-full bg-black/[0.06] hover:bg-black/[0.1] dark:bg-white/[0.08] dark:hover:bg-white/[0.14] text-[#1D1D1F] dark:text-white py-3 px-4 text-xs font-semibold transition"
             >
               <span>Özel Marka Oluştur</span>
@@ -181,7 +181,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
             </div>
             <button
               type="button"
-              onClick={() => onNavigate('/sunucu')}
+              onClick={() => onNavigate('/server')}
               className="w-full inline-flex items-center justify-center gap-2 rounded-full bg-black/[0.06] hover:bg-black/[0.1] dark:bg-white/[0.08] dark:hover:bg-white/[0.14] text-[#1D1D1F] dark:text-white py-3 px-4 text-xs font-semibold transition"
             >
               <span>Kurulum & Kılavuz</span>
