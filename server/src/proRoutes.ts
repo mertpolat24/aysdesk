@@ -11,6 +11,7 @@ import {
   ensureBootstrapOrganization,
   ensureFolder,
   findOrganizationByApiKey,
+  findOrganizationDeviceByAysDeskId,
   findOrganizationIdsByAysDeskId,
   getActiveProUserFromToken,
   getOrganizationById,
@@ -22,6 +23,7 @@ import {
   markProEnrollLinkUsed,
   normalizeAysId,
   signProToken,
+  updateOrganizationDevice,
   updateOrganizationIntegration,
   updateOrganizationUser,
   upsertOrganizationDevice,
@@ -62,6 +64,7 @@ function sanitizeUser(u: ProUser) {
 
 export interface ProRealtimeHub {
   notifyPeerStatus: (aysDeskId: string, online: boolean) => void;
+  syncHostPasswordToOrg: (orgId: string, aysDeskId: string, password: string, machineAlias?: string) => Promise<void>;
 }
 
 export function registerProAndIntegrationRoutes(app: Express, deps: ProRoutesDeps): ProRealtimeHub {
@@ -230,6 +233,7 @@ export function registerProAndIntegrationRoutes(app: Express, deps: ProRoutesDep
 
   app.get('/api/pro/workspace', requireProAuth, (req: AuthedProRequest, res) => {
     const orgId = req.proOrg!.id;
+    const isAdmin = req.proUser!.role === 'owner' || req.proUser!.role === 'admin';
     const onlineSet = deps.getOnlinePeerIds();
     const folders = listOrganizationFolders(orgId);
     const devices = listOrganizationDevices(orgId);
@@ -253,7 +257,8 @@ export function registerProAndIntegrationRoutes(app: Express, deps: ProRoutesDep
           machineName: d.machineName || null,
           windowsUser: d.windowsUser || null,
           appVersion: d.appVersion || null,
-          unattendedPassword: decryptSecret(d.encryptedPassword) || null,
+          hasPassword: Boolean(d.encryptedPassword),
+          unattendedPassword: isAdmin ? decryptSecret(d.encryptedPassword) || null : null,
           notes: d.notes || null,
           online: onlineSet.has(d.aysDeskId),
           lastEnrolledAt: d.lastEnrolledAt || null,
@@ -350,6 +355,40 @@ export function registerProAndIntegrationRoutes(app: Express, deps: ProRoutesDep
     });
     pushOrgEvent(req.proOrg!.id, 'workspace-changed', { reason: 'device' });
     res.json(dev);
+  });
+
+  app.patch('/api/pro/devices/:id', requireProAuth, (req: AuthedProRequest, res) => {
+    const isAdmin = req.proUser!.role === 'owner' || req.proUser!.role === 'admin';
+    const body = req.body as {
+      folderId?: string;
+      aysDeskId?: string;
+      machineAlias?: string;
+      unattendedPassword?: string;
+      updatePassword?: boolean;
+      notes?: string;
+    };
+    const updated = updateOrganizationDevice(req.proOrg!.id, String(req.params.id || ''), {
+      folderId: body?.folderId,
+      aysDeskId: body?.aysDeskId,
+      machineAlias: body?.machineAlias,
+      notes: body?.notes,
+      unattendedPassword: isAdmin ? body?.unattendedPassword : undefined,
+      updatePassword: isAdmin ? Boolean(body?.updatePassword) : false,
+    });
+    if (!updated) {
+      res.status(404).json({ error: 'Cihaz bulunamadı.' });
+      return;
+    }
+    pushOrgEvent(req.proOrg!.id, 'workspace-changed', { reason: 'device' });
+    res.json({
+      id: updated.id,
+      folderId: updated.folderId,
+      aysDeskId: updated.aysDeskId,
+      machineAlias: updated.machineAlias,
+      hasPassword: Boolean(updated.encryptedPassword),
+      unattendedPassword: isAdmin ? decryptSecret(updated.encryptedPassword) || null : null,
+      notes: updated.notes || null,
+    });
   });
 
   app.delete('/api/pro/devices/:id', requireProAuth, (req: AuthedProRequest, res) => {
@@ -717,6 +756,9 @@ export function registerProAndIntegrationRoutes(app: Express, deps: ProRoutesDep
       machineName?: string;
       windowsUser?: string;
       appVersion?: string;
+      clientAlias?: string;
+      clientPassword?: string;
+      preferClientCredentials?: boolean;
     };
     const code = (body?.enrollCode || '').trim().toUpperCase();
     const aysDeskId = normalizeAysId(body?.aysDeskId || '');
@@ -732,25 +774,37 @@ export function registerProAndIntegrationRoutes(app: Express, deps: ProRoutesDep
 
     const nowIso = new Date().toISOString();
     const presetPassword = decryptSecret(link.presetPasswordEncrypted) || '';
+    const preferClient = Boolean(body.preferClientCredentials);
+    const clientAlias = (body.clientAlias || '').trim();
+    const clientPassword = (body.clientPassword || '').trim();
+
+    const effectiveAlias =
+      preferClient && clientAlias
+        ? clientAlias
+        : (link.machineAlias || clientAlias || body.machineName || aysDeskId);
+    const effectivePassword =
+      preferClient && clientPassword
+        ? clientPassword
+        : (presetPassword || clientPassword);
 
     // 1) AysDesk Pro veritabanına anında kaydet
     const savedDevice = upsertOrganizationDevice({
       organizationId: link.organizationId,
       folderId: link.folderId,
       aysDeskId,
-      machineAlias: link.machineAlias || body.machineName || aysDeskId,
+      machineAlias: effectiveAlias,
       machineName: body.machineName,
       windowsUser: body.windowsUser,
       appVersion: body.appVersion,
-      unattendedPassword: presetPassword || undefined,
-      updatePassword: Boolean(presetPassword),
+      unattendedPassword: effectivePassword || undefined,
+      updatePassword: Boolean(effectivePassword),
       enrolledAt: nowIso,
     });
     markProEnrollLinkUsed(link.code, aysDeskId);
 
     // 2) Harici ERP/CRM webhook bildirimi (varsa)
     let resolvedAlias = savedDevice.machineAlias;
-    let resolvedPassword = presetPassword;
+    let resolvedPassword = effectivePassword;
     let resolvedCustomer = link.customerName;
 
     const org = getOrganizationById(link.organizationId);
@@ -769,6 +823,9 @@ export function registerProAndIntegrationRoutes(app: Express, deps: ProRoutesDep
           body: JSON.stringify({
             enrollCode: link.code,
             aysDeskId,
+            machineAlias: effectiveAlias,
+            unattendedPassword: effectivePassword || undefined,
+            preferClientValues: preferClient,
             machineName: body.machineName || '',
             windowsUser: body.windowsUser || '',
             appVersion: body.appVersion || '',
@@ -781,8 +838,8 @@ export function registerProAndIntegrationRoutes(app: Express, deps: ProRoutesDep
             unattendedPassword?: string;
           };
           if (data.customerName) resolvedCustomer = data.customerName;
-          if (data.machineAlias) resolvedAlias = data.machineAlias;
-          if (data.unattendedPassword) {
+          if (!preferClient && data.machineAlias) resolvedAlias = data.machineAlias;
+          if (!preferClient && data.unattendedPassword) {
             resolvedPassword = data.unattendedPassword;
             upsertOrganizationDevice({
               organizationId: link.organizationId,
@@ -816,6 +873,57 @@ export function registerProAndIntegrationRoutes(app: Express, deps: ProRoutesDep
       deps.broadcastProPeerStatus?.(orgIds, aysDeskId, online);
       for (const orgId of orgIds) {
         pushOrgEvent(orgId, 'peer-status', { aysDeskId, online });
+      }
+    },
+    syncHostPasswordToOrg: async (
+      orgId: string,
+      aysDeskId: string,
+      password: string,
+      machineAlias?: string,
+    ) => {
+      const cleanPass = (password || '').trim();
+      const norm = normalizeAysId(aysDeskId);
+      if (!cleanPass || norm.length !== 9) return;
+
+      const existing = findOrganizationDeviceByAysDeskId(orgId, norm);
+      const folderId =
+        existing?.folderId ||
+        ensureFolder({
+          organizationId: orgId,
+          name: 'Genel',
+        }).id;
+
+      const resolvedAlias = existing?.machineAlias || (machineAlias || '').trim() || norm;
+      upsertOrganizationDevice({
+        organizationId: orgId,
+        folderId,
+        aysDeskId: norm,
+        machineAlias: resolvedAlias,
+        unattendedPassword: cleanPass,
+        updatePassword: true,
+      });
+      pushOrgEvent(orgId, 'workspace-changed', { reason: 'password-sync', aysDeskId: norm });
+
+      const org = getOrganizationById(orgId);
+      const webhookUrl = (org?.webhookUrl || '').trim();
+      const webhookSecret = (org?.webhookSecret || org?.apiKey || '').trim();
+      if (webhookUrl) {
+        try {
+          const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+          if (webhookSecret) headers['X-AysDesk-Integration-Key'] = webhookSecret;
+          await fetch(webhookUrl, {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({
+              syncOnly: true,
+              aysDeskId: norm,
+              machineAlias: resolvedAlias,
+              unattendedPassword: cleanPass,
+            }),
+          });
+        } catch {
+          // ignore transient webhook errors
+        }
       }
     },
   };

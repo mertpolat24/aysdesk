@@ -122,7 +122,10 @@ fn get_startup_enroll_code() -> Option<String> {
 }
 
 fn find_connect_uri_in_args() -> Option<String> {
-    std::env::args().find(|a| a.to_ascii_lowercase().starts_with("aysdesk://"))
+    std::env::args().find(|a| {
+        let low = a.to_ascii_lowercase();
+        low.starts_with("aysdesk://") || low.starts_with("aysdeskpro://")
+    })
 }
 
 #[tauri::command]
@@ -214,16 +217,24 @@ fn register_uri_protocol() {
         let _ = RegCloseKey(hkey);
     }
 
+    let is_pro = detect_pro_mode();
+    let (scheme, title_desc) = if is_pro {
+        ("aysdeskpro", "URL:AysDesk Professional Protocol")
+    } else {
+        ("aysdesk", "URL:AysDesk Protocol")
+    };
+
     unsafe {
-        set_reg_sz("Software\\Classes\\aysdesk", None, "URL:AysDesk Protocol");
-        set_reg_sz("Software\\Classes\\aysdesk", Some("URL Protocol"), "");
+        let base_key = format!("Software\\Classes\\{}", scheme);
+        set_reg_sz(&base_key, None, title_desc);
+        set_reg_sz(&base_key, Some("URL Protocol"), "");
         set_reg_sz(
-            "Software\\Classes\\aysdesk\\DefaultIcon",
+            &format!("{}\\DefaultIcon", base_key),
             None,
             &format!("\"{}\",0", exe_str),
         );
         set_reg_sz(
-            "Software\\Classes\\aysdesk\\shell\\open\\command",
+            &format!("{}\\shell\\open\\command", base_key),
             None,
             &format!("\"{}\" \"%1\"", exe_str),
         );

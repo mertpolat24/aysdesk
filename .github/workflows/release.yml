@@ -20,6 +20,7 @@ jobs:
       - run: npm install
       - run: npm run build:all
       - run: npm run build:template-tauri
+      - run: npm --workspace=server run build:exe
       - name: Authenticode Sign (when SIGN_PFX_BASE64 secret is configured)
         shell: pwsh
         env:
@@ -35,6 +36,7 @@ jobs:
           $securePass = ConvertTo-SecureString $env:SIGN_PFX_PASSWORD -AsPlainText -Force
           $cert = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2($pfxPath, $securePass)
           Set-AuthenticodeSignature -FilePath "server/templates/AysDesk-template.exe" -Certificate $cert -HashAlgorithm SHA256 -TimestampServer "http://timestamp.digicert.com" | Format-List Status, StatusMessage
+          Set-AuthenticodeSignature -FilePath "server/release/aysdesk-server.exe" -Certificate $cert -HashAlgorithm SHA256 -TimestampServer "http://timestamp.digicert.com" | Format-List Status, StatusMessage
           Remove-Item -Force $pfxPath
       - name: Prepare AysDesk.exe alias for auto-updater
         shell: pwsh
@@ -42,9 +44,21 @@ jobs:
       - name: Upload Release Assets
         uses: softprops/action-gh-release@v2
         with:
+          body: |
+            ## AysDesk & AysDesk Server (${{ github.ref_name }})
+
+            ### Masaüstü İstemciler
+            - **`AysDesk.exe` / `AysDesk-template.exe`**: Kurulumsuz Windows masaüstü istemcisi (Standart mod + dosya adını `AysDeskPro.exe` yapınca **AysDesk Professional** modu).
+
+            ### Kendi Sunucunu Kur (Self-Host)
+            - **`aysdesk-server.exe`**: Windows sunucularda ek bağımlılık olmadan çalışan tek dosya AysDesk Server (`PORT=8787`, Admin Panel `8788`).
+            - **`docker-compose.yml` & `Dockerfile.server`**: Linux / VPS üzerinde Docker Compose ile 1 dakikada kurulum için.
+
+            Detaylı kurulum rehberi için depo içindeki [`SELF_HOST.md`](https://github.com/mertpolat24/aysdesk/blob/main/SELF_HOST.md) dosyasına veya https://aysdesk.com/sunucu sayfasına göz atın.
           files: |
             server/templates/AysDesk-template.exe
             server/templates/AysDesk.exe
+            server/release/aysdesk-server.exe
             deploy/docker-compose.yml
             deploy/Dockerfile.server
       - name: Upload template artifact for server sync

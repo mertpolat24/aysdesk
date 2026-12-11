@@ -116,6 +116,7 @@ export type SignalMessage =
       requesterName: string;
       requesterAvatar?: string;
       password?: string;
+      proToken?: string;
     }
   | {
       type: 'session-pending';
@@ -134,6 +135,7 @@ export type SignalMessage =
       requesterAvatar?: string;
       requesterIp: string;
       passwordValid: boolean;
+      verifiedProAdmin?: boolean;
     }
   | {
       type: 'submit-password';
@@ -216,6 +218,7 @@ export type SignalMessage =
   | { type: 'pro-unsubscribe' }
   | { type: 'pro-peer-status'; aysDeskId: string; online: boolean }
   | { type: 'pro-workspace-changed'; reason: string }
+  | { type: 'sync-host-password'; sessionId: string; password: string; machineAlias?: string }
   | { type: 'update-available'; version: string; downloadUrl: string }
   | { type: 'ping' }
   | { type: 'pong' };

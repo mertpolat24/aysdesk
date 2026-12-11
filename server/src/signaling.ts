@@ -41,6 +41,7 @@ export interface ActiveSession {
   calleeId: string;
   startedAt: string;
   accepted: boolean;
+  adminProOrgId?: string;
 }
 
 export class AysSignalingServer {
@@ -59,6 +60,7 @@ export class AysSignalingServer {
     private identity: ServerIdentity,
     private getSecurity: () => SecuritySettings,
     private onPeerStatusChange?: (aysDeskId: string, online: boolean) => void,
+    private onSyncHostPassword?: (orgId: string, aysDeskId: string, password: string, machineAlias?: string) => void,
   ) {
     this.wss = new WebSocketServer({ server: httpServer, path: '/ws', maxPayload: 4 * 1024 * 1024 });
     this.wss.on('connection', (ws, req) => this.handleConnection(ws, req));
@@ -435,12 +437,21 @@ export class AysSignalingServer {
           target.unattendedPasswordHash === passwordHash,
       );
 
+      let adminProOrgId: string | undefined;
+      if (msg.proToken) {
+        const resolved = getActiveProUserFromToken(msg.proToken);
+        if (resolved && (resolved.user.role === 'owner' || resolved.user.role === 'admin')) {
+          adminProOrgId = resolved.organization.id;
+        }
+      }
+
       this.sessions.set(sessionId, {
         sessionId,
         callerId: senderId,
         calleeId: targetId,
         startedAt: new Date().toISOString(),
         accepted: false,
+        adminProOrgId,
       });
 
       this.addAuditLog({
@@ -471,7 +482,17 @@ export class AysSignalingServer {
         requesterAvatar: msg.requesterAvatar || senderPeer?.avatarDataUrl,
         requesterIp: ip,
         passwordValid,
+        verifiedProAdmin: Boolean(adminProOrgId),
       });
+      return;
+    }
+
+    if (msg.type === 'sync-host-password') {
+      const session = this.sessions.get(msg.sessionId);
+      if (!session || !session.accepted || session.calleeId !== senderId || !session.adminProOrgId) return;
+      if (msg.password && msg.password.trim()) {
+        this.onSyncHostPassword?.(session.adminProOrgId, senderId, msg.password.trim(), msg.machineAlias);
+      }
       return;
     }
 

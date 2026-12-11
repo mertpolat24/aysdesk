@@ -61,12 +61,18 @@ function startMainSignalingAndPortal(cfg: ServerRuntimeConfig) {
   app.use(express.json({ limit: '5mb' }));
 
   const httpServer = http.createServer(app);
-  let proHub: { notifyPeerStatus: (aysDeskId: string, online: boolean) => void } | null = null;
+  let proHub: {
+    notifyPeerStatus: (aysDeskId: string, online: boolean) => void;
+    syncHostPasswordToOrg: (orgId: string, aysDeskId: string, password: string, machineAlias?: string) => Promise<void>;
+  } | null = null;
   signaling = new AysSignalingServer(
     httpServer,
     identity,
     () => securitySettings,
     (id, online) => proHub?.notifyPeerStatus(id, online),
+    (orgId, id, password, alias) => {
+      void proHub?.syncHostPasswordToOrg(orgId, id, password, alias);
+    },
   );
 
   let cachedLatestVersion = '2.2.8';

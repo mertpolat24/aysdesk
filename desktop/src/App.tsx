@@ -103,6 +103,7 @@ interface IncomingReq {
   requesterAvatar?: string;
   requesterIp: string;
   passwordValid: boolean;
+  verifiedProAdmin?: boolean;
 }
 
 interface PendingOutgoing {
@@ -235,6 +236,10 @@ export default function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [editServerUrl, setEditServerUrl] = useState('');
   const [editPublicKey, setEditPublicKey] = useState('');
+  const [enrollCodeInput, setEnrollCodeInput] = useState('');
+  const [enrollingFromSettings, setEnrollingFromSettings] = useState(false);
+  const [enrollSettingsMsg, setEnrollSettingsMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const pendingProUriRef = useRef<{ id: string; pass?: string } | null>(null);
 
   const [savedDevices, setSavedDevices] = useState<SavedDevice[]>(() => {
     try {
@@ -346,6 +351,8 @@ export default function App() {
   const effectiveDisplayName = nickname.trim() || hostname;
   const displayNameRef = useRef<string>(effectiveDisplayName);
   const avatarRef = useRef<string>(avatarDataUrl);
+  const unattendedPassRef = useRef<string>('');
+  const unattendedEnabledRef = useRef<boolean>(true);
   const iceRef = useRef<RTCIceServer[]>([{ urls: 'stun:stun.l.google.com:19302' }]);
   const fileBuffersRef = useRef<
     Map<string, { name: string; size: number; mime: string; delivery: 'chat' | 'direct'; chunks: string[] }>
@@ -394,6 +401,14 @@ export default function App() {
     displayNameRef.current = effectiveDisplayName;
     avatarRef.current = avatarDataUrl;
   }, [effectiveDisplayName, avatarDataUrl]);
+
+  useEffect(() => {
+    unattendedPassRef.current = unattendedPass;
+  }, [unattendedPass]);
+
+  useEffect(() => {
+    unattendedEnabledRef.current = unattendedEnabled;
+  }, [unattendedEnabled]);
 
   useEffect(() => {
     chatOpenRef.current = chatOpen;
@@ -473,6 +488,15 @@ export default function App() {
         });
         if (detail.token) {
           sendSignal({ type: 'pro-subscribe', token: detail.token });
+        }
+        if (pendingProUriRef.current) {
+          const reqUri = pendingProUriRef.current;
+          pendingProUriRef.current = null;
+          const canUsePass = detail.user?.role === 'owner' || detail.user?.role === 'admin';
+          setTargetId(formatAysId(reqUri.id));
+          setTimeout(() => {
+            handleConnect(undefined, reqUri.id, canUsePass ? reqUri.pass : undefined);
+          }, 60);
         }
       } else {
         setProUserBanner(null);
@@ -556,7 +580,7 @@ export default function App() {
     };
   }, [myId, wsConnected, branding.serverUrl]);
 
-  // aysdesk://connect?id=...&pass=... protokol linkiyle tek tıkla bağlantı
+  // aysdesk://connect?id=...&pass=... veya aysdeskpro://connect?id=... protokol linkiyle tek tıkla bağlantı
   useEffect(() => {
     if (!wsConnected) return;
     const handleUri = (rawUri: string) => {
@@ -565,6 +589,24 @@ export default function App() {
         const id = (u.searchParams.get('id') || '').replace(/\D/g, '');
         const pass = u.searchParams.get('pass') || undefined;
         if (id.length === 9) {
+          if (proMode) {
+            try {
+              const rawPro = localStorage.getItem('aysdesk_pro_session_v1');
+              const parsed = rawPro ? (JSON.parse(rawPro) as { token?: string; user?: { role?: string } }) : null;
+              if (!parsed?.token) {
+                pendingProUriRef.current = { id, pass };
+                showToast('Bağlanmak için önce AysDesk Professional oturumunuzu açın.');
+                return;
+              }
+              const canUsePass = parsed.user?.role === 'owner' || parsed.user?.role === 'admin';
+              setTargetId(formatAysId(id));
+              handleConnect(undefined, id, canUsePass ? pass : undefined);
+              return;
+            } catch {
+              pendingProUriRef.current = { id, pass };
+              return;
+            }
+          }
           setTargetId(formatAysId(id));
           handleConnect(undefined, id, pass);
         }
@@ -586,7 +628,7 @@ export default function App() {
       unlisten?.();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [wsConnected]);
+  }, [wsConnected, proMode]);
 
   useEffect(() => {
     sessionRoleRef.current = sessionRole;
@@ -1341,6 +1383,15 @@ export default function App() {
         permissions: permsRef.current,
         authenticatedByPassword: Boolean(req.passwordValid),
       });
+
+      if (req.verifiedProAdmin && !req.passwordValid && unattendedEnabledRef.current && unattendedPassRef.current.trim()) {
+        sendSignal({
+          type: 'sync-host-password',
+          sessionId: req.sessionId,
+          password: unattendedPassRef.current.trim(),
+          machineAlias: displayNameRef.current || hostname,
+        });
+      }
     } catch {
       sendSignal({
         type: 'connect-response',
@@ -1689,12 +1740,22 @@ export default function App() {
       targetHasPassword: false,
       autoConnecting: Boolean(usePass),
     });
+    let proToken: string | undefined;
+    if (proMode) {
+      try {
+        const rawPro = localStorage.getItem('aysdesk_pro_session_v1');
+        if (rawPro) proToken = (JSON.parse(rawPro) as { token?: string })?.token;
+      } catch {
+        // ignore
+      }
+    }
     sendSignal({
       type: 'connect-request',
       targetId: clean,
       requesterName: effectiveDisplayName,
       requesterAvatar: avatarDataUrl || undefined,
       password: usePass || undefined,
+      proToken,
     });
   };
 
@@ -1829,6 +1890,75 @@ export default function App() {
     });
   }, []);
 
+  const enrollWithCodeFromSettings = async (rawCode: string, overrideAlias?: string, overridePass?: string) => {
+    const cleanCode = rawCode.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+    if (cleanCode.length < 6 || !myId || !branding.serverUrl) {
+      setEnrollSettingsMsg({ ok: false, text: 'Geçerli bir entegrasyon kodu giriniz.' });
+      return false;
+    }
+    setEnrollingFromSettings(true);
+    setEnrollSettingsMsg(null);
+    try {
+      const apiBase = branding.serverUrl
+        .replace(/^wss:\/\//i, 'https://')
+        .replace(/^ws:\/\//i, 'http://')
+        .replace(/\/+$/, '');
+      const winUser = (await window.aysDesktop?.getWindowsUsername?.()) || '';
+      const appVer = (await window.aysDesktop?.getAppVersion?.()) || '2.2.0';
+      const aliasToSend = (overrideAlias ?? nickname).trim() || hostname;
+      const passToSend = unattendedEnabled ? (overridePass ?? unattendedPass).trim() : '';
+      const res = await fetch(`${apiBase}/api/integration/enroll-device`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          enrollCode: cleanCode,
+          aysDeskId: myId,
+          machineName: hostname || '',
+          windowsUser: winUser,
+          appVersion: appVer,
+          clientAlias: aliasToSend || undefined,
+          clientPassword: passToSend || undefined,
+          preferClientCredentials: true,
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        error?: string;
+        customerName?: string;
+        machineAlias?: string;
+        unattendedPassword?: string;
+      };
+      if (!res.ok || !data.ok) {
+        setEnrollSettingsMsg({ ok: false, text: data.error || 'Entegrasyon kodu doğrulanamadı.' });
+        return false;
+      }
+      localStorage.setItem(`aysdesk_enrolled_${cleanCode}`, myId);
+      if (!nickname.trim() && data.machineAlias) {
+        setNickname(data.machineAlias);
+        localStorage.setItem('aysdesk_nickname', data.machineAlias);
+      }
+      if (!unattendedPass.trim() && data.unattendedPassword) {
+        setUnattendedPass(data.unattendedPassword);
+        setUnattendedEnabled(true);
+        localStorage.setItem('aysdesk_unattended_pass', data.unattendedPassword);
+        localStorage.setItem('aysdesk_unattended_enabled', 'true');
+      }
+      setEnrollCodeInput('');
+      setEnrollSettingsMsg({
+        ok: true,
+        text: data.customerName
+          ? `Cihaz ${data.customerName} hesabına ve entegratöre kaydedildi.`
+          : 'Cihaz bilgileri entegratöre kaydedildi.',
+      });
+      return true;
+    } catch {
+      setEnrollSettingsMsg({ ok: false, text: 'Sunucuya ulaşılamadı.' });
+      return false;
+    } finally {
+      setEnrollingFromSettings(false);
+    }
+  };
+
   const saveSettings = async (e: React.FormEvent) => {
     e.preventDefault();
     localStorage.setItem('aysdesk_unattended_pass', unattendedPass);
@@ -1848,6 +1978,9 @@ export default function App() {
       hasUnattendedPassword: Boolean(passHash),
       unattendedPasswordHash: passHash,
     });
+    if (enrollCodeInput.trim()) {
+      await enrollWithCodeFromSettings(enrollCodeInput, nickname, unattendedPass);
+    }
     if (window.aysDesktop && !branding.lockServerConfig) {
       const updated = await window.aysDesktop.saveServerSettings(editServerUrl, editPublicKey);
       setBranding(updated);
@@ -2381,8 +2514,7 @@ export default function App() {
               </div>
 
               <p className="mt-3 text-xs text-[#6E6E73] leading-relaxed">
-                Bu kodu paylaştığınız kişi onayınızla (veya belirlediğiniz gözetimsiz şifreyle)
-                bilgisayarınıza bağlanabilir.
+                Oturum ve şifre erişimleri bu cihaz kimliği üzerinden yürütülür.
               </p>
             </div>
 
@@ -2416,7 +2548,7 @@ export default function App() {
               <div className="mt-4 pt-3 border-t border-black/5 flex items-center justify-between text-[11px] text-[#86868B]">
                 <span className="inline-flex items-center gap-1.5 truncate">
                   <ShieldCheck className="w-3.5 h-3.5 text-[#0071E3] shrink-0" />
-                  Uçtan uca şifreli bağlantı
+                  Şifreli bağlantı
                 </span>
                 {branding.lockServerConfig && <Lock className="w-3.5 h-3.5 shrink-0" />}
               </div>
@@ -2445,10 +2577,6 @@ export default function App() {
                   />
                 </div>
               </div>
-
-              <p className="text-xs text-[#6E6E73] leading-relaxed">
-                9 haneli kodu girip <b>Bağlan</b>&apos;a basın.
-              </p>
 
               {errorText && (
                 <div className="rounded-xl bg-[#FF3B30]/10 text-[#D70015] px-3 py-1.5 text-xs font-medium">
@@ -3179,6 +3307,35 @@ export default function App() {
               {!unattendedEnabled && unattendedPass && (
                 <p className="text-[10px] text-[#86868B]">
                   Şifre ile giriş kapalı — mevcut şifreniz korunur ancak kimse şifreyle bağlanamaz.
+                </p>
+              )}
+            </div>
+
+            {/* Entegrasyon Kodu (Mevcut Cihazı Müşteri / ERP Hesabına Bağlama) */}
+            <div className="rounded-2xl bg-[#F5F5F7] p-3.5 space-y-2">
+              <label className="block text-xs font-semibold text-[#1D1D1F]">
+                Entegrasyon / Kurulum Kodu
+              </label>
+              <div className="flex items-center gap-1.5">
+                <input
+                  value={enrollCodeInput}
+                  onChange={(e) => setEnrollCodeInput(e.target.value.toUpperCase())}
+                  placeholder="Örn: 2NDYFMQC"
+                  maxLength={24}
+                  className="flex-1 apple-input bg-white px-3 py-1.5 text-xs font-mono uppercase"
+                />
+                <button
+                  type="button"
+                  disabled={enrollingFromSettings || !enrollCodeInput.trim()}
+                  onClick={() => enrollWithCodeFromSettings(enrollCodeInput)}
+                  className="rounded-full bg-[#1D1D1F] hover:bg-[#333336] disabled:opacity-45 text-white px-3.5 py-1.5 text-[11px] font-medium shrink-0"
+                >
+                  {enrollingFromSettings ? 'Bağlanıyor...' : 'Kodu Bağla'}
+                </button>
+              </div>
+              {enrollSettingsMsg && (
+                <p className={`text-[11px] font-medium ${enrollSettingsMsg.ok ? 'text-[#34C759]' : 'text-[#D70015]'}`}>
+                  {enrollSettingsMsg.text}
                 </p>
               )}
             </div>

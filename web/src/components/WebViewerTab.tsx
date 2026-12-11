@@ -142,6 +142,7 @@ export const WebViewerTab: React.FC<Props> = ({
   const [activePeerId, setActivePeerId] = useState('');
   const [remoteStream, setRemoteStream] = useState<MediaStream | null>(null);
   const [remoteFrameUrl, setRemoteFrameUrl] = useState<string>('');
+  const [remoteFrameDims, setRemoteFrameDims] = useState<{ w: number; h: number }>({ w: 0, h: 0 });
   const [cursorOwner, setCursorOwner] = useState<'remote' | 'host'>('remote');
   const [cursorBlocked, setCursorBlocked] = useState(false);
   const lastFrameObjUrlRef = useRef<string>('');
@@ -229,6 +230,7 @@ export const WebViewerTab: React.FC<Props> = ({
   const dcRef = useRef<RTCDataChannel | null>(null);
   const framesDcRef = useRef<RTCDataChannel | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const imgRef = useRef<HTMLImageElement | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
   const mobileKeyInputRef = useRef<HTMLInputElement | null>(null);
   const localStreamRef = useRef<MediaStream | null>(null);
@@ -311,7 +313,22 @@ export const WebViewerTab: React.FC<Props> = ({
     const urlAuto = params.get('auto') === '1' || Boolean(urlConnect);
 
     const targetRaw = (initialTargetId || urlConnect).replace(/\D/g, '');
-    const passRaw = initialPassword || urlPass;
+    let handoffPass = '';
+    if (!initialPassword && !urlPass && targetRaw.length === 9) {
+      try {
+        const rawHandoff = localStorage.getItem(`aysdesk_handoff_${targetRaw}`);
+        if (rawHandoff) {
+          localStorage.removeItem(`aysdesk_handoff_${targetRaw}`);
+          const parsed = JSON.parse(rawHandoff) as { pass?: string; exp?: number };
+          if (parsed?.pass && (!parsed.exp || parsed.exp > Date.now())) {
+            handoffPass = parsed.pass;
+          }
+        }
+      } catch {
+        // ignore
+      }
+    }
+    const passRaw = initialPassword || urlPass || handoffPass;
     const shouldAuto = Boolean((initialTargetId && autoConnect) || (urlConnect && urlAuto));
 
     if (!shouldAuto || targetRaw.length !== 9) return;
@@ -1220,12 +1237,21 @@ export const WebViewerTab: React.FC<Props> = ({
     sendControl({ type: 'switch-screen', index });
   };
 
-  const getNormalizedPoint = (el: HTMLVideoElement, clientX: number, clientY: number) => {
-    const rect = el.getBoundingClientRect();
-    return normalizeVideoPointer(clientX, clientY, rect, el.videoWidth, el.videoHeight);
+  const getNormalizedPoint = (el: HTMLElement, clientX: number, clientY: number) => {
+    // Tauri native karelerde <img> boyutunu, WebRTC streamde <video> boyutunu kullan (farklı çözünürlüklerde imleç kaymasını önler)
+    if (remoteFrameUrl && imgRef.current) {
+      const img = imgRef.current;
+      const rect = img.getBoundingClientRect();
+      const fw = img.naturalWidth || remoteFrameDims.w;
+      const fh = img.naturalHeight || remoteFrameDims.h;
+      return normalizeVideoPointer(clientX, clientY, rect, fw, fh);
+    }
+    const vid = videoRef.current || (el as HTMLVideoElement);
+    const rect = vid.getBoundingClientRect();
+    return normalizeVideoPointer(clientX, clientY, rect, vid.videoWidth || 0, vid.videoHeight || 0);
   };
 
-  const getNormalizedCoords = (e: React.MouseEvent<HTMLVideoElement>) =>
+  const getNormalizedCoords = (e: React.MouseEvent<HTMLElement>) =>
     getNormalizedPoint(e.currentTarget, e.clientX, e.clientY);
 
   // Dokunmatik: Tek dokunuş=Sol Tık, Sürükle=İmleç, Uzun Basma=Sağ Tık, 2 Parmak Pinch=Zoom, 2 Parmak Kaydır=Pan/Scroll
@@ -1751,7 +1777,7 @@ export const WebViewerTab: React.FC<Props> = ({
             if (f) sendFile(f, 'direct');
           }}
           className={`relative flex-1 flex items-center justify-center bg-black overflow-hidden ${
-            isFullscreen ? 'h-full' : 'min-h-[340px] sm:min-h-[540px]'
+            isFullscreen ? 'h-full' : 'h-[72vh] min-h-[360px]'
           }`}
         >
           <video
@@ -1810,20 +1836,27 @@ export const WebViewerTab: React.FC<Props> = ({
               e.preventDefault();
               sendControl({ type: 'key-up', key: e.key, code: e.code });
             }}
-            className={`w-full object-contain focus:outline-none transition-transform duration-75 ${
-              isFullscreen ? 'h-full max-h-full' : 'max-h-[75vh]'
-            }`}
+            className="w-full h-full object-contain focus:outline-none transition-transform duration-75"
           />
 
           {remoteFrameUrl && (
             <img
+              ref={imgRef}
               src={remoteFrameUrl}
               alt="Uzak Ekran"
               draggable={false}
-              style={{ transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})` }}
-              className={`absolute inset-0 m-auto w-full object-contain pointer-events-none select-none transition-transform duration-75 ${
-                isFullscreen ? 'h-full max-h-full' : 'max-h-[75vh]'
-              }`}
+              onLoad={(e) => {
+                const iw = e.currentTarget.naturalWidth;
+                const ih = e.currentTarget.naturalHeight;
+                if (iw && ih && (iw !== remoteFrameDims.w || ih !== remoteFrameDims.h)) {
+                  setRemoteFrameDims({ w: iw, h: ih });
+                }
+              }}
+              style={{
+                transform: `translate3d(${pan.x}px, ${pan.y}px, 0) scale(${zoom})`,
+                transformOrigin: 'center center',
+              }}
+              className="absolute inset-0 w-full h-full object-contain pointer-events-none select-none transition-transform duration-75"
             />
           )}
 
@@ -2020,15 +2053,14 @@ export const WebViewerTab: React.FC<Props> = ({
             </div>
 
             <p className="mt-4 text-sm text-[#6E6E73] dark:text-[#A1A1A6] leading-relaxed">
-              Başka bir tarayıcı sekmesinden veya AysDesk masaüstü uygulamasından bu kodu girerek
-              ekranınızı anında paylaşabilirsiniz.
+              Bu oturuma ait bağlantı adresi.
             </p>
           </div>
 
           <div className="mt-7 pt-4 border-t border-black/[0.07] dark:border-white/[0.08] flex items-center justify-between text-xs text-[#8E8E93]">
             <span className="inline-flex items-center gap-1.5">
               <ShieldCheck className="w-4 h-4 text-[#0A84FF]" />
-              Uçtan uca şifreli WebRTC
+              Şifreli bağlantı
             </span>
             <button
               type="button"
@@ -2065,10 +2097,6 @@ export const WebViewerTab: React.FC<Props> = ({
                   />
                 </div>
               </div>
-
-              <p className="text-xs text-[#6E6E73] dark:text-[#A1A1A6] leading-relaxed">
-                9 haneli kodu girip <b>Bağlan</b>&apos;a basın.
-              </p>
             </div>
 
             {errorText && (

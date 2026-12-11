@@ -1,6 +1,6 @@
 # AysDesk
 
-> **Açık kaynak, markalanabilir (white-label), kendi sunucunuza kurulabilir (self-hostable) uzaktan masaüstü platformu.**  
+> **Açık kaynak, markalanabilir (white-label), kendi sunucunuza kurulabilir (self-hostable) uzaktan masaüstü ve AysDesk Professional yönetim platformu.**  
 > *Powered by AysDesk · Alaca Yazılım*
 
 [![License: AGPL v3](https://img.shields.io/badge/License-AGPL%20v3-blue.svg)](LICENSE)
@@ -10,58 +10,52 @@
 
 ## Öne Çıkan Özellikler
 
-- **9 Haneli Sabit Cihaz Adresi:** İndir, çift tıkla, kurulum gerektirmeden (Portable) anında bağlan.
-- **Hem Masaüstü Hem Web Tarayıcıdan Bağlanma:** WebRTC tabanlı düşük gecikmeli ekran paylaşımı ve Windows `user32.dll` native mouse/klavye kontrolü.
-- **White-Label Custom `.exe` Oluşturucu:** Kendi logonuzu, uygulama adınızı, vurgu renginizi, sunucu IP'nizi ve Public Key'inizi 1 saniyede tek `.exe` içine gömün.
-- **Ayarlardan IP Değiştirme & Kurumsal Kilit Modu:** İsteğe bağlı olarak çalışanların sunucu IP'sini değiştirmesini kilitleyin.
-- **Ayrı & Şifre Korumalı Sunucu Admin Paneli (Port `8788`):** Halka açık portaldan (`8787`) tamamen izole; bağlı cihazları izleme, aktif oturumları kesme, IP Whitelist (CIDR), LAN-Only (dış dünyaya kapatma), STUN/TURN yönetimi ve Audit Logları.
-- **Oturum İçi Özellikler:** Çoklu monitör değiştirme, Gizlilik Modu (ekran karartma), Sohbet & Dosya Paylaşımı (sohbetten indir veya ekrana sürükle-bırak), pano senkronizasyonu, gözetimsiz erişim şifresi ve adres defteri.
+- **Kurulumsuz Masaüstü İstemcisi (Tauri v2 + Windows Native):** İndirip çalıştırdığınız anda sabit 9 haneli cihaz adresi ile bağlanmaya hazır.
+- **AysDesk Professional (`/pro` & `AysDeskPro.exe`):** Müşteri ve alt klasör yönetimi, anlık çevrimiçi takibi, kullanıcı/yönetici yetkilendirmesi, otomatik kurulum linkleri (`aysdeskpro://`) ve ERP/CRM webhook API'si.
+- **Tarayıcıdan Bağlanma (`/baglan`):** Masaüstü veya tarayıcıdan herhangi bir ek eklenti olmadan uzak ekran kontrolü.
+- **Özel Marka (White-Label `.exe` — `/ozel-marka`):** Logonuzu, şirket adınızı, vurgu renginizi ve kendi sunucu adresinizi tek `.exe` içine gömme.
+- **Bağımsız Sunucu (`aysdesk-server.exe` & Docker — `/sunucu`):** Port `8787` üzerinden istemci ve portal, ayrı port `8788` üzerinden şifre korumalı Sunucu Yönetim Paneli (aktif oturum kesme, IP Whitelist / CIDR, LAN-Only ve denetim kayıtları).
+- **Oturum Özellikleri:** Çoklu monitör geçişi, Gizlilik Modu (ekran karartma), çift yönlü pano ve sürükle-bırak dosya aktarımı, sohbet, anlık güncelleme bildirimleri.
 
 ---
 
-## Hızlı Kurulum (Self-Host)
+## Kendi Sunucunuza Kurulum (Self-Host)
 
-Detaylı rehber için **[SELF_HOST.md](SELF_HOST.md)** dosyasını inceleyin.
+Detaylı rehber için **[SELF_HOST.md](SELF_HOST.md)** dosyasını veya `https://aysdesk.com/sunucu` sayfasını (PDF kılavuz dahil) inceleyin.
 
-### 1. Windows Sunucu (Tek `.exe` — Kurulumsuz)
+### 1. Windows Sunucu (`aysdesk-server.exe` — Tek Dosya)
 1. [GitHub Releases](https://github.com/mertpolat24/aysdesk/releases) sayfasından **`aysdesk-server.exe`** dosyasını indirin.
 2. Sunucunuzda çalıştırın:
    ```powershell
    .\aysdesk-server.exe
    ```
-3. Sunucu iki ayrı port açar:
-   - **`http://SUNUCU_IP:8787`** — Signaling & WebSocket (İstemcilerin bağlandığı port)
-   - **`http://SUNUCU_IP:8788`** — Şifre korumalı **Sunucu Yönetim Paneli** (İlk açılış şifresi konsolda gösterilir ve panelden değiştirilebilir)
+3. İki port açılır:
+   - **`http://SUNUCU_IP:8787`** — Ana Portal, WebSocket (`/ws`), İstemci İndirme ve Pro API
+   - **`http://SUNUCU_IP:8788`** — Şifre korumalı **Sunucu Yönetim Paneli** (İlk şifre açılış konsolunda gösterilir)
 
 ### 2. Docker Compose (Linux / VPS)
 ```bash
 git clone https://github.com/mertpolat24/aysdesk.git
 cd aysdesk/deploy
 docker compose up -d
+docker logs aysdesk-server
 ```
 
 ---
 
-## Geliştirme Ortamı
+## Geliştirme Komutları
 
 ```bash
-# Bağımlılıkları yükle
 npm install
-
-# Tüm paketleri derle (server, web, desktop)
 npm run build:all
-
-# Sunucuyu ve Web Portalını başlat (8787 + Admin 8788)
+npm test
 npm start
 
-# Masaüstü istemcisini geliştirme modunda başlat
-npm --workspace=desktop run start
-
-# Portable Windows template .exe üret (Custom Builder için)
-npm run build:template-exe
-
-# Tek başına çalışan aysdesk-server.exe üret
+# Tek başına çalışan Windows aysdesk-server.exe üret
 npm --workspace=server run build:exe
+
+# Masaüstü Tauri şablonu üret
+npm run build:template-tauri
 ```
 
 ---
@@ -70,10 +64,10 @@ npm --workspace=server run build:exe
 
 ```text
 aysdesk/
-├── shared/          # Ortak TypeScript protokol tipleri & AYSDESK_CFG_V1 gömülü config standardı
-├── server/          # Signaling (8787), Şifreli Admin Paneli (8788), Ed25519 Key, IP Whitelist, Custom .exe Builder
-├── web/             # Apple Dark/Light tasarımında Web Portal, WebRTC Viewer & Canlı Önizlemeli Custom Builder
-├── desktop/         # Electron + WebRTC + Windows user32.dll Native Input Masaüstü İstemcisi
+├── shared/          # Ortak TypeScript protokol tipleri & AYSDESK_CFG_V1 gömülü yapılandırma
+├── server/          # Signaling (8787), Admin Panel (8788), Pro SaaS API & Custom .exe Builder
+├── web/             # Landing, Web Viewer (/baglan), Pro Konsol (/pro), Self-Host (/sunucu) & Custom Builder (/ozel-marka)
+├── desktop/         # Tauri v2 + Rust GDI/user32.dll + WebView2 Masaüstü İstemcisi (Standart & Pro)
 └── deploy/          # Docker Compose & Dockerfile.server
 ```
 

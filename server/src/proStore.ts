@@ -678,6 +678,50 @@ export function upsertOrganizationDevice(input: {
   return created;
 }
 
+export function updateOrganizationDevice(
+  orgId: string,
+  deviceId: string,
+  patch: {
+    folderId?: string;
+    aysDeskId?: string;
+    machineAlias?: string;
+    unattendedPassword?: string;
+    updatePassword?: boolean;
+    notes?: string;
+  },
+): ProDevice | null {
+  const db = loadDb();
+  const device = db.devices.find((d) => d.organizationId === orgId && d.id === deviceId);
+  if (!device) return null;
+
+  if (patch.folderId) {
+    const folderExists = db.folders.some((f) => f.organizationId === orgId && f.id === patch.folderId);
+    if (folderExists) device.folderId = patch.folderId;
+  }
+  if (patch.aysDeskId !== undefined) {
+    const norm = normalizeAysId(patch.aysDeskId);
+    if (norm.length === 9) device.aysDeskId = norm;
+  }
+  if (patch.machineAlias !== undefined && patch.machineAlias.trim()) {
+    device.machineAlias = patch.machineAlias.trim();
+  }
+  if (patch.notes !== undefined) {
+    device.notes = patch.notes.trim() || undefined;
+  }
+  if (patch.updatePassword) {
+    device.encryptedPassword = encryptSecret(patch.unattendedPassword);
+  }
+  device.updatedAt = new Date().toISOString();
+  saveDb();
+  return device;
+}
+
+export function findOrganizationDeviceByAysDeskId(orgId: string, aysDeskId: string): ProDevice | null {
+  const norm = normalizeAysId(aysDeskId);
+  if (norm.length !== 9) return null;
+  return loadDb().devices.find((d) => d.organizationId === orgId && d.aysDeskId === norm) || null;
+}
+
 export function deleteOrganizationDevice(orgId: string, deviceIdOrAysId: string): boolean {
   const db = loadDb();
   const norm = normalizeAysId(deviceIdOrAysId);

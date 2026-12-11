@@ -6,6 +6,8 @@ import {
   Copy,
   CornerDownRight,
   Download,
+  Eye,
+  EyeOff,
   Folder,
   FolderPlus,
   KeyRound,
@@ -14,6 +16,7 @@ import {
   Monitor,
   PanelLeftClose,
   PanelLeftOpen,
+  Pencil,
   Plus,
   RefreshCw,
   Search,
@@ -22,6 +25,7 @@ import {
   UserPlus,
   Users,
   Webhook,
+  X,
 } from 'lucide-react';
 
 interface ProUserInfo {
@@ -49,6 +53,7 @@ interface ProDeviceItem {
   machineName?: string | null;
   windowsUser?: string | null;
   appVersion?: string | null;
+  hasPassword?: boolean;
   unattendedPassword?: string | null;
   notes?: string | null;
   online: boolean;
@@ -167,6 +172,21 @@ export const ProWorkspacePage: React.FC<ProWorkspacePageProps> = ({
   const [devAlias, setDevAlias] = useState('');
   const [devPass, setDevPass] = useState('');
   const [devNotes, setDevNotes] = useState('');
+
+  const [editDeviceModal, setEditDeviceModal] = useState<{
+    id: string;
+    folderId: string;
+    aysDeskId: string;
+    machineAlias: string;
+    unattendedPassword: string;
+    updatePassword: boolean;
+    notes: string;
+  } | null>(null);
+  const [revealedDeviceIds, setRevealedDeviceIds] = useState<Record<string, boolean>>({});
+  const [connectPromptDevice, setConnectPromptDevice] = useState<{
+    device: ProDeviceItem;
+    folderName: string;
+  } | null>(null);
 
   const [linkCustomerName, setLinkCustomerName] = useState('');
   const [linkFolderId, setLinkFolderId] = useState('');
@@ -469,6 +489,37 @@ export const ProWorkspacePage: React.FC<ProWorkspacePageProps> = ({
     }
   };
 
+  const handleSaveDeviceEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!session || !editDeviceModal) return;
+    const res = await fetch(`${api}/api/pro/devices/${editDeviceModal.id}`, {
+      method: 'PATCH',
+      headers: authHeaders(),
+      body: JSON.stringify({
+        folderId: editDeviceModal.folderId,
+        aysDeskId: editDeviceModal.aysDeskId,
+        machineAlias: editDeviceModal.machineAlias,
+        notes: editDeviceModal.notes,
+        unattendedPassword: isAdmin ? editDeviceModal.unattendedPassword : undefined,
+        updatePassword: isAdmin ? editDeviceModal.updatePassword : false,
+      }),
+    });
+    if (res.ok) {
+      setEditDeviceModal(null);
+      await loadWorkspace(session, true);
+      notify('Cihaz bilgileri güncellendi.');
+    }
+  };
+
+  const handleDeviceConnectClick = (folderName: string, d: ProDeviceItem) => {
+    // Kayıtlı şifrelerle yalnızca Admin bağlanabilir; şifreli cihazda Admin'e seçim sunulur
+    if (isAdmin && (d.hasPassword || d.unattendedPassword) && d.unattendedPassword) {
+      setConnectPromptDevice({ device: d, folderName });
+      return;
+    }
+    onConnect(d.aysDeskId, undefined, `${folderName} — ${d.machineAlias}`);
+  };
+
   const handleDeleteLink = async (code: string) => {
     if (!session) return;
     const res = await fetch(`${api}/api/pro/enroll-links/${encodeURIComponent(code)}`, {
@@ -708,55 +759,25 @@ export const ProWorkspacePage: React.FC<ProWorkspacePageProps> = ({
   );
 
   // =========================================================================
-  // GİRİŞ EKRANI (Giriş yapılmadan kullanılamaz)
+  // GİRİŞ EKRANI (Giriş yapılmadan kullanılamaz — sade, açıklama metinsiz)
   // =========================================================================
   if (!session) {
     return (
-      <div className="max-w-5xl mx-auto py-8 px-4 grid md:grid-cols-2 gap-6 items-center">
-        <div className="space-y-4">
-          <div className="inline-flex items-center gap-2 rounded-full bg-[#5856D6]/15 border border-[#5856D6]/30 text-[#5856D6] dark:text-[#A5A4FF] px-3 py-1 text-xs font-semibold">
-            <ShieldCheck className="w-3.5 h-3.5" />
-            <span>AysDesk Professional — Kurumsal Destek Konsolu</span>
-          </div>
-          <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-[#1D1D1F] dark:text-[#F5F5F7]">
-            Destek ekibiniz için merkezi uzak masaüstü yönetimi.
-          </h1>
-          <p className="text-sm text-[#6E6E73] dark:text-[#A1A1A6] leading-relaxed">
-            Müşteri makinelerini klasörler halinde organize edin, çevrimiçi cihazları anlık görün, tek tıkla şifreli bağlantı kurun ve ekibinizi tek panelden yönetin.
-          </p>
-
-          {!isDesktopPro && (
-            <div className="pt-2 flex flex-wrap items-center gap-3">
-              <a
-                href={`${api}/api/download/pro`}
-                className="inline-flex items-center gap-2 rounded-xl bg-[#5856D6] hover:bg-[#4947C6] text-white px-4 py-2.5 text-sm font-semibold shadow-sm transition"
-              >
-                <Download className="w-4 h-4" />
-                <span>
-                  AysDesk Professional İndir{latestVersion ? ` (v${latestVersion})` : ''}
-                </span>
-              </a>
-              <span className="text-xs text-[#6E6E73] dark:text-[#8E8E93]">
-                Windows (.exe) • Giriş zorunlu kurumsal istemci
-              </span>
-            </div>
-          )}
-        </div>
-
+      <div className="max-w-md mx-auto py-10 px-4 space-y-5">
         <form
           onSubmit={handleLogin}
           className="rounded-2xl bg-white dark:bg-[#14141A] border border-black/10 dark:border-white/10 p-6 shadow-xl space-y-4"
         >
-          <div className="flex items-center gap-2.5">
-            <div className="h-9 w-9 rounded-xl bg-[#5856D6]/15 text-[#5856D6] flex items-center justify-center">
+          <div className="flex items-center gap-3">
+            <div className="h-10 w-10 rounded-xl bg-[#5856D6]/15 text-[#5856D6] flex items-center justify-center shrink-0">
               <KeyRound className="w-5 h-5" />
             </div>
             <div>
-              <h2 className="text-base font-bold text-[#1D1D1F] dark:text-[#F5F5F7]">
-                AysDesk Professional Giriş
-              </h2>
+              <h1 className="text-lg font-bold text-[#1D1D1F] dark:text-[#F5F5F7]">
+                AysDesk Professional
+              </h1>
               <p className="text-xs text-[#6E6E73] dark:text-[#8E8E93]">
-                Devam etmek için kurumsal destek hesabınızla oturum açın.
+                Hesap girişi
               </p>
             </div>
           </div>
@@ -769,14 +790,14 @@ export const ProWorkspacePage: React.FC<ProWorkspacePageProps> = ({
 
           <div>
             <label className="block text-xs font-medium text-[#6E6E73] dark:text-[#A1A1A6] mb-1">
-              Kurumsal E-posta
+              E-posta
             </label>
             <input
               type="email"
               required
               value={email}
               onChange={(e) => setEmail(e.target.value)}
-              placeholder="destek@firmaniz.com.tr"
+              placeholder="kullanici@firma.com"
               className="w-full rounded-xl border border-black/10 dark:border-white/15 bg-black/[0.02] dark:bg-white/[0.04] px-3 py-2.5 text-sm text-[#1D1D1F] dark:text-[#F5F5F7]"
             />
           </div>
@@ -803,6 +824,18 @@ export const ProWorkspacePage: React.FC<ProWorkspacePageProps> = ({
             {loginLoading ? 'Giriş yapılıyor...' : 'Oturum Aç'}
           </button>
         </form>
+
+        {!isDesktopPro && (
+          <div className="text-center">
+            <a
+              href={`${api}/api/download/pro`}
+              className="inline-flex items-center gap-2 rounded-xl bg-black/[0.06] hover:bg-black/10 dark:bg-white/[0.08] dark:hover:bg-white/[0.14] text-[#1D1D1F] dark:text-white px-4 py-2 text-xs font-semibold transition"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>AysDesk Professional İndir</span>
+            </a>
+          </div>
+        )}
       </div>
     );
   }
@@ -1297,7 +1330,10 @@ export const ProWorkspacePage: React.FC<ProWorkspacePageProps> = ({
                     </div>
                   ) : (
                     <div className="flex flex-col gap-2">
-                      {activeFolder.devices.map((d) => (
+                      {activeFolder.devices.map((d) => {
+                        const isRevealed = Boolean(revealedDeviceIds[d.id]);
+                        const hasPass = Boolean(d.hasPassword || d.unattendedPassword);
+                        return (
                         <div
                           key={d.id}
                           className="rounded-xl border border-black/10 dark:border-white/10 bg-black/[0.015] dark:bg-white/[0.025] hover:bg-black/[0.035] dark:hover:bg-white/[0.05] px-3.5 py-2.5 flex flex-wrap sm:flex-nowrap items-center justify-between gap-3 transition"
@@ -1323,10 +1359,29 @@ export const ProWorkspacePage: React.FC<ProWorkspacePageProps> = ({
                                 <span className="text-sm font-bold text-[#1D1D1F] dark:text-[#F5F5F7] truncate">
                                   {d.machineAlias}
                                 </span>
-                                {d.unattendedPassword && (
+                                {hasPass && (
                                   <span className="inline-flex items-center gap-1 rounded-md bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 px-1.5 py-0.5 text-[10px] font-semibold shrink-0">
                                     <KeyRound className="w-2.5 h-2.5" />
-                                    <span>Şifreli</span>
+                                    <span>
+                                      {isAdmin && isRevealed && d.unattendedPassword
+                                        ? d.unattendedPassword
+                                        : 'Şifreli'}
+                                    </span>
+                                    {isAdmin && d.unattendedPassword && (
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setRevealedDeviceIds((prev) => ({
+                                            ...prev,
+                                            [d.id]: !prev[d.id],
+                                          }))
+                                        }
+                                        title={isRevealed ? 'Şifreyi gizle' : 'Şifreyi göster'}
+                                        className="ml-0.5 hover:opacity-75"
+                                      >
+                                        {isRevealed ? <EyeOff className="w-3 h-3" /> : <Eye className="w-3 h-3" />}
+                                      </button>
+                                    )}
                                   </span>
                                 )}
                               </div>
@@ -1338,22 +1393,34 @@ export const ProWorkspacePage: React.FC<ProWorkspacePageProps> = ({
                             </div>
                           </div>
 
-                          <div className="flex items-center gap-2.5 shrink-0 ml-auto">
+                          <div className="flex items-center gap-2 shrink-0 ml-auto">
                             <span className="text-xs font-mono font-semibold text-[#48484A] dark:text-[#D1D1D6] bg-black/[0.04] dark:bg-white/[0.06] rounded-lg px-2.5 py-1 tabular-nums">
                               {formatCode(d.aysDeskId)}
                             </span>
                             <button
                               type="button"
-                              onClick={() =>
-                                onConnect(
-                                  d.aysDeskId,
-                                  d.unattendedPassword || undefined,
-                                  `${activeFolder.name} — ${d.machineAlias}`,
-                                )
-                              }
+                              onClick={() => handleDeviceConnectClick(activeFolder.name, d)}
                               className="rounded-lg bg-[#0A84FF] hover:bg-[#1E8FFF] text-white px-3.5 py-1.5 text-xs font-semibold transition"
                             >
                               Bağlan
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setEditDeviceModal({
+                                  id: d.id,
+                                  folderId: d.folderId,
+                                  aysDeskId: d.aysDeskId,
+                                  machineAlias: d.machineAlias,
+                                  unattendedPassword: d.unattendedPassword || '',
+                                  updatePassword: false,
+                                  notes: d.notes || '',
+                                })
+                              }
+                              title="Düzenle"
+                              className="p-1.5 rounded-lg text-[#8E8E93] hover:text-[#5856D6] hover:bg-[#5856D6]/10 transition"
+                            >
+                              <Pencil className="w-3.5 h-3.5" />
                             </button>
                             <button
                               type="button"
@@ -1365,7 +1432,8 @@ export const ProWorkspacePage: React.FC<ProWorkspacePageProps> = ({
                             </button>
                           </div>
                         </div>
-                      ))}
+                        );
+                      })}
                     </div>
                   )}
                 </>
@@ -1517,10 +1585,7 @@ export const ProWorkspacePage: React.FC<ProWorkspacePageProps> = ({
       {section === 'team' && isAdmin && (
         <div className="rounded-2xl bg-white dark:bg-[#14141A] border border-black/10 dark:border-white/10 p-5 space-y-5">
           <div>
-            <h3 className="text-sm font-bold text-[#1D1D1F] dark:text-[#F5F5F7]">Destek Ekibi Hesapları</h3>
-            <p className="text-xs text-[#6E6E73] dark:text-[#8E8E93]">
-              Buradan oluşturulan hesaplar hem AysDesk Professional (EXE) hem de Web Pro paneline giriş yapabilir.
-            </p>
+            <h3 className="text-sm font-bold text-[#1D1D1F] dark:text-[#F5F5F7]">Kullanıcı Hesapları</h3>
           </div>
 
           {teamError && (
@@ -1559,7 +1624,7 @@ export const ProWorkspacePage: React.FC<ProWorkspacePageProps> = ({
               onChange={(e) => setNewUserRole(e.target.value as 'agent' | 'admin')}
               className="rounded-xl border border-black/10 dark:border-white/15 bg-white dark:bg-[#1C1C24] px-3 py-2 text-xs"
             >
-              <option value="agent">Destek Uzmanı</option>
+              <option value="agent">Kullanıcı</option>
               <option value="admin">Yönetici (Admin)</option>
             </select>
             <button
@@ -1581,7 +1646,7 @@ export const ProWorkspacePage: React.FC<ProWorkspacePageProps> = ({
                   <div className="font-semibold text-[#1D1D1F] dark:text-[#F5F5F7]">
                     {u.fullName}{' '}
                     <span className="rounded-full bg-[#5856D6]/15 text-[#5856D6] dark:text-[#A5A4FF] px-2 py-0.5 text-[10px] ml-1">
-                      {u.role === 'owner' ? 'Sahip' : u.role === 'admin' ? 'Yönetici' : 'Destek Uzmanı'}
+                      {u.role === 'owner' ? 'Sahip' : u.role === 'admin' ? 'Yönetici' : 'Kullanıcı'}
                     </span>
                     {!u.isActive && (
                       <span className="rounded-full bg-red-500/15 text-red-500 px-2 py-0.5 text-[10px] ml-1">
@@ -1749,7 +1814,7 @@ export const ProWorkspacePage: React.FC<ProWorkspacePageProps> = ({
               </button>
             </div>
 
-            {testResult && (
+      {testResult && (
               <div
                 className={`rounded-xl border px-3.5 py-2.5 text-xs ${
                   testResult.ok
@@ -1766,6 +1831,159 @@ export const ProWorkspacePage: React.FC<ProWorkspacePageProps> = ({
         </div>
       )}
       </div>
+
+      {/* Admin Şifreli Cihaz Bağlantı Yöntemi Seçimi */}
+      {connectPromptDevice && (
+        <div className="fixed inset-0 z-50 bg-black/45 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="w-full max-w-sm rounded-2xl bg-white dark:bg-[#1C1C24] border border-black/10 dark:border-white/10 p-5 shadow-2xl space-y-4">
+            <div className="flex items-start justify-between gap-2">
+              <div className="min-w-0">
+                <h3 className="text-sm font-bold text-[#1D1D1F] dark:text-[#F5F5F7] truncate">
+                  {connectPromptDevice.folderName} — {connectPromptDevice.device.machineAlias}
+                </h3>
+                <p className="text-xs font-mono text-[#6E6E73] dark:text-[#A1A1A6] mt-0.5">
+                  {formatCode(connectPromptDevice.device.aysDeskId)}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setConnectPromptDevice(null)}
+                className="p-1 text-[#8E8E93] hover:text-[#1D1D1F] dark:hover:text-white"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="flex flex-col gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  const { device, folderName } = connectPromptDevice;
+                  setConnectPromptDevice(null);
+                  onConnect(
+                    device.aysDeskId,
+                    device.unattendedPassword || undefined,
+                    `${folderName} — ${device.machineAlias}`,
+                  );
+                }}
+                className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-[#5856D6] hover:bg-[#4947C6] text-white py-2.5 text-xs font-semibold transition"
+              >
+                <KeyRound className="w-3.5 h-3.5" />
+                <span>Kayıtlı Şifre ile Giriş Yap</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const { device, folderName } = connectPromptDevice;
+                  setConnectPromptDevice(null);
+                  onConnect(device.aysDeskId, undefined, `${folderName} — ${device.machineAlias}`);
+                }}
+                className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-[#0A84FF] hover:bg-[#1E8FFF] text-white py-2.5 text-xs font-semibold transition"
+              >
+                <Monitor className="w-3.5 h-3.5" />
+                <span>İstek ile Giriş Yap</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Kayıtlı Cihaz Düzenleme Modalı */}
+      {editDeviceModal && (
+        <div className="fixed inset-0 z-50 bg-black/45 backdrop-blur-sm flex items-center justify-center p-4">
+          <form
+            onSubmit={handleSaveDeviceEdit}
+            className="w-full max-w-md rounded-2xl bg-white dark:bg-[#1C1C24] border border-black/10 dark:border-white/10 p-5 shadow-2xl space-y-3.5"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-bold text-[#1D1D1F] dark:text-[#F5F5F7]">Cihaz Bilgilerini Düzenle</h3>
+              <button
+                type="button"
+                onClick={() => setEditDeviceModal(null)}
+                className="p-1 text-[#8E8E93] hover:text-[#1D1D1F] dark:hover:text-white"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="space-y-2.5 text-xs">
+              <div>
+                <label className="block font-medium text-[#6E6E73] dark:text-[#A1A1A6] mb-1">Makine Adı *</label>
+                <input
+                  required
+                  value={editDeviceModal.machineAlias}
+                  onChange={(e) => setEditDeviceModal({ ...editDeviceModal, machineAlias: e.target.value })}
+                  className="w-full rounded-xl border border-black/10 dark:border-white/15 bg-black/[0.02] dark:bg-white/[0.04] px-3 py-2"
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-[#6E6E73] dark:text-[#A1A1A6] mb-1">AysDesk Kodu *</label>
+                <input
+                  required
+                  value={editDeviceModal.aysDeskId}
+                  onChange={(e) => setEditDeviceModal({ ...editDeviceModal, aysDeskId: e.target.value })}
+                  className="w-full rounded-xl border border-black/10 dark:border-white/15 bg-black/[0.02] dark:bg-white/[0.04] px-3 py-2 font-mono"
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-[#6E6E73] dark:text-[#A1A1A6] mb-1">Müşteri Klasörü</label>
+                <select
+                  value={editDeviceModal.folderId}
+                  onChange={(e) => setEditDeviceModal({ ...editDeviceModal, folderId: e.target.value })}
+                  className="w-full rounded-xl border border-black/10 dark:border-white/15 bg-white dark:bg-[#14141A] px-3 py-2"
+                >
+                  {folders.map((f) => (
+                    <option key={f.id} value={f.id}>
+                      {f.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              {isAdmin && (
+                <div>
+                  <label className="block font-medium text-[#6E6E73] dark:text-[#A1A1A6] mb-1">Erişim Şifresi</label>
+                  <input
+                    value={editDeviceModal.unattendedPassword}
+                    onChange={(e) =>
+                      setEditDeviceModal({
+                        ...editDeviceModal,
+                        unattendedPassword: e.target.value,
+                        updatePassword: true,
+                      })
+                    }
+                    placeholder="Boş bırakırsanız şifre kaldırılır"
+                    className="w-full rounded-xl border border-black/10 dark:border-white/15 bg-black/[0.02] dark:bg-white/[0.04] px-3 py-2"
+                  />
+                </div>
+              )}
+              <div>
+                <label className="block font-medium text-[#6E6E73] dark:text-[#A1A1A6] mb-1">Not</label>
+                <input
+                  value={editDeviceModal.notes}
+                  onChange={(e) => setEditDeviceModal({ ...editDeviceModal, notes: e.target.value })}
+                  className="w-full rounded-xl border border-black/10 dark:border-white/15 bg-black/[0.02] dark:bg-white/[0.04] px-3 py-2"
+                />
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setEditDeviceModal(null)}
+                className="rounded-xl px-3.5 py-1.5 text-xs text-[#8E8E93]"
+              >
+                Vazgeç
+              </button>
+              <button
+                type="submit"
+                className="rounded-xl bg-[#5856D6] hover:bg-[#4947C6] text-white px-4 py-1.5 text-xs font-semibold"
+              >
+                Kaydet
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
     </div>
   );
 };
