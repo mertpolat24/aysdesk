@@ -94,7 +94,7 @@
       if (logo) window.__setLogo(logo);
     };
 
-    setInterval(() => {
+    const timerInterval = setInterval(() => {
       const s = Math.floor((Date.now() - startedAt) / 1000);
       const mm = String(Math.floor(s / 60)).padStart(2, '0');
       const ss = String(s % 60).padStart(2, '0');
@@ -108,11 +108,20 @@
       invoke('toolbar_resize', { collapsed });
     }
 
+    ['btnChat', 'btnCtrl', 'btnMin', 'logoCollapse', 'btnEnd'].forEach((id) => {
+      document.getElementById(id).addEventListener('mousedown', (e) => e.stopPropagation());
+    });
     document.getElementById('btnChat').addEventListener('click', (e) => { e.stopPropagation(); invoke('toolbar_action', { action: 'toggle-chat' }); });
     btnCtrl.addEventListener('click', (e) => { e.stopPropagation(); invoke('toolbar_action', { action: 'toggle-control' }); });
     document.getElementById('btnMin').addEventListener('click', (e) => { e.stopPropagation(); setCollapsed(true); });
     document.getElementById('logoCollapse').addEventListener('click', (e) => { e.stopPropagation(); setCollapsed(true); });
-    document.getElementById('btnEnd').addEventListener('click', (e) => { e.stopPropagation(); invoke('toolbar_action', { action: 'disconnect' }); });
+    document.getElementById('btnEnd').addEventListener('click', (e) => {
+      e.stopPropagation();
+      clearInterval(timerInterval);
+      pill.style.display = 'none';
+      mini.style.display = 'none';
+      Promise.resolve(invoke('toolbar_action', { action: 'disconnect' })).catch(() => {});
+    });
 
     let dragging = false;
     let moved = false;

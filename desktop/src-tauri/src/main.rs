@@ -506,6 +506,8 @@ fn stop_remote_cursor(app: AppHandle) {
     win_input::stop_host_cursor_monitor();
     win_input::reset_input_state();
     if let Some(old) = app.get_webview_window("remote-cursor") {
+        let _ = old.hide();
+        let _ = old.close();
         let _ = old.destroy();
     }
 }
@@ -577,6 +579,8 @@ fn close_host_toolbar(app: AppHandle) {
     #[cfg(windows)]
     win_input::set_host_toolbar_hwnd(0);
     if let Some(old) = app.get_webview_window("host-toolbar") {
+        let _ = old.hide();
+        let _ = old.close();
         let _ = old.destroy();
     }
 }
@@ -606,7 +610,13 @@ fn toolbar_resize(app: AppHandle, collapsed: bool) {
 
 #[tauri::command]
 fn toolbar_action(app: AppHandle, action: String) {
-    if action == "toggle-chat" {
+    if action == "disconnect" {
+        close_host_toolbar(app.clone());
+        stop_remote_cursor(app.clone());
+        if let Some(mw) = app.get_webview_window("main") {
+            let _ = mw.eval("window.__aysHostDisconnect && window.__aysHostDisconnect();");
+        }
+    } else if action == "toggle-chat" {
         focus_window(app.clone());
     }
     let _ = app.emit("ays:host-toolbar-action", action);

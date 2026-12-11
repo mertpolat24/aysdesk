@@ -911,6 +911,12 @@ export default function App() {
     window.aysDesktop?.setPrivacyScreen(false);
     window.aysDesktop?.stopRemoteCursor();
     window.aysDesktop?.closeHostToolbar();
+    window.setTimeout(() => {
+      if (!wasInSessionRef.current) {
+        window.aysDesktop?.stopRemoteCursor?.();
+        window.aysDesktop?.closeHostToolbar?.();
+      }
+    }, 250);
     setRemoteStream(null);
     setPrivacyEnabled(false);
     setCanUsePrivacy(false);
@@ -1234,10 +1240,14 @@ export default function App() {
       // İki WebView2 overlay penceresini aynı anda değil sırayla aç (WebView2 COM STA deadlock koruması)
       void (async () => {
         try {
+          if (sessionIdRef.current !== req.sessionId || !wasInSessionRef.current) return;
           await window.aysDesktop?.startRemoteCursor(peerLabel);
           await new Promise((r) => setTimeout(r, 120));
-          if (sessionIdRef.current === req.sessionId) {
+          if (sessionIdRef.current === req.sessionId && wasInSessionRef.current) {
             await window.aysDesktop?.openHostToolbar(peerLabel, permsRef.current.controlInput);
+          } else {
+            await window.aysDesktop?.stopRemoteCursor();
+            await window.aysDesktop?.closeHostToolbar();
           }
         } catch {
           // ignore overlay errors
@@ -1858,6 +1868,7 @@ export default function App() {
     }
   };
 
+  const handleDisconnectRef = useRef<() => void>(() => {});
   const handleDisconnect = () => {
     localDisconnectRef.current = true;
     if (sessionIdRef.current) {
@@ -1871,12 +1882,15 @@ export default function App() {
     cleanupPeer();
     setStatusText('Çevrimiçi · Bağlantıya hazır');
   };
+  handleDisconnectRef.current = handleDisconnect;
 
   useEffect(() => {
+    (window as unknown as { __aysHostDisconnect?: () => void }).__aysHostDisconnect = () =>
+      handleDisconnectRef.current();
     if (!window.aysDesktop?.onHostToolbarAction) return;
-    return window.aysDesktop.onHostToolbarAction((action) => {
+    const unlisten = window.aysDesktop.onHostToolbarAction((action) => {
       if (action === 'disconnect') {
-        handleDisconnect();
+        handleDisconnectRef.current();
       } else if (action === 'toggle-chat') {
         setChatOpen(true);
       } else if (action === 'toggle-control') {
@@ -1888,6 +1902,10 @@ export default function App() {
         });
       }
     });
+    return () => {
+      delete (window as unknown as { __aysHostDisconnect?: () => void }).__aysHostDisconnect;
+      unlisten?.();
+    };
   }, []);
 
   const enrollWithCodeFromSettings = async (rawCode: string, overrideAlias?: string, overridePass?: string) => {
