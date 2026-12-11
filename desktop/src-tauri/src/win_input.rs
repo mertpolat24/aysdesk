@@ -88,7 +88,7 @@ mod win {
     };
     use windows_sys::Win32::System::Threading::GetCurrentThreadId;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        CallNextHookEx, DispatchMessageW, FindWindowW, GetAncestor, GetCursorPos,
+        CallNextHookEx, DispatchMessageW, GetAncestor, GetCursorPos,
         GetForegroundWindow, GetMessageW, GetSystemMetrics, PostThreadMessageW, SendMessageW,
         SetCursorPos, SetWindowDisplayAffinity, SetWindowsHookExW, TranslateMessage,
         UnhookWindowsHookEx, WindowFromPoint, GA_ROOT, HHOOK, KBDLLHOOKSTRUCT, MSG, SM_CXSCREEN,

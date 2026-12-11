@@ -333,7 +333,7 @@ fn open_viewer_popout(
 
     if detect_pro_mode() {
         if let Some(ic) = build_pro_icon() {
-            builder = builder.icon(ic);
+            builder = builder.icon(ic).map_err(|e| e.to_string())?;
         }
     }
     if let (Some(px), Some(py)) = (x, y) {
