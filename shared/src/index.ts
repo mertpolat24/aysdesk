@@ -212,6 +212,11 @@ export type SignalMessage =
       code: string;
       message: string;
     }
+  | { type: 'pro-subscribe'; token: string }
+  | { type: 'pro-unsubscribe' }
+  | { type: 'pro-peer-status'; aysDeskId: string; online: boolean }
+  | { type: 'pro-workspace-changed'; reason: string }
+  | { type: 'update-available'; version: string; downloadUrl: string }
   | { type: 'ping' }
   | { type: 'pong' };
 

@@ -69,11 +69,18 @@ function startMainSignalingAndPortal(cfg: ServerRuntimeConfig) {
     (id, online) => proHub?.notifyPeerStatus(id, online),
   );
 
-  let cachedLatestVersion = '2.1.7';
+  let cachedLatestVersion = '2.2.8';
   let cachedLatestFetchedAt = 0;
-  const refreshLatestVersion = async () => {
+  const getUpdateDownloadUrl = () => {
+    const pub = (securitySettings.publicServerUrl || 'https://aysdesk.com')
+      .replace(/^wss:\/\//i, 'https://')
+      .replace(/^ws:\/\//i, 'http://')
+      .replace(/\/+$/, '');
+    return `${pub}/api/download/update`;
+  };
+  const refreshLatestVersion = async (force = false) => {
     const now = Date.now();
-    if (now - cachedLatestFetchedAt < 5 * 60_000) return cachedLatestVersion;
+    if (!force && now - cachedLatestFetchedAt < 2 * 60_000) return cachedLatestVersion;
     cachedLatestFetchedAt = now;
     try {
       const r = await fetch('https://api.github.com/repos/mertpolat24/aysdesk/releases/latest', {
@@ -82,17 +89,25 @@ function startMainSignalingAndPortal(cfg: ServerRuntimeConfig) {
       if (r.ok) {
         const data = (await r.json()) as { tag_name?: string };
         const clean = (data.tag_name || '').replace(/^v/i, '').trim();
-        if (clean) cachedLatestVersion = clean;
+        if (clean) {
+          cachedLatestVersion = clean;
+          signaling?.setLatestRelease(clean, getUpdateDownloadUrl(), true);
+        }
       }
     } catch {
       // keep cached fallback
     }
     return cachedLatestVersion;
   };
-  void refreshLatestVersion();
+  void refreshLatestVersion(true);
+  // Tek sunucu-içi kontrol: yeni sürüm çıktığında tüm bağlı masaüstü istemcilere anında WS push
+  setInterval(() => {
+    void refreshLatestVersion(true);
+  }, 2 * 60_000).unref();
 
-  app.get('/api/status', async (_req, res) => {
-    const latestVersion = await refreshLatestVersion();
+  app.get('/api/status', async (req, res) => {
+    const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
+    const latestVersion = await refreshLatestVersion(forceRefresh);
     res.json({
       name: 'AysDesk Server',
       poweredBy: DEFAULT_BRANDING.poweredByText,
@@ -219,6 +234,10 @@ function startMainSignalingAndPortal(cfg: ServerRuntimeConfig) {
   proHub = registerProAndIntegrationRoutes(app, {
     getOnlinePeerIds: () => new Set((signaling?.getPeers() || []).map((p) => p.id)),
     getPublicOrigin,
+    broadcastProPeerStatus: (orgIds, aysDeskId, online) =>
+      signaling?.broadcastProPeerStatus(orgIds, aysDeskId, online),
+    broadcastProWorkspaceChanged: (orgId, reason) =>
+      signaling?.broadcastProWorkspaceChanged(orgId, reason),
   });
 
   app.get("/api/enroll-info/:code", async (req, res) => {

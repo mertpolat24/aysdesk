@@ -259,32 +259,66 @@ export const ProWorkspacePage: React.FC<ProWorkspacePageProps> = ({
 
   useEffect(() => {
     if (!session) return;
+    if (isDesktopPro && !api) return;
     loadWorkspace(session);
     if (isAdmin) {
       loadTeam(session);
       loadIntegration(session);
     }
 
-    // Sıfır-polling gerçek zamanlı SSE kanalı: cihaz çevrimiçi/çevrimdışı, yeni bağlantı ve yeni link anlık düşer
+    const applyPeerStatus = (aysDeskId?: string, online?: boolean) => {
+      if (!aysDeskId || typeof online !== 'boolean') return;
+      setFolders((prev) =>
+        prev.map((f) => {
+          if (!f.devices.some((d) => d.aysDeskId === aysDeskId)) return f;
+          return {
+            ...f,
+            devices: f.devices.map((d) =>
+              d.aysDeskId === aysDeskId ? { ...d, online } : d,
+            ),
+          };
+        }),
+      );
+    };
+
+    if (isDesktopPro) {
+      // Masaüstü Pro: ayrı bağlantı açmadan mevcut tek WebSocket kanalından anlık olayları dinler (sıfır polling)
+      const onPeerStatus = (ev: Event) => {
+        const d = (ev as CustomEvent<{ aysDeskId?: string; online?: boolean }>).detail;
+        applyPeerStatus(d?.aysDeskId, d?.online);
+      };
+      const onWorkspaceChanged = () => {
+        void loadWorkspace(session, true);
+      };
+      const onWsSync = () => {
+        void loadWorkspace(session, true);
+      };
+      window.addEventListener('ays:pro-peer-status', onPeerStatus);
+      window.addEventListener('ays:pro-workspace-changed', onWorkspaceChanged);
+      window.addEventListener('ays:pro-ws-sync', onWsSync);
+      return () => {
+        window.removeEventListener('ays:pro-peer-status', onPeerStatus);
+        window.removeEventListener('ays:pro-workspace-changed', onWorkspaceChanged);
+        window.removeEventListener('ays:pro-ws-sync', onWsSync);
+      };
+    }
+
+    // Web Pro: SSE kanalı (yeniden bağlandığında kaçırılan olaylar için tek seferlik tazeleme)
     let es: EventSource | null = null;
+    let connectedOnce = false;
     try {
       const sseUrl = `${api}/api/pro/events?token=${encodeURIComponent(session.token)}`;
       es = new EventSource(sseUrl);
+      es.addEventListener('ready', () => {
+        if (connectedOnce) {
+          void loadWorkspace(session, true);
+        }
+        connectedOnce = true;
+      });
       es.addEventListener('peer-status', (ev) => {
         try {
           const data = JSON.parse((ev as MessageEvent).data) as { aysDeskId?: string; online?: boolean };
-          if (!data.aysDeskId || typeof data.online !== 'boolean') return;
-          setFolders((prev) =>
-            prev.map((f) => {
-              if (!f.devices.some((d) => d.aysDeskId === data.aysDeskId)) return f;
-              return {
-                ...f,
-                devices: f.devices.map((d) =>
-                  d.aysDeskId === data.aysDeskId ? { ...d, online: Boolean(data.online) } : d,
-                ),
-              };
-            }),
-          );
+          applyPeerStatus(data.aysDeskId, data.online);
         } catch {
           // ignore malformed event
         }
@@ -300,7 +334,7 @@ export const ProWorkspacePage: React.FC<ProWorkspacePageProps> = ({
       es?.close();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [session?.token]);
+  }, [session?.token, api]);
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();

@@ -43,6 +43,8 @@ interface IntegrationRequest extends Request {
 export interface ProRoutesDeps {
   getOnlinePeerIds: () => Set<string>;
   getPublicOrigin: (req: Request) => string;
+  broadcastProPeerStatus?: (orgIds: string[], aysDeskId: string, online: boolean) => void;
+  broadcastProWorkspaceChanged?: (orgId: string, reason: string) => void;
 }
 
 function sanitizeUser(u: ProUser) {
@@ -71,6 +73,10 @@ export function registerProAndIntegrationRoutes(app: Express, deps: ProRoutesDep
   // Sıfır-polling gerçek zamanlı SSE kanalı (organizasyon bazlı)
   const sseClients = new Map<string, Set<Response>>();
   const pushOrgEvent = (orgId: string, event: string, payload: unknown): void => {
+    if (event === 'workspace-changed') {
+      const reason = String((payload as { reason?: string })?.reason || 'change');
+      deps.broadcastProWorkspaceChanged?.(orgId, reason);
+    }
     const set = sseClients.get(orgId);
     if (!set || set.size === 0) return;
     const frame = `event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`;
@@ -806,6 +812,8 @@ export function registerProAndIntegrationRoutes(app: Express, deps: ProRoutesDep
   return {
     notifyPeerStatus: (aysDeskId: string, online: boolean) => {
       const orgIds = findOrganizationIdsByAysDeskId(aysDeskId);
+      if (orgIds.length === 0) return;
+      deps.broadcastProPeerStatus?.(orgIds, aysDeskId, online);
       for (const orgId of orgIds) {
         pushOrgEvent(orgId, 'peer-status', { aysDeskId, online });
       }

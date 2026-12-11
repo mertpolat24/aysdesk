@@ -4,6 +4,7 @@ import { WebSocketServer, WebSocket } from 'ws';
 import type { Server as HttpServer } from 'node:http';
 import type { AuditLogEntry, PeerInfo, SignalMessage } from '@aysdesk/shared';
 import type { ServerIdentity } from './keys.js';
+import { getActiveProUserFromToken } from './proStore.js';
 import { isIpAllowed, normalizeIp, type SecuritySettings } from './security.js';
 
 const MIN_DESKTOP_VERSION = '2.0.0';
@@ -49,6 +50,9 @@ export class AysSignalingServer {
   private sessions = new Map<string, ActiveSession>();
   private logs: AuditLogEntry[] = [];
   private connectRateWindow = new Map<string, number[]>();
+  private proSocketToOrg = new Map<WebSocket, string>();
+  private proOrgToSockets = new Map<string, Set<WebSocket>>();
+  private latestRelease: { version: string; downloadUrl: string } | null = null;
 
   constructor(
     httpServer: HttpServer,
@@ -95,6 +99,63 @@ export class AysSignalingServer {
 
   public getLogs(): AuditLogEntry[] {
     return this.logs;
+  }
+
+  public setLatestRelease(version: string, downloadUrl: string, broadcast = true): void {
+    const clean = version.replace(/^v/i, '').trim();
+    if (!clean) return;
+    const prev = this.latestRelease?.version;
+    this.latestRelease = { version: clean, downloadUrl };
+    if (broadcast && (!prev || isOutdatedVersion(prev, clean))) {
+      for (const peer of this.peers.values()) {
+        if (peer.info.platform !== 'web' && isOutdatedVersion(peer.appVersion, clean)) {
+          this.send(peer.socket, {
+            type: 'update-available',
+            version: clean,
+            downloadUrl,
+          });
+        }
+      }
+    }
+  }
+
+  public broadcastProPeerStatus(orgIds: string[], aysDeskId: string, online: boolean): void {
+    for (const orgId of orgIds) {
+      const sockets = this.proOrgToSockets.get(orgId);
+      if (!sockets || sockets.size === 0) continue;
+      for (const sock of Array.from(sockets)) {
+        if (sock.readyState === WebSocket.OPEN) {
+          this.send(sock, { type: 'pro-peer-status', aysDeskId, online });
+        } else {
+          sockets.delete(sock);
+          this.proSocketToOrg.delete(sock);
+        }
+      }
+    }
+  }
+
+  public broadcastProWorkspaceChanged(orgId: string, reason: string): void {
+    const sockets = this.proOrgToSockets.get(orgId);
+    if (!sockets || sockets.size === 0) return;
+    for (const sock of Array.from(sockets)) {
+      if (sock.readyState === WebSocket.OPEN) {
+        this.send(sock, { type: 'pro-workspace-changed', reason });
+      } else {
+        sockets.delete(sock);
+        this.proSocketToOrg.delete(sock);
+      }
+    }
+  }
+
+  private unsubscribeProSocket(ws: WebSocket): void {
+    const prevOrg = this.proSocketToOrg.get(ws);
+    if (!prevOrg) return;
+    this.proSocketToOrg.delete(ws);
+    const set = this.proOrgToSockets.get(prevOrg);
+    if (set) {
+      set.delete(ws);
+      if (set.size === 0) this.proOrgToSockets.delete(prevOrg);
+    }
   }
 
   public terminateSession(sessionId: string, reason = 'Oturum sonlandırıldı.'): void {
@@ -184,6 +245,7 @@ export class AysSignalingServer {
     });
 
     ws.on('close', () => {
+      this.unsubscribeProSocket(ws);
       const id = this.socketToId.get(ws);
       if (id) {
         this.socketToId.delete(ws);
@@ -223,6 +285,26 @@ export class AysSignalingServer {
       return;
     }
     if (msg.type === 'pong') return;
+
+    if (msg.type === 'pro-subscribe') {
+      this.unsubscribeProSocket(ws);
+      const resolved = msg.token ? getActiveProUserFromToken(msg.token) : null;
+      if (resolved) {
+        const orgId = resolved.organization.id;
+        this.proSocketToOrg.set(ws, orgId);
+        let set = this.proOrgToSockets.get(orgId);
+        if (!set) {
+          set = new Set();
+          this.proOrgToSockets.set(orgId, set);
+        }
+        set.add(ws);
+      }
+      return;
+    }
+    if (msg.type === 'pro-unsubscribe') {
+      this.unsubscribeProSocket(ws);
+      return;
+    }
 
     const security = this.getSecurity();
 
@@ -275,6 +357,17 @@ export class AysSignalingServer {
         detail: `${peer.info.displayName} (${peer.info.platform}) bağlandı.`,
       });
       this.onPeerStatusChange?.(id, true);
+      if (
+        peer.info.platform !== 'web' &&
+        this.latestRelease &&
+        isOutdatedVersion(peer.appVersion, this.latestRelease.version)
+      ) {
+        this.send(ws, {
+          type: 'update-available',
+          version: this.latestRelease.version,
+          downloadUrl: this.latestRelease.downloadUrl,
+        });
+      }
       return;
     }
 

@@ -188,6 +188,7 @@ function isIpAllowedClient(ip: string, branding: BrandingConfig): boolean {
 
 export default function App() {
   const [branding, setBranding] = useState<BrandingConfig>(DEFAULT_BRANDING);
+  const [brandingLoaded, setBrandingLoaded] = useState(false);
   const [hostname, setHostname] = useState('AysDesk PC');
   const [appVersion, setAppVersion] = useState('');
   const [theme, setTheme] = useState<'light' | 'dark'>(() =>
@@ -462,7 +463,7 @@ export default function App() {
       if (v) setProMode(true);
     });
     const onProSession = (ev: Event) => {
-      const detail = (ev as CustomEvent<{ user?: { fullName?: string; email?: string; role?: string }; organization?: { name?: string } } | null>).detail;
+      const detail = (ev as CustomEvent<{ token?: string; user?: { fullName?: string; email?: string; role?: string }; organization?: { name?: string } } | null>).detail;
       if (detail?.user?.email) {
         setProUserBanner({
           fullName: detail.user.fullName || detail.user.email,
@@ -470,8 +471,12 @@ export default function App() {
           orgName: detail.organization?.name || '',
           role: detail.user.role,
         });
+        if (detail.token) {
+          sendSignal({ type: 'pro-subscribe', token: detail.token });
+        }
       } else {
         setProUserBanner(null);
+        sendSignal({ type: 'pro-unsubscribe' });
       }
     };
     window.addEventListener('ays:pro-session-changed', onProSession);
@@ -755,14 +760,13 @@ export default function App() {
         setHostname(host);
         window.aysDesktop.getAppVersion?.().then((v) => v && setAppVersion(v)).catch(() => {});
 
-        // GitHub Releases otomatik güncelleme kontrolü (açılışta ve arka planda her 10 dk'da bir)
+        // Açılışta tek sefer güncelleme kontrolü (sonrası tamamen sunucudan anlık WS push ile gelir — sıfır polling)
         const runUpdateCheck = async () => {
           if (autoUpdatingRef.current) return;
           try {
             const u = await window.aysDesktop?.checkUpdate();
             if (u?.hasUpdate && u.latestVersion && u.downloadUrl) {
               setUpdateInfo({ version: u.latestVersion, url: u.downloadUrl });
-              // Uygulama arka plandaysa (sistem tepsisinde gizliyse) ve aktif oturum yoksa kullanıcı tetiği olmadan sessizce güncelle
               const hidden = (await window.aysDesktop?.isWindowHidden?.()) || document.hidden;
               const idle = !sessionRoleRef.current && !incomingRef.current && !pendingTargetIdRef.current;
               if (hidden && idle && !autoUpdatingRef.current) {
@@ -776,16 +780,11 @@ export default function App() {
           }
         };
         runUpdateCheck();
-        let updateIntervalId = window.setInterval(runUpdateCheck, 10 * 60 * 1000);
-        updateIntervalRef = updateIntervalId;
       }
       setUnattendedPass(localStorage.getItem('aysdesk_unattended_pass') || '');
+      setBrandingLoaded(true);
     };
-    let updateIntervalRef: number | null = null;
     load();
-    return () => {
-      if (updateIntervalRef !== null) window.clearInterval(updateIntervalRef);
-    };
   }, []);
 
   const sendSignal = (msg: SignalMessage) => {
@@ -1345,7 +1344,7 @@ export default function App() {
   };
 
   useEffect(() => {
-    if (!branding.serverUrl) return;
+    if (!brandingLoaded || !branding.serverUrl) return;
     let closedByEffect = false;
     let reconnectTimer: number | null = null;
     let heartbeatTimer: number | null = null;
@@ -1375,6 +1374,19 @@ export default function App() {
           hasUnattendedPassword: Boolean(passHash),
           unattendedPasswordHash: passHash,
         });
+        // Pro oturumu varsa canlı olaylara (cihaz çevrimiçi/çevrimdışı, yeni bağlantı, yeni link) tek WS üzerinden abone ol
+        try {
+          const rawPro = localStorage.getItem('aysdesk_pro_session_v1');
+          if (rawPro) {
+            const parsedPro = JSON.parse(rawPro) as { token?: string };
+            if (parsedPro?.token) {
+              sendSignal({ type: 'pro-subscribe', token: parsedPro.token });
+              window.dispatchEvent(new CustomEvent('ays:pro-ws-sync'));
+            }
+          }
+        } catch {
+          // ignore
+        }
         if (heartbeatTimer) window.clearInterval(heartbeatTimer);
         measurePing();
         let idlePingTicks = 0;
@@ -1419,6 +1431,40 @@ export default function App() {
             setPingMs((prev) => (prev === null || Math.abs(prev - avg) >= 4 ? avg : prev));
             pingSentAtRef.current = null;
           }
+          return;
+        }
+        if (msg.type === 'pro-peer-status') {
+          window.dispatchEvent(
+            new CustomEvent('ays:pro-peer-status', {
+              detail: { aysDeskId: msg.aysDeskId, online: msg.online },
+            }),
+          );
+          return;
+        }
+        if (msg.type === 'pro-workspace-changed') {
+          window.dispatchEvent(
+            new CustomEvent('ays:pro-workspace-changed', {
+              detail: { reason: msg.reason },
+            }),
+          );
+          return;
+        }
+        if (msg.type === 'update-available') {
+          setUpdateInfo({ version: msg.version, url: msg.downloadUrl });
+          setUpdateDismissed(false);
+          void (async () => {
+            try {
+              const hidden = (await window.aysDesktop?.isWindowHidden?.()) || document.hidden;
+              const idle = !sessionRoleRef.current && !incomingRef.current && !pendingTargetIdRef.current;
+              if (hidden && idle && !autoUpdatingRef.current) {
+                autoUpdatingRef.current = true;
+                const r = await window.aysDesktop?.installUpdate(msg.downloadUrl, true);
+                if (r && !r.ok) autoUpdatingRef.current = false;
+              }
+            } catch {
+              // ignore
+            }
+          })();
           return;
         }
         if (msg.type === 'registered') {
@@ -1609,7 +1655,7 @@ export default function App() {
       cleanupPeer();
       wsRef.current?.close();
     };
-  }, [branding.serverUrl, hostname]);
+  }, [brandingLoaded, branding.serverUrl, hostname]);
 
   const handleConnect = (e?: React.FormEvent, overrideId?: string, overridePass?: string) => {
     e?.preventDefault();
@@ -2248,14 +2294,20 @@ export default function App() {
           </div>
         )}
         {proMode ? (
-          <ProWorkspacePage
-            apiBaseUrl={branding.serverUrl || 'https://aysdesk.com'}
-            isDesktopPro={true}
-            onConnect={(id, pass) => {
-              setTargetId(formatAysId(id));
-              handleConnect(undefined, id, pass);
-            }}
-          />
+          brandingLoaded ? (
+            <ProWorkspacePage
+              apiBaseUrl={branding.serverUrl || 'https://aysdesk.com'}
+              isDesktopPro={true}
+              onConnect={(id, pass) => {
+                setTargetId(formatAysId(id));
+                handleConnect(undefined, id, pass);
+              }}
+            />
+          ) : (
+            <div className="flex-1 flex items-center justify-center text-xs text-[#86868B]">
+              AysDesk Professional hazırlanıyor...
+            </div>
+          )
         ) : (
         <>
         <div className="shrink-0 grid grid-cols-1 sm:grid-cols-2 gap-3 items-stretch">
