@@ -1,6 +1,7 @@
 import type { Express, NextFunction, Request, Response } from 'express';
 import {
   authenticateProUser,
+  completeInitialProSetup,
   createOrganizationUser,
   createProEnrollLink,
   decryptSecret,
@@ -13,6 +14,7 @@ import {
   getActiveProUserFromToken,
   getOrganizationById,
   getValidProEnrollLink,
+  isProSetupPending,
   listOrganizationDevices,
   listOrganizationEnrollLinks,
   listOrganizationFolders,
@@ -101,6 +103,47 @@ export function registerProAndIntegrationRoutes(app: Express, deps: ProRoutesDep
   // =========================================================================
   // AYSDESK PROFESSIONAL AUTH & WORKSPACE API
   // =========================================================================
+
+  app.get('/api/pro/auth/status', (_req, res) => {
+    res.json({ needsSetup: isProSetupPending() });
+  });
+
+  app.post('/api/pro/auth/setup', (req, res) => {
+    if (!isProSetupPending()) {
+      res.status(403).json({ error: 'İlk yönetici kurulumu zaten tamamlandı.' });
+      return;
+    }
+    const body = req.body as {
+      organizationName?: string;
+      fullName?: string;
+      email?: string;
+      password?: string;
+    };
+    if (!body?.email?.trim() || !body?.password || body.password.length < 6) {
+      res.status(400).json({ error: 'Geçerli e-posta ve en az 6 karakterli şifre zorunludur.' });
+      return;
+    }
+    try {
+      const { user, organization } = completeInitialProSetup({
+        organizationName: body.organizationName || 'Alaca Yazılım',
+        fullName: body.fullName || body.email,
+        email: body.email,
+        password: body.password,
+      });
+      const token = signProToken(user);
+      res.json({
+        token,
+        user: sanitizeUser(user),
+        organization: {
+          id: organization.id,
+          name: organization.name,
+          slug: organization.slug,
+        },
+      });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Kurulum tamamlanamadı.' });
+    }
+  });
 
   app.post('/api/pro/auth/login', (req, res) => {
     const body = req.body as { email?: string; password?: string };

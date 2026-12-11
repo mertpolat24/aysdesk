@@ -69,6 +69,7 @@ export interface ProEnrollLink {
 }
 
 interface ProDatabase {
+  setupCompleted?: boolean;
   organizations: ProOrganization[];
   users: ProUser[];
   folders: ProFolder[];
@@ -228,6 +229,7 @@ function loadDb(): ProDatabase {
     try {
       const parsed = JSON.parse(fs.readFileSync(p, 'utf-8')) as Partial<ProDatabase>;
       dbCache = {
+        setupCompleted: Boolean(parsed.setupCompleted),
         organizations: Array.isArray(parsed.organizations) ? parsed.organizations : [],
         users: Array.isArray(parsed.users) ? parsed.users : [],
         folders: Array.isArray(parsed.folders) ? parsed.folders : [],
@@ -357,6 +359,83 @@ export function updateOrganizationIntegration(
   }
   saveDb();
   return org;
+}
+
+export function isProSetupPending(): boolean {
+  const db = loadDb();
+  if (db.setupCompleted) return false;
+  if (db.users.some((u) => Boolean(u.lastLoginAt))) return false;
+  return true;
+}
+
+export function completeInitialProSetup(input: {
+  organizationName: string;
+  fullName: string;
+  email: string;
+  password: string;
+}): { user: ProUser; organization: ProOrganization } {
+  if (!isProSetupPending()) {
+    throw new Error('İlk kurulum zaten tamamlandı.');
+  }
+  const db = loadDb();
+  const orgName = input.organizationName.trim() || 'Alaca Yazılım';
+  const email = input.email.trim().toLowerCase();
+  const fullName = input.fullName.trim() || email;
+
+  let org = db.organizations[0];
+  if (!org) {
+    org = {
+      id: crypto.randomUUID(),
+      name: orgName,
+      slug: slugify(orgName),
+      apiKey: (process.env.AYSDESK_INTEGRATION_KEY || '').trim() || `ays_${crypto.randomBytes(24).toString('hex')}`,
+      webhookUrl: '',
+      webhookSecret: crypto.randomBytes(24).toString('hex'),
+      createdAt: new Date().toISOString(),
+    };
+    db.organizations.push(org);
+  } else {
+    org.name = orgName;
+    org.slug = slugify(orgName);
+  }
+
+  let owner = db.users.find((u) => u.organizationId === org.id && u.role === 'owner');
+  if (!owner) {
+    owner = {
+      id: crypto.randomUUID(),
+      organizationId: org.id,
+      email,
+      fullName,
+      role: 'owner',
+      passwordHash: hashPassword(input.password),
+      isActive: true,
+      tokenVersion: 1,
+      createdAt: new Date().toISOString(),
+      lastLoginAt: new Date().toISOString(),
+    };
+    db.users.push(owner);
+  } else {
+    owner.email = email;
+    owner.fullName = fullName;
+    owner.passwordHash = hashPassword(input.password);
+    owner.isActive = true;
+    owner.tokenVersion += 1;
+    owner.lastLoginAt = new Date().toISOString();
+  }
+
+  db.setupCompleted = true;
+  saveDb();
+
+  const credFile = path.join(dataDir(), 'bootstrap-owner.txt');
+  if (fs.existsSync(credFile)) {
+    try {
+      fs.unlinkSync(credFile);
+    } catch {
+      // ignore
+    }
+  }
+
+  return { user: owner, organization: org };
 }
 
 export function authenticateProUser(email: string, password: string): { user: ProUser; organization: ProOrganization } | null {

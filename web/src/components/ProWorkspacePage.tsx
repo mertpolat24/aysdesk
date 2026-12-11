@@ -132,6 +132,9 @@ export const ProWorkspacePage: React.FC<ProWorkspacePageProps> = ({
 }) => {
   const api = apiBaseUrl.replace(/\/+$/, '');
   const [session, setSession] = useState<ProSession | null>(() => loadProSession());
+  const [needsSetup, setNeedsSetup] = useState(false);
+  const [setupOrgName, setSetupOrgName] = useState('Alaca Yazılım');
+  const [setupFullName, setSetupFullName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [loginLoading, setLoginLoading] = useState(false);
@@ -239,6 +242,16 @@ export const ProWorkspacePage: React.FC<ProWorkspacePageProps> = ({
   };
 
   useEffect(() => {
+    if (session) return;
+    fetch(`${api}/api/pro/auth/status`)
+      .then((r) => r.json())
+      .then((d: { needsSetup?: boolean }) => {
+        if (d?.needsSetup) setNeedsSetup(true);
+      })
+      .catch(() => {});
+  }, [api, session]);
+
+  useEffect(() => {
     if (!session) return;
     loadWorkspace(session);
     if (isAdmin) {
@@ -255,16 +268,29 @@ export const ProWorkspacePage: React.FC<ProWorkspacePageProps> = ({
       setLoginError('E-posta ve şifre zorunludur.');
       return;
     }
+    if (needsSetup && password.length < 6) {
+      setLoginError('Şifre en az 6 karakter olmalıdır.');
+      return;
+    }
     setLoginLoading(true);
     try {
-      const res = await fetch(`${api}/api/pro/auth/login`, {
+      const endpoint = needsSetup ? `${api}/api/pro/auth/setup` : `${api}/api/pro/auth/login`;
+      const payload = needsSetup
+        ? {
+            organizationName: setupOrgName.trim() || 'Alaca Yazılım',
+            fullName: setupFullName.trim() || email.trim(),
+            email: email.trim(),
+            password,
+          }
+        : { email: email.trim(), password };
+      const res = await fetch(endpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: email.trim(), password }),
+        body: JSON.stringify(payload),
       });
       const data = (await res.json().catch(() => ({}))) as Partial<ProSession> & { error?: string };
       if (!res.ok || !data.token || !data.user || !data.organization) {
-        setLoginError(data.error || 'Giriş başarısız.');
+        setLoginError(data.error || (needsSetup ? 'Kurulum tamamlanamadı.' : 'Giriş başarısız.'));
         return;
       }
       const next: ProSession = {
@@ -273,6 +299,7 @@ export const ProWorkspacePage: React.FC<ProWorkspacePageProps> = ({
         organization: data.organization,
       };
       saveProSession(next);
+      setNeedsSetup(false);
       setSession(next);
       setPassword('');
     } catch {
@@ -516,10 +543,12 @@ export const ProWorkspacePage: React.FC<ProWorkspacePageProps> = ({
             </div>
             <div>
               <h2 className="text-base font-bold text-[#1D1D1F] dark:text-[#F5F5F7]">
-                AysDesk Professional Giriş
+                {needsSetup ? 'AysDesk Professional — İlk Kurulum' : 'AysDesk Professional Giriş'}
               </h2>
               <p className="text-xs text-[#6E6E73] dark:text-[#8E8E93]">
-                Devam etmek için kurumsal destek hesabınızla oturum açın.
+                {needsSetup
+                  ? 'İlk yönetici (Owner) hesabınızı belirleyin; tek seferlik çalışır.'
+                  : 'Devam etmek için kurumsal destek hesabınızla oturum açın.'}
               </p>
             </div>
           </div>
@@ -528,6 +557,37 @@ export const ProWorkspacePage: React.FC<ProWorkspacePageProps> = ({
             <div className="rounded-xl bg-red-500/10 border border-red-500/25 text-red-600 dark:text-red-400 px-3 py-2 text-xs">
               {loginError}
             </div>
+          )}
+
+          {needsSetup && (
+            <>
+              <div>
+                <label className="block text-xs font-medium text-[#6E6E73] dark:text-[#A1A1A6] mb-1">
+                  Firma / Organizasyon Adı
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={setupOrgName}
+                  onChange={(e) => setSetupOrgName(e.target.value)}
+                  placeholder="Alaca Yazılım"
+                  className="w-full rounded-xl border border-black/10 dark:border-white/15 bg-black/[0.02] dark:bg-white/[0.04] px-3 py-2.5 text-sm text-[#1D1D1F] dark:text-[#F5F5F7]"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-[#6E6E73] dark:text-[#A1A1A6] mb-1">
+                  Yönetici Ad Soyad
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={setupFullName}
+                  onChange={(e) => setSetupFullName(e.target.value)}
+                  placeholder="Adınız Soyadınız"
+                  className="w-full rounded-xl border border-black/10 dark:border-white/15 bg-black/[0.02] dark:bg-white/[0.04] px-3 py-2.5 text-sm text-[#1D1D1F] dark:text-[#F5F5F7]"
+                />
+              </div>
+            </>
           )}
 
           <div>
@@ -563,7 +623,13 @@ export const ProWorkspacePage: React.FC<ProWorkspacePageProps> = ({
             disabled={loginLoading}
             className="w-full rounded-xl bg-[#5856D6] hover:bg-[#4947C6] text-white py-2.5 text-sm font-semibold transition disabled:opacity-60"
           >
-            {loginLoading ? 'Giriş yapılıyor...' : 'Oturum Aç'}
+            {loginLoading
+              ? needsSetup
+                ? 'Kurulum tamamlanıyor...'
+                : 'Giriş yapılıyor...'
+              : needsSetup
+                ? 'Yönetici Hesabını Oluştur ve Giriş Yap'
+                : 'Oturum Aç'}
           </button>
         </form>
       </div>
